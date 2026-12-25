@@ -99,6 +99,9 @@ def main():
     f = funnel.Funnel(
         root_token, description="equip the new Bengaluru office",
         budget_paise=BUDGET, bus=bus,
+        # The widest exposure any node in this run may have. Without it the root is
+        # `catalogue`, a child may only narrow, and no looker ever exists.
+        sourcing=funnel.BEST,
         bounds=funnel.Bounds(max_depth=8, max_fanout=6, max_nodes=200,
                              decompose_floor_paise=FLOOR),
         search=look,

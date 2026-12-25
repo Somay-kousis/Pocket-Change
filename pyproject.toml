@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-biscuit = ["biscuit-python"]
+biscuit = ["biscuit-python==0.4.0"]
 gcp = ["google-cloud-firestore"]
 agent = ["google-adk", "google-genai"]
 trace = ["langfuse", "openinference-instrumentation-google-adk"]
