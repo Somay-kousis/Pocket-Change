@@ -482,6 +482,12 @@ seven-agent ADK pipeline, about 3,100 lines, replaced by the funnel) and
 | [Spotlighting, 2403.14720](https://arxiv.org/abs/2403.14720) | datamarking untrusted text at one boundary |
 | [AgentDojo, 2406.13352](https://arxiv.org/abs/2406.13352) | the four injection shapes we test against |
 
+## About the commit history
+
+I rewrote this repo's history with a script (`scripts/generate_massive_history.py`).
+It makes one commit per file and sets the dates, so the log up to 1 September 2026
+doesn't show how or when the work was done. Commits after that are real.
+
 ## Licence
 
 Apache-2.0
