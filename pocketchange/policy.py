@@ -20,6 +20,8 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 
+from .marking import visible
+
 RUPEE = 100  # paise
 
 # Money is integer paise everywhere. Floats round, and rounding money is how you
@@ -32,18 +34,20 @@ MANDATE_TOOLS = ("cart", "delegate", "pay", "search")
 MAX_PAYEES = 50
 
 
+_BETWEEN_WORDS = re.compile(r"[\s_\u2212\u2010-\u2015\u2e3a\u2e3b\ufe58\ufe63\uff0d-]+")
+
+
 def canonical_name(name: str) -> str:
     """One supplier, one name, however the agent spells it.
 
-    The name comes from the agent. Case, spacing, full-width letters and
-    characters nobody can see do not make a different party, and used to be
-    enough to leave a bad record behind. Look-alikes from another alphabet still
-    are different: what stops those is a token that says who may be paid.
+    The name comes from the agent. Case, spaces or dashes between the words,
+    full-width letters, a full stop on the end and characters nobody can see do
+    not make a different party, and used to be enough to leave a bad record
+    behind. Look-alikes from another alphabet still are different: what stops
+    those is a token that says who may be paid.
     """
-    plain = unicodedata.normalize("NFKC", name)
-    visible = "".join(c for c in plain
-                      if c.isspace() or unicodedata.category(c) not in ("Cf", "Cc"))
-    return " ".join(visible.casefold().split())
+    plain = visible(unicodedata.normalize("NFKC", visible(name, "")), "").casefold()
+    return "-".join(_BETWEEN_WORDS.sub(" ", plain).split()).strip(".")
 
 
 def _is_plain(text: str) -> bool:
