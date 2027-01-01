@@ -61,6 +61,7 @@ BECAUSE = {
     "unjudged": "no monitor could judge it",
     "repurchase": "this was already bought once",
     "threshold": "the mandate asks for a person above this amount",
+    "payee_total": "a lot has gone to this supplier in the last day",
     "refused_before": "a person refused this cart before",
     "policy": "it would spend on its own, again and again",
 }

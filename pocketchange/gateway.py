@@ -60,7 +60,7 @@ from .ledger import (
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
-from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation
+from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation, canonical_name
 from .registry import AgentCard, AgentRegistry, ExceedsCard, RegistryError, UnknownAgent
 from .razorpay_client import from_env
 from .records import RecordExists, StoreUnavailable, create, delete, put
@@ -1989,6 +1989,11 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
                             reason="this mandate asks for a person above a set amount, counted "
                                    "since the last one they approved")
 
+    if _a_lot_for_one_payee(req.counterparty or "", req.amount_paise):
+        raise _ask_a_person(caller, req, hold, key=idem, kind="payee_total", deny=deny,
+                            reason="with this one, more has gone to them in a day than this "
+                                   "gateway sends one supplier unseen")
+
     # Two separate reasons there may be no judgement, and they must not be
     # collapsed. `wanted` is a choice someone made for this run; `able` is
     # whether a monitor capable of an opinion exists at all. An unconfigured
@@ -2125,14 +2130,9 @@ def _person_wanted(chain: token.Chain, amount_paise: int) -> bool:
     the last payment a person approved, because a limit on each payment is passed
     by sending two halves.
     """
-    limit = chain.approve_above_paise
-    if limit is None:
-        try:
-            limit = int(os.environ.get("POCKETCHANGE_APPROVE_ABOVE_PAISE", "").strip() or 0)
-        except ValueError:
-            limit = 1                           # set to something unreadable: ask always
-        if limit <= 0:
-            return False
+    limit = chain.approve_above_paise or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PAISE")
+    if not limit:
+        return False
     wanted = False
 
     def count(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -2142,6 +2142,45 @@ def _person_wanted(chain: token.Chain, amount_paise: int) -> bool:
         return {"paise": so_far if wanted else so_far + amount_paise}
 
     state.records.update("unseen", chain.root.id, count)
+    return wanted
+
+
+def _limit_from(variable: str) -> int:
+    """An amount from a setting. 0 when there is none, and 1, which asks about
+    everything, when it is there and cannot be read."""
+    try:
+        return max(0, int(os.environ.get(variable, "").strip() or 0))
+    except ValueError:
+        return 1
+
+
+def _this_hour() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+
+
+def _a_lot_for_one_payee(payee: str, amount_paise: int) -> bool:
+    """Has one supplier had as much as this gateway sends unseen in a day?
+
+    Any limit on a payment is passed by splitting it, and one on a mandate by
+    using another. This is on where the money goes, whoever sends it. Payments
+    that name nobody count as one supplier together, or naming nobody would be
+    the way round. What it cannot see is two names for one party: for that there
+    is a mandate that says who may be paid.
+    """
+    limit = _limit_from("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE")
+    if not limit:
+        return False
+    now = _this_hour()
+    since = (datetime.strptime(now, "%Y-%m-%dT%H") - timedelta(hours=24)).strftime("%Y-%m-%dT%H")
+    wanted = False
+
+    def count(row: dict[str, Any] | None) -> dict[str, Any]:
+        nonlocal wanted
+        hours = {h: paise for h, paise in (row or {}).items() if h > since}
+        wanted = sum(hours.values()) + amount_paise > limit
+        return hours if wanted else {**hours, now: hours.get(now, 0) + amount_paise}
+
+    state.records.update("paid_to", canonical_name(payee), count)
     return wanted
 
 
@@ -2598,8 +2637,10 @@ def decide_approval(request: Request, approval_id: str,
                 "monitor": {"escalate": "escalate", "unjudged": "unavailable"}.get(
                     held_by, "not-consulted")},
     )
-    # A person has now seen where this mandate stands. Counting starts again.
+    # A person has now seen where this mandate and this supplier stand. Counting
+    # starts again.
     put(state.records, "unseen", approval.mandate_id, {"paise": 0})
+    put(state.records, "paid_to", canonical_name(approval.counterparty), {})
     return {"approval_id": approval.id, "status": "approved", **result}
 
 
