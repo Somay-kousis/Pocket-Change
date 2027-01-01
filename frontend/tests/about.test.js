@@ -39,6 +39,19 @@ test('books that are kept are said to be', async () => {
   assert.match(text, /test mode/i)
 })
 
+test('it says whether anybody is told that a payment waits', async () => {
+  // A question lapses after fifteen minutes, and by default no message goes out.
+  const silent = await console_({})
+  assert.match(silent.text('#about'), /no message is sent when a payment waits/i)
+  const capabilities = { ...said('GET /status').capabilities, notify: true }
+  const told = await console_(status({ capabilities }))
+  assert.match(told.text('#about'), /a message is sent when a payment waits/i)
+  assert.doesNotMatch(told.text('#about'), /no message/i)
+  delete capabilities.notify
+  const older = await console_(status({ capabilities }))
+  assert.doesNotMatch(older.text('#about'), /message/i, 'it did not say')
+})
+
 test('it is there before anybody has signed in', async () => {
   const page = await console_({ ...status({ frozen: true }), 'GET /session': stranger })
   assert.ok(page.shown('#about'))

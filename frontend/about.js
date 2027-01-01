@@ -23,6 +23,10 @@ function said({ books = {}, capabilities = {} }) {
         : [`Books: ${store}. A restart forgets what was spent.`, true],
     key === 'kept' ? ['Root key: kept.', false]
       : [`Root key: ${key ?? 'not known'}. Every mandate ends with it.`, true],
+    capabilities.notify === false
+      && ['No message is sent when a payment waits for a person. It shows here only.', false],
+    capabilities.notify === true
+      && ['A message is sent when a payment waits for a person.', false],
     capabilities.degraded
       && [`Running without some of its parts: ${capabilities.degraded}`, true],
   ].filter(Boolean)
