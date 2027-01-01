@@ -62,7 +62,10 @@ export async function start() {
     byId('sign-out').hidden = !signedIn
     byId('to-sign-in').hidden = signedIn || !everybody
     if (desk.open) parts.run.watch()
-    else parts.run.stop()
+    else {
+      parts.run.stop()
+      desk.howMany(0)                 // the title is there for whoever sits down next
+    }
     parts.waiting.draw()
   }
 
@@ -84,6 +87,7 @@ export async function start() {
       return
     }
     build()
+    desk.howMany(0)
     desk.open = false
     await enter()
   })

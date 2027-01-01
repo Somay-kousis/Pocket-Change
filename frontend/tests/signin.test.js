@@ -251,3 +251,22 @@ test('an old question that failed does not say the gateway is gone', async () =>
   await settle()
   assert.ok(!page.shown('#no-gateway'))
 })
+
+test('after signing out the tab does not say how many are waiting', async () => {
+  const page = await console_({ 'GET /approvals': { pending: [question()] },
+    'DELETE /session': stranger })
+  assert.match(document.title, /^\(1\)/)
+  // Not even when nothing more is heard from the gateway.
+  page.answers['GET /session'] = noLine
+  await page.press('#sign-out')
+  assert.equal(document.title, 'Pocket Change console')
+})
+
+test('nor does it when the session ends by itself', async () => {
+  ticking()
+  const page = await console_({ 'GET /approvals': { pending: [question()] } })
+  page.answers['GET /session'] = stranger
+  await tick()
+  assert.equal(document.title, 'Pocket Change console')
+  assert.equal(page.one('#how-many').textContent, '')
+})
