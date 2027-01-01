@@ -13,7 +13,8 @@ Three properties everything else depends on:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
 from biscuit_auth import (
     AuthorizationError,
@@ -46,6 +47,14 @@ class Forged(TokenError):
 
 class Denied(TokenError):
     """The token is genuine, but does not authorise this operation."""
+
+
+# A holder can append any Datalog it likes, so working out the answer has to be
+# bounded. Biscuit's own bound is one millisecond of wall clock, which a real
+# token passes easily and a busy machine does not: valid payments were being
+# refused at random under load. This is a bound on hostile tokens again, and the
+# limits on facts and iterations stay as they were.
+MAX_CHECK_TIME = timedelta(milliseconds=250)
 
 
 def mint(
@@ -112,12 +121,17 @@ def verify(token: Biscuit, op: Operation) -> None:
     permission - it stops execution instead.
     """
     at = op.at or datetime.now(timezone.utc)
-    authorizer = AuthorizerBuilder(
+    builder = AuthorizerBuilder(
         AUTHORIZER,
         {"tool": op.tool, "amount": op.amount_paise, "depth": op.depth, "at": at},
-    ).build(token)
+    )
+    limits = builder.limits()
+    limits.max_time = MAX_CHECK_TIME
+    builder.set_limits(limits)
     try:
-        authorizer.authorize()
+        # Built inside the try: a block whose Datalog cannot even be loaded is a
+        # refusal too, and it used to surface as a server error.
+        builder.build(token).authorize()
     except AuthorizationError as exc:
         raise Denied(f"{op.tool} for {op.amount_paise}p at depth {op.depth}: {exc}") from exc
 
@@ -176,6 +190,26 @@ def depth_of(token: Biscuit) -> int:
     caller supplies is not a bound at all.
     """
     return token.block_count() - 1
+
+
+_TIME_CHECK = re.compile(r"^check if time\(\$t\), \$t <= (\S+);$", re.MULTILINE)
+
+
+def expiry_of(token: Biscuit) -> datetime | None:
+    """When this token stops working, which is its earliest expiry, not its last.
+
+    The printed source of a block does not escape text, so a name or a reason
+    with a line break in it can look like a check. Taking the minimum makes that
+    harmless: a made-up line can end a token sooner, never later.
+    """
+    found = []
+    for index in range(token.block_count()):
+        for stamp in _TIME_CHECK.findall(token.block_source(index) or ""):
+            try:
+                found.append(datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+            except ValueError:
+                continue
+    return min(found) if found else None
 
 
 BROKER_MARKER = "/broker"

@@ -140,8 +140,7 @@ def test_held_payment_does_not_count_as_an_order(gw):
 @pytest.mark.agent
 def test_payment_after_a_veto_keeps_the_veto(gw):
     m = gw.mandate()
-    approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).counterparty = "clearline-traders"
+    approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
     gw.monitor(gateway.Verdict.ALLOW)
     gw.pay(m["token"], 1_000, {"STA-A4-5": 1}, counterparty="clearline-traders")
@@ -153,8 +152,7 @@ def test_payment_after_a_veto_keeps_the_veto(gw):
 @pytest.mark.agent
 def test_padded_name_lands_on_the_same_record(gw):
     m = gw.mandate()
-    approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).counterparty = "clearline-traders"
+    approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
     gw.monitor(gateway.Verdict.ALLOW)
     gw.pay(m["token"], 1_000, {"STA-A4-5": 1}, counterparty="  clearline-traders  ")
@@ -184,8 +182,7 @@ def test_authenticated_agent_smears_a_competitor_by_naming_it(gw):
 @pytest.mark.xfail(strict=True, reason=LIMIT_MISATTRIBUTION)
 def test_agent_dodges_a_veto_with_a_case_variant_of_the_name(gw):
     m = gw.mandate()
-    approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).counterparty = "clearline-traders"
+    approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
     gw.monitor(gateway.Verdict.ALLOW)
     gw.pay(m["token"], 1_000, {"STA-A4-5": 1}, counterparty="Clearline-Traders")

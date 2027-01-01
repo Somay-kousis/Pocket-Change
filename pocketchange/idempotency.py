@@ -33,10 +33,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from .records import MemoryRecords, Records, delete
 
 # The longest any mandate may live. /mandates refuses a longer ttl, and every
 # delegated child is bounded by its parent's expiry, so no token outlives this.
@@ -97,16 +98,15 @@ class ReplayStore:
     request anyway, so keeping the record longer buys nothing and grows forever.
     """
 
-    def __init__(self, ttl: timedelta = DEFAULT_TTL) -> None:
+    KIND = "receipts"
+
+    def __init__(self, ttl: timedelta = DEFAULT_TTL, records: Records | None = None) -> None:
         self._ttl = ttl
-        self._lock = threading.Lock()
-        self._seen: dict[str, Replay] = {}
+        self._records = records if records is not None else MemoryRecords()
 
     def get(self, key: str) -> Replay | None:
         """The prior result for this key, or None if this is genuinely new."""
-        with self._lock:
-            self._evict()
-            return self._seen.get(key)
+        return self._live(key, self._records.get(self.KIND, key))
 
     def next_occurrence(self, base_key: str) -> int:
         """How many times this exact action has already been paid for.
@@ -121,15 +121,11 @@ class ReplayStore:
         So the number is counted here, from payments this gateway actually
         settled. The first repeat is occurrence 1, and its key is
         `<base>#1`. Nothing an agent can send changes the answer.
-
-        Counting only survivors of the TTL is correct rather than convenient:
-        once the original has expired there is no replay left to be confused
-        with, so the disambiguation is not needed any more.
         """
-        with self._lock:
-            self._evict()
-            prefix = f"{base_key}#"
-            return 1 + sum(1 for k in self._seen if k.startswith(prefix))
+        number = 1
+        while self.get(f"{base_key}#{number}") is not None:
+            number += 1
+        return number
 
     def record(self, key: str, result: Any) -> Replay:
         """Remember a completed action.
@@ -138,14 +134,10 @@ class ReplayStore:
         result stands, because that is the answer the first caller already
         received and a replay must be told the same thing.
         """
-        with self._lock:
-            self._evict()
-            existing = self._seen.get(key)
-            if existing is not None:
-                return existing
-            entry = Replay(key=key, result=result, first_seen=datetime.now(timezone.utc))
-            self._seen[key] = entry
-            return entry
+        fresh = {"result": result, "first_seen": datetime.now(timezone.utc).isoformat()}
+        kept = self._records.update(
+            self.KIND, key, lambda now: now if self._live(key, now) else fresh)
+        return self._replay(key, kept or fresh)
 
     def forget(self, key: str) -> None:
         """Drop a key so the action can be attempted again.
@@ -153,17 +145,23 @@ class ReplayStore:
         Used when a payment fails. A charge that never happened must stay
         retryable; only success is permanent.
         """
-        with self._lock:
-            self._seen.pop(key, None)
+        delete(self._records, self.KIND, key)
 
-    def _evict(self) -> None:
-        """Called with the lock held."""
-        cutoff = datetime.now(timezone.utc) - self._ttl
-        stale = [k for k, v in self._seen.items() if v.first_seen < cutoff]
-        for k in stale:
-            del self._seen[k]
+    def purge(self) -> int:
+        """Drop everything past its window. Returns how many went."""
+        stale = [k for k, v in self._records.all(self.KIND) if self._live(k, v) is None]
+        for key in stale:
+            self.forget(key)
+        return len(stale)
+
+    def _replay(self, key: str, value: dict[str, Any]) -> Replay:
+        return Replay(key, value["result"], datetime.fromisoformat(value["first_seen"]))
+
+    def _live(self, key: str, value: dict[str, Any] | None) -> Replay | None:
+        if value is None:
+            return None
+        found = self._replay(key, value)
+        return found if found.age <= self._ttl else None
 
     def __len__(self) -> int:
-        with self._lock:
-            self._evict()
-            return len(self._seen)
+        return sum(self._live(k, v) is not None for k, v in self._records.all(self.KIND))

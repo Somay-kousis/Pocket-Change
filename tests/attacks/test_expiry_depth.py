@@ -135,7 +135,7 @@ def test_child_ttl_longer_than_its_parent_does_not_outlive_it(gw):
 def test_expired_escalation_cannot_be_settled(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).expires_at = datetime.now(timezone.utc)
+    gw.let_expire(approval)
     gw.agent.get("/approvals")
     snap = gw.snapshot()
     r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})

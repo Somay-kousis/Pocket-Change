@@ -26,9 +26,10 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import uuid
-from dataclasses import dataclass
+from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
@@ -45,22 +46,57 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from . import config, counterparties, events, funnel as funnels, identity, intake, providers, token
 from . import memory as memory_bank
+from . import settlement
 from .approvals import AlreadyResolved, ApprovalStore, UnknownApproval
-from .audit import AuditLog, AuditTampered, Decision
+from .audit import AuditLog, AuditTampered, AuditUnavailable, Decision
 from .idempotency import MAX_MANDATE_LIFETIME, ReplayStore, canonical, derive_key
-from .ledger import InsufficientBudget, LedgerError, UnknownMandate, UnknownReservation
-from .ledger import from_env as ledger_from_env
+from .ledger import (
+    AlreadySettled, InFlight, InsufficientBudget, LedgerError, LedgerUnavailable, Reservation,
+    UnknownMandate, UnknownReservation)
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
 from .policy import Grant, Operation
 from .registry import AgentCard, AgentRegistry, ExceedsCard, UnknownAgent
-from .razorpay_client import FakeRail, PaymentError, from_env
+from .razorpay_client import FakeRail, from_env
+from .records import StoreUnavailable, put
+from .records import from_env as stores_from_env
+
+# How often the gateway goes through its own unfinished business.
+SWEEP_SECONDS = 30.0
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    """Finish what the last process started, then keep doing so.
+
+    A hold left by a crash, an approval nobody answered and a payment whose
+    answer was lost all keep budget locked until something looks at them. That
+    used to happen only when a person opened the approvals page.
+    """
+    stop = threading.Event()
+
+    def sweep() -> None:
+        while True:
+            try:
+                _sweep_expired()
+                settlement.recover(state)
+                state.replays.purge()
+            except Exception as exc:  # noqa: BLE001 - the next round tries again
+                print(f"sweep: {type(exc).__name__}: {exc}", file=sys.stderr)
+            if stop.wait(SWEEP_SECONDS):
+                return
+
+    threading.Thread(target=sweep, daemon=True, name="sweep").start()
+    yield
+    stop.set()
+
 
 app = FastAPI(
     title="Pocket Change",
     description="Bounded, revocable spending authority for AI agents.",
     version="0.1.0",
+    lifespan=_lifespan,
 )
 
 # The dashboard is served by Vite on another port, so every call to this gateway
@@ -79,6 +115,24 @@ app.add_middleware(
 )
 
 
+class Intents:
+    """Mandate id -> what the human authorised, in their words.
+
+    Kept so the monitor can compare an action against the original request, and
+    so an investigation can still read it after a restart.
+    """
+
+    def __init__(self, records) -> None:
+        self._records = records
+
+    def __setitem__(self, mandate_id: str, purpose: str) -> None:
+        put(self._records, "intents", mandate_id, {"purpose": purpose})
+
+    def get(self, mandate_id: str, default: str = "unknown") -> str:
+        row = self._records.get("intents", mandate_id)
+        return row["purpose"] if row else default
+
+
 class State:
     """Everything the gateway owns.
 
@@ -93,15 +147,16 @@ class State:
             "pocketchange.dev", "principal", keypair=_root_keypair()
         )
         self.root_public_key = token.root_key_from(self.principal.private_key)
-        # Firestore when GOOGLE_CLOUD_PROJECT is set, in-memory otherwise.
-        # Tests and local work must never need cloud credentials.
-        self.ledger = ledger_from_env()
-        self.replays = ReplayStore()
-        self.audit = AuditLog()
+        # Memory, one local file, or Firestore. Everything below that has to
+        # outlive this process sits on the same one. See records.from_env.
+        stores = stores_from_env()
+        self.ledger, self.records = stores.ledger, stores.records
+        self.replays = ReplayStore(records=self.records)
+        self.audit = AuditLog(self.records if stores.durable else None)
         self.rail = from_env()
         self.monitor = monitor_from_env()
-        self.intents: dict[str, str] = {}   # mandate id -> what the human authorised
-        self.approvals = ApprovalStore()
+        self.intents = Intents(self.records)
+        self.approvals = ApprovalStore(records=self.records)
         self.registry = _standard_fleet()
         # Who we have actually paid. Firestore when configured, so the record
         # outlives a restart - a reputation that resets every deploy is not one.
@@ -323,6 +378,21 @@ async def refuse_malformed(request: Request, exc: RequestValidationError) -> Res
         content=json.dumps({"detail": errors}, ensure_ascii=True),
         status_code=422, media_type="application/json",
     )
+
+
+@app.exception_handler(StoreUnavailable)
+@app.exception_handler(AuditUnavailable)
+@app.exception_handler(LedgerUnavailable)
+async def refuse_without_books(request: Request, exc: Exception) -> Response:
+    """No books, no payment.
+
+    A gateway that cannot write down what it does must not do it. Everything
+    after the money has moved handles this itself, in settlement.py, so reaching
+    here means nothing was charged.
+    """
+    return JSONResponse(status_code=503, content={"detail": {
+        "denied": "the gateway cannot reach its own records, so it will not act",
+        "cause": type(exc).__name__}})
 
 
 # --- the operator credential --------------------------------------------------
@@ -553,9 +623,11 @@ class PayResponse(BaseModel):
     order_id: str
     amount_paise: int
     mandate_id: str
-    remaining_paise: int
+    # None only when the money moved and our own books could not be written at
+    # that moment. A made-up figure would be worse than none.
+    remaining_paise: int | None
     replayed: bool
-    audit_seq: int
+    audit_seq: int | None
 
 
 # --- delegated budgets are cumulative ----------------------------------------
@@ -567,24 +639,12 @@ class PayResponse(BaseModel):
 #
 # So each block that states a budget is also an envelope in the ledger, keyed by
 # that block's own revocation id and capped at its N. A payment holds against
-# the mandate AND every envelope above it, all or none. The figure is read from
+# the mandate AND every envelope above it in one step. The figure is read from
 # the signed block itself, so nothing the caller sends can change it, and a block
 # whose budget the agent wrote offline still sits under every envelope the
 # gateway minted above it.
 
 _BUDGET_CHECK = re.compile(r"check if budget\(\$b\), \$b <= (\d+);")
-_HOLD_SEP = ","
-
-
-class DelegatedBudgetExhausted(InsufficientBudget):
-    """A delegated block's own cumulative cap, not the mandate's, ran out."""
-
-
-@dataclass(frozen=True)
-class Hold:
-    """Reservations against the mandate and each envelope, as one handle."""
-
-    id: str
 
 
 def _envelopes(bearer) -> list[tuple[str, int]]:
@@ -598,44 +658,12 @@ def _envelopes(bearer) -> list[tuple[str, int]]:
     return found
 
 
-def _hold(mandate_id: str, envelopes: list[tuple[str, int]], amount: int, key: str) -> Hold:
-    """Reserve everywhere or nowhere. Exclusive, for the reason in pay()."""
-    held = [state.ledger.reserve(mandate_id, amount, key, exclusive=True).id]
+def _release(reservation_id: str) -> None:
+    """Give a hold back. Already gone is as good as given back."""
     try:
-        for envelope, cap in envelopes:
-            state.ledger.open(envelope, cap)
-            try:
-                held.append(state.ledger.reserve(
-                    envelope, amount, f"{key}@{envelope}", exclusive=True).id)
-            except InsufficientBudget as exc:
-                raise DelegatedBudgetExhausted(
-                    requested=exc.requested, available=exc.available, cap=exc.cap,
-                    committed=exc.committed, reserved=exc.reserved) from exc
-    except Exception:
-        _release(_HOLD_SEP.join(held))
-        raise
-    return Hold(_HOLD_SEP.join(held))
-
-
-def _release(hold_id: str):
-    """Give back every part of a hold. Returns the mandate's state."""
-    first = None
-    for part in hold_id.split(_HOLD_SEP):
-        try:
-            result = state.ledger.release(part)
-        except UnknownReservation:
-            continue
-        first = first or result
-    return first
-
-
-def _commit(hold_id: str):
-    """Turn every part of a hold into spend. Returns the mandate's state."""
-    parts = hold_id.split(_HOLD_SEP)
-    root = state.ledger.commit(parts[0])
-    for part in parts[1:]:
-        state.ledger.commit(part)
-    return root
+        state.ledger.release(reservation_id)
+    except UnknownReservation:
+        pass
 
 
 def _depth(bearer, claimed: int | None, *, mid: str, tool: str, context: str) -> int:
@@ -1075,6 +1103,9 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         if exc.status_code == 202:
             raise funnels.Escalated(detail.get("reason", "held for a human")) from exc
+        if detail.get("status") == "unsettled":
+            # Held, not refused. The budget has not come back.
+            raise funnels.Escalated(detail["reason"]) from exc
         raise RuntimeError(detail.get("denied", str(exc.detail))) from exc
     finally:
         MONITOR_ON.reset(reset)
@@ -1486,6 +1517,9 @@ def pay(
     idem = derive_key(mandate_id=mid, tool="pay",
                       payload={"cart": req.cart, "amount_paise": req.amount_paise})
     prior = state.replays.get(idem)
+    reservation = None if prior else _claim(mid, envelopes, req.amount_paise, idem, deny)
+    if reservation is None:
+        prior = prior or state.replays.get(idem)
     if prior is not None:
         # Amount and cart both match a payment already made inside the TTL.
         # Ordinarily that is a retry and the honest answer is the original
@@ -1500,7 +1534,7 @@ def pay(
         if req.repurchase:
             return _open_repurchase(
                 mid=mid, actor=actor, base_key=idem, req=req, deny=deny,
-                envelopes=envelopes,
+                envelopes=envelopes, bearer=bearer,
             )
         state.audit.append(
             mandate_id=mid, actor=actor, tool="pay", decision=Decision.ALLOWED,
@@ -1509,23 +1543,8 @@ def pay(
         )
         return PayResponse(**{**prior.result, "replayed": True})
 
-    try:
-        # Exclusive: if an identical payment already holds this key - waiting on
-        # a person, or simply still in flight - this one is refused rather than
-        # handed the same hold. Sharing it let both reach the rail.
-        reservation = _hold(mid, envelopes, req.amount_paise, idem)
-    except InsufficientBudget as exc:
-        raise deny(
-            "delegated budget exhausted" if isinstance(exc, DelegatedBudgetExhausted)
-            else "cumulative budget exhausted",
-            402,
-            {"requested": exc.requested, "available": exc.available,
-             "cap": exc.cap, "committed": exc.committed},
-        ) from exc
-    except UnknownMandate as exc:
-        raise deny("no mandate open for this token", 404) from exc
-    except LedgerError as exc:
-        raise deny(f"ledger refused: {exc}", 409) from exc
+    if reservation is None:
+        raise deny("this payment was already made, and its receipt is no longer kept", 409)
 
     # 6. monitor - the semantic layer, after the rules have already passed
     #
@@ -1574,11 +1593,9 @@ def pay(
     # `monitor: defer` in the audit as though it were an approval. The second
     # layer was asked for an opinion, gave one, and was overruled silently.
     #
-    # Honouring it means moving the reservation down. There is no partial commit
-    # in the ledger, so the held amount is released and re-reserved at the lower
-    # figure. The idempotency key is derived from the cart, which has not
-    # changed, so a replay still returns this reduced payment rather than
-    # becoming a second one.
+    # Honouring it means moving the reservation down, in place. The idempotency
+    # key is derived from the cart, which has not changed, so a replay still
+    # returns this reduced payment rather than becoming a second one.
     settle_amount = req.amount_paise
     deferred_from: int | None = None
 
@@ -1586,8 +1603,7 @@ def pay(
         suggested = judgement.suggested_amount_paise
         if suggested and 0 < suggested < req.amount_paise:
             try:
-                _release(reservation.id)
-                reservation = _hold(mid, envelopes, suggested, idem)
+                reservation = state.ledger.reduce(reservation.id, suggested)
             except LedgerError as exc:
                 raise deny(f"could not reduce to the suggested amount: {exc}", 409) from exc
             deferred_from, settle_amount = req.amount_paise, suggested
@@ -1610,6 +1626,7 @@ def pay(
             mandate_id=mid, reservation_id=reservation.id, idempotency_key=idem,
             amount_paise=settle_amount, cart=req.cart, context=req.context,
             reason=judgement.reason, counterparty=req.counterparty or "",
+            not_after=token.expiry_of(bearer), chain=tuple(bearer.revocation_ids),
         )
         _flag(req.counterparty, counterparties.ESCALATED)
         entry = state.audit.append(
@@ -1630,7 +1647,7 @@ def pay(
     # 7-9. charge, settle, record
     return PayResponse(**_settle(
         mandate_id=mid, reservation_id=reservation.id, idempotency_key=idem,
-        amount_paise=settle_amount, cart=req.cart, context=req.context,
+        amount_paise=settle_amount, context=req.context,
         counterparty=req.counterparty,
         detail={
             "monitor": (judgement.verdict.value if monitor_ran
@@ -1651,8 +1668,57 @@ def pay(
     ))
 
 
+def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
+           deny) -> Reservation | None:
+    """Hold the budget for this exact payment, or say why not.
+
+    None means there is nothing to hold for: the payment turned out to have been
+    made already. That is the answer a caller gets for repeating a request whose
+    first answer was lost, and it is found by asking the rail, not by guessing.
+
+    Exclusive throughout. If an identical payment already holds this key -
+    waiting on a person, or simply still in flight - this one is refused rather
+    than handed the same hold. Sharing it let both reach the rail.
+    """
+    for _ in range(2):
+        try:
+            return state.ledger.reserve(mid, amount, key, exclusive=True, envelopes=envelopes)
+        except InsufficientBudget as exc:
+            raise deny(
+                "delegated budget exhausted" if exc.delegated else "cumulative budget exhausted",
+                402,
+                {"requested": exc.requested, "available": exc.available,
+                 "cap": exc.cap, "committed": exc.committed},
+            ) from exc
+        except UnknownMandate as exc:
+            raise deny("no mandate open for this token", 404) from exc
+        except (InFlight, AlreadySettled) as exc:
+            outcome = settlement.look_into(state, exc.reservation)
+            if outcome == "settled":
+                return None
+            if outcome == "unknown":
+                raise _unsettled("the rail has still not said what became of this payment",
+                                 None) from exc
+            if outcome != "released":
+                raise deny(f"ledger refused: {exc}", 409) from exc
+        except LedgerError as exc:
+            raise deny(f"ledger refused: {exc}", 409) from exc
+    raise deny("an identical payment keeps taking this hold", 409)
+
+
+def _unsettled(reason: str, audit_seq: int | None) -> HTTPException:
+    """Neither paid nor refused. 504: the thing behind us did not answer."""
+    return HTTPException(504, {
+        "status": "unsettled",
+        "reason": f"the outcome of this payment is not known: {reason}",
+        "audit_seq": audit_seq,
+        "hint": "the budget stays held. Send the same request again and the gateway "
+                "looks the order up; it will not be charged twice.",
+    })
+
+
 def _open_repurchase(*, mid: str, actor: str, base_key: str, req, deny,
-                     envelopes: list[tuple[str, int]]) -> None:
+                     envelopes: list[tuple[str, int]], bearer) -> None:
     """Ask a person to authorise buying the same cart a second time.
 
     Always raises - either 202 with an approval to answer, or a denial. There is
@@ -1672,18 +1738,9 @@ def _open_repurchase(*, mid: str, actor: str, base_key: str, req, deny,
     # The repeat is a payment in its own right and is charged against the cap
     # like any other. A mandate with nothing left cannot buy the same thing
     # twice just because it once could.
-    try:
-        reservation = _hold(mid, envelopes, req.amount_paise, key)
-    except InsufficientBudget as exc:
-        raise deny(
-            "delegated budget exhausted" if isinstance(exc, DelegatedBudgetExhausted)
-            else "cumulative budget exhausted",
-            402,
-            {"requested": exc.requested, "available": exc.available,
-             "cap": exc.cap, "committed": exc.committed},
-        ) from exc
-    except LedgerError as exc:
-        raise deny(f"ledger refused: {exc}", 409) from exc
+    reservation = _claim(mid, envelopes, req.amount_paise, key, deny)
+    if reservation is None:
+        raise deny("this repeat was already paid for", 409)
 
     reason = (f"repeat purchase: this cart was already paid for in this window; "
               f"occurrence {occurrence}")
@@ -1691,6 +1748,7 @@ def _open_repurchase(*, mid: str, actor: str, base_key: str, req, deny,
         mandate_id=mid, kind="repurchase", reservation_id=reservation.id,
         idempotency_key=key, amount_paise=req.amount_paise, cart=req.cart,
         context=req.context, reason=reason, counterparty=req.counterparty or "",
+        not_after=token.expiry_of(bearer), chain=tuple(bearer.revocation_ids),
     )
     entry = state.audit.append(
         mandate_id=mid, actor=actor, tool="pay", decision=Decision.ESCALATED,
@@ -1711,61 +1769,24 @@ def _open_repurchase(*, mid: str, actor: str, base_key: str, req, deny,
 
 def _settle(
     *, mandate_id: str, reservation_id: str, idempotency_key: str, amount_paise: int,
-    cart: dict[str, Any], context: str, detail: dict[str, Any],
-    counterparty: str | None = None,
+    context: str, detail: dict[str, Any], counterparty: str | None = None,
 ) -> dict[str, Any]:
     """Charge, settle and record. Shared by /pay and an approved escalation.
 
     Extracted so a payment resumed by a human takes exactly the same path as one
     that was never paused - a resume that used a different code path would be a
-    second implementation of the most sensitive step in the system.
+    second implementation of the most sensitive step in the system. The path
+    itself is settlement.py; this turns its endings into HTTP.
     """
     try:
-        order = state.rail.create_order(
-            amount_paise=amount_paise,
-            receipt=idempotency_key,
-            notes={"mandate": mandate_id[:16], "context": context[:200]},
-        )
-    except PaymentError as exc:
-        # The charge never happened, so the budget goes back and the idempotency
-        # key is released, keeping the action retryable.
-        _release(reservation_id)
-        state.replays.forget(idempotency_key)
-        entry = state.audit.append(
-            mandate_id=mandate_id, actor="gateway", tool="pay",
-            decision=Decision.DENIED, reason=f"payment rail failed: {exc}",
-            context=context, amount_paise=amount_paise,
-        )
-        raise HTTPException(
-            502, {"denied": f"payment rail failed: {exc}", "audit_seq": entry.seq}
-        ) from exc
-
-    ledger_state = _commit(reservation_id)
-
-    # Recorded only for money that actually cleared. A reservation that was
-    # released, or a payment the rail refused, is not a dealing with anybody.
-    if counterparty:
-        try:
-            state.counterparties.record(
-                counterparty, amount_paise=amount_paise, mandate_id=mandate_id)
-        except Exception:  # noqa: BLE001 - the payment already succeeded
-            pass
-    entry = state.audit.append(
-        mandate_id=mandate_id, actor="gateway", tool="pay",
-        decision=Decision.ALLOWED, reason="paid", context=context,
-        amount_paise=amount_paise,
-        detail={"order_id": order.id, "remaining": ledger_state.available_paise, **detail},
-    )
-    result = {
-        "order_id": order.id,
-        "amount_paise": amount_paise,
-        "mandate_id": mandate_id,
-        "remaining_paise": ledger_state.available_paise,
-        "replayed": False,
-        "audit_seq": entry.seq,
-    }
-    state.replays.record(idempotency_key, result)
-    return result
+        return settlement.charge(state, settlement.Payment(
+            mandate_id=mandate_id, reservation_id=reservation_id,
+            idempotency_key=idempotency_key, amount_paise=amount_paise, context=context,
+            counterparty=counterparty or "", detail=detail))
+    except settlement.Refused as exc:
+        raise HTTPException(502, {"denied": exc.reason, "audit_seq": exc.audit_seq}) from exc
+    except settlement.Unsettled as exc:
+        raise _unsettled(exc.reason, exc.audit_seq) from exc
 
 
 class PayoutRequest(BaseModel):
@@ -1871,6 +1892,28 @@ def _sweep_expired() -> None:
         )
 
 
+@app.get("/unsettled")
+def list_unsettled(request: Request) -> dict[str, Any]:
+    """Payments that were started and never finished, oldest first.
+
+    Waiting on a person is not on this list; /approvals has those.
+    """
+    require_operator(request, tool="unsettled")
+    waiting = {a.reservation_id for a in state.approvals.pending()}
+    return {"unsettled": [
+        {"reservation_id": h.id, "mandate_id": h.mandate_id, "amount_paise": h.amount_paise,
+         "phase": h.phase, "since": h.created_at.isoformat()}
+        for h in state.ledger.open_holds() if h.id not in waiting
+    ]}
+
+
+@app.post("/unsettled")
+def recheck_unsettled(request: Request) -> dict[str, int]:
+    """Ask the rail about every one of them now, instead of at the next sweep."""
+    require_operator(request, tool="unsettled")
+    return settlement.recover(state)
+
+
 @app.get("/approvals")
 def list_approvals() -> dict[str, Any]:
     """Payments waiting on a person."""
@@ -1948,8 +1991,7 @@ def decide_approval(request: Request, approval_id: str,
     result = _settle(
         mandate_id=approval.mandate_id, reservation_id=approval.reservation_id,
         idempotency_key=approval.idempotency_key, amount_paise=approval.amount_paise,
-        cart=approval.cart, context=approval.context,
-        counterparty=approval.counterparty,
+        context=approval.context, counterparty=approval.counterparty,
         detail={"approval_id": approval.id, "approved_by": req.by,
                 "held_by": held_by, "monitor_reason": approval.reason,
                 "monitor": "escalate" if held_by == "escalate" else "not-consulted"},

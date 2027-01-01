@@ -26,6 +26,7 @@ from enum import Enum
 from typing import Any
 
 from .idempotency import canonical
+from .records import RecordExists, Records, StoreUnavailable, create
 
 GENESIS = "0" * 64
 
@@ -36,11 +37,16 @@ class Decision(str, Enum):
     ESCALATED is separate from DENIED on purpose: the monitor asking a human is
     not the same event as a rule refusing, and collapsing them would hide how
     often the second layer actually fires.
+
+    UNSETTLED is separate from both for the same reason. The rail was asked and
+    nobody knows what it did, so "allowed" would claim money moved and "denied"
+    would claim it did not.
     """
 
     ALLOWED = "allowed"
     DENIED = "denied"
     ESCALATED = "escalated"
+    UNSETTLED = "unsettled"
 
 
 @dataclass(frozen=True)
@@ -64,19 +70,40 @@ class AuditEntry:
         Order-independent, because canonical() sorts keys - so the digest
         depends on the content and not on how the dict happened to be built.
         """
-        body = asdict(self)
-        body.pop("entry_hash", None)
-        body["decision"] = self.decision.value
-        body["at"] = self.at.isoformat()
+        body = self.as_dict()
+        del body["entry_hash"]
         return hashlib.sha256(canonical(body).encode()).hexdigest()
+
+    def as_dict(self) -> dict[str, Any]:
+        """What is hashed and what is stored, so the two cannot drift apart."""
+        return {**asdict(self), "decision": self.decision.value, "at": self.at.isoformat()}
+
+    @classmethod
+    def from_dict(cls, row: dict[str, Any]) -> "AuditEntry":
+        return cls(**{**row, "decision": Decision(row["decision"]),
+                      "at": datetime.fromisoformat(row["at"])})
+
+
+class AuditUnavailable(Exception):
+    """The entry could not be written, so it was not written anywhere."""
 
 
 class AuditLog:
-    """An append-only chain. Nothing here can update or delete."""
+    """An append-only chain. Nothing here can update or delete.
 
-    def __init__(self) -> None:
+    With a record store, every entry is on disk before append() returns, and a
+    new process continues the chain it finds. It checks that chain first: adding
+    good entries to a broken history would only make the break harder to see.
+    """
+
+    KIND = "audit"
+
+    def __init__(self, records: Records | None = None) -> None:
         self._lock = threading.Lock()
-        self._entries: list[AuditEntry] = []
+        self._records = records
+        self._entries: list[AuditEntry] = [
+            AuditEntry.from_dict(row) for _, row in (records.all(self.KIND) if records else [])]
+        self.verify()
 
     def append(
         self,
@@ -107,6 +134,16 @@ class AuditLog:
                 detail=detail or {},
             )
             entry = AuditEntry(**{**draft.__dict__, "entry_hash": draft.compute_hash()})
+            if self._records is not None:
+                try:
+                    create(self._records, self.KIND, f"{entry.seq:012d}", entry.as_dict())
+                except RecordExists as exc:
+                    # Two gateways on one store would each keep their own idea of
+                    # the last entry. The second to write is stopped here.
+                    raise AuditUnavailable(
+                        f"entry {entry.seq} was written by another process") from exc
+                except StoreUnavailable as exc:
+                    raise AuditUnavailable(str(exc)) from exc
             self._entries.append(entry)
             return entry
 

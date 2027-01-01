@@ -238,11 +238,8 @@ def test_i2m_our_own_record_cannot_be_written_by_a_seller():
     book.record("clearline-traders", amount_paise=1_000, mandate_id="m1")
     assert book.lookup("clearline-traders").orders == 1
 
-    import inspect
-
-    from pocketchange import gateway
-
-    assert inspect.getsource(gateway).count("state.counterparties.record(") == 1
+    # That only the gateway can write it is shown over HTTP in
+    # test_counterparties.py::test_only_money_that_cleared_changes_the_record.
 
 
 # --- the register must not drift from reality ------------------------------

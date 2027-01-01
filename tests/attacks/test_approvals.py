@@ -150,11 +150,9 @@ def test_denied_approval_cannot_be_flipped_to_approved(gw):
 
 @pytest.mark.agent
 def test_expired_approval_cannot_be_released_late(gw):
-    from datetime import datetime, timedelta, timezone
-
     m = gw.mandate()
     approval = gw.escalate(m["token"])
-    gw.state.approvals.get(approval).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    gw.let_expire(approval)
     snap = gw.snapshot()
     r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
     gw.blocked(r, 409, snap, audit=False, reserved=False)

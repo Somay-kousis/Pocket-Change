@@ -70,17 +70,49 @@ def test_without_a_project_it_stays_in_memory(monkeypatch):
     assert isinstance(from_env(), InMemoryCounterparties)
 
 
-def test_the_record_cannot_be_written_from_outside_the_gateway():
+def test_only_money_that_cleared_changes_the_record():
     """The asymmetry that makes this worth having: a seller can inflate its own
-    review count, and cannot touch this."""
-    import inspect
+    review count, and cannot touch this.
 
+    This used to count how often a line appeared in gateway.py. Now it makes the
+    payments that must not count, then the one that must.
+    """
+    from pocketchange.razorpay_client import PaymentError, PaymentUnknown
+    from tests.attacks.conftest import Gateway
+
+    gw = Gateway()
+    m = gw.mandate(budget=10_000)
+    name, rail = "clearline-traders", gw.state.rail
+    charge = rail.create_order
+
+    def fails_with(exc):
+        def create_order(**_):
+            raise exc
+        return create_order
+
+    gw.pay(m["token"], 90_000, {"a": 1}, counterparty=name)            # over the cap
+    rail.create_order = fails_with(PaymentError("declined"))
+    gw.pay(m["token"], 1_000, {"b": 1}, counterparty=name)             # refused by the rail
+    rail.create_order = fails_with(PaymentUnknown("answer lost"))
+    gw.pay(m["token"], 1_000, {"c": 1}, counterparty=name)             # outcome unknown
+    rail.create_order = charge
+    row = gw.state.counterparties.lookup(name)
+    assert row is None or row.orders == 0
+
+    gw.pay(m["token"], 1_000, {"d": 1}, counterparty=name)
+    gw.pay(m["token"], 1_000, {"d": 1}, counterparty=name)             # the same one, sent again
+    row = gw.state.counterparties.lookup(name)
+    assert (row.orders, row.total_paise) == (1, 1_000)
+
+    # and nothing else the gateway offers writes to it
+    writers = [r.path for r in gateway_routes() if "counterpart" in r.path and "POST" in r.methods]
+    assert writers == []
+
+
+def gateway_routes():
     from pocketchange import gateway
 
-    source = inspect.getsource(gateway)
-    # Exactly one place writes it, and it is behind a settled payment.
-    assert source.count("state.counterparties.record(") == 1
-    assert "ledger_state = _commit(reservation_id)" in source
+    return [r for r in gateway.app.routes if getattr(r, "methods", None)]
 
 
 # --- how it went, not just that it happened ---------------------------------

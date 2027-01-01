@@ -19,12 +19,13 @@ expired one is denied and released rather than waiting forever.
 
 from __future__ import annotations
 
-import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
+
+from .records import MemoryRecords, Records, create
 
 DEFAULT_TTL = timedelta(minutes=15)
 
@@ -85,10 +86,27 @@ class PendingApproval:
     reservation_id: str = ""        # payment only
     idempotency_key: str = ""       # payment only
     subject_id: str = ""            # policy only: the standing order id
+    # Every block of the token that asked, so that withdrawing any of them also
+    # withdraws the question.
+    chain: tuple[str, ...] = ()
     status: ApprovalStatus = ApprovalStatus.PENDING
     decided_at: datetime | None = None
     decided_by: str = ""
     note: str = ""
+
+    def as_row(self) -> dict[str, Any]:
+        row = asdict(self)
+        for name in ("created_at", "expires_at", "decided_at"):
+            row[name] = row[name].isoformat() if row[name] else None
+        return {**row, "status": self.status.value, "chain": list(self.chain)}
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> "PendingApproval":
+        row = dict(row)
+        for name in ("created_at", "expires_at", "decided_at"):
+            row[name] = datetime.fromisoformat(row[name]) if row[name] else None
+        return cls(**{**row, "status": ApprovalStatus(row["status"]),
+                      "chain": tuple(row["chain"])})
 
     @property
     def is_open(self) -> bool:
@@ -112,20 +130,35 @@ class PendingApproval:
 
 
 class ApprovalStore:
-    """In-process, and shaped like ledger.Ledger so Firestore can replace it."""
+    """The queue, on the record store.
 
-    def __init__(self, ttl: timedelta = DEFAULT_TTL) -> None:
+    A restart used to empty it while the budget behind each entry stayed held,
+    so a payment waiting on a person could be neither approved nor let go.
+    """
+
+    KIND = "approvals"
+
+    def __init__(self, ttl: timedelta = DEFAULT_TTL, records: Records | None = None) -> None:
         self._ttl = ttl
-        self._lock = threading.Lock()
-        self._items: dict[str, PendingApproval] = {}
+        self._records = records if records is not None else MemoryRecords()
 
     def open(
         self, *, mandate_id: str, amount_paise: int, cart: dict[str, Any],
         context: str, reason: str, kind: str = "payment",
         reservation_id: str = "", idempotency_key: str = "", subject_id: str = "",
         counterparty: str = "", ttl: timedelta | None = None,
+        not_after: datetime | None = None, chain: tuple[str, ...] = (),
     ) -> PendingApproval:
+        """Put a question in front of a person.
+
+        `not_after` is when the authority behind the payment ends. A yes after
+        that would spend under a mandate that no longer exists, so the question
+        ends with it.
+        """
         now = datetime.now(timezone.utc)
+        # A policy can wait longer than a held payment: nothing is locked up
+        # while a person thinks about it.
+        deadline = now + (ttl or (self._ttl * 4 if kind == "policy" else self._ttl))
         approval = PendingApproval(
             id=f"ap_{uuid.uuid4().hex[:10]}",
             mandate_id=mandate_id,
@@ -139,41 +172,50 @@ class ApprovalStore:
             reason=reason,
             counterparty=counterparty,
             created_at=now,
-            # A policy can wait longer than a held payment: nothing is locked up
-            # while a person thinks about it.
-            expires_at=now + (ttl or (self._ttl * 4 if kind == "policy" else self._ttl)),
+            expires_at=min(deadline, not_after) if not_after else deadline,
+            chain=tuple(chain),
         )
-        with self._lock:
-            self._items[approval.id] = approval
+        create(self._records, self.KIND, approval.id, approval.as_row())
         return approval
 
     def get(self, approval_id: str) -> PendingApproval:
-        with self._lock:
-            if approval_id not in self._items:
-                raise UnknownApproval(f"no approval {approval_id}")
-            return self._items[approval_id]
+        row = self._records.get(self.KIND, approval_id)
+        if row is None:
+            raise UnknownApproval(f"no approval {approval_id}")
+        return PendingApproval.from_row(row)
 
     def resolve(
         self, approval_id: str, *, approved: bool, by: str = "human", note: str = ""
     ) -> PendingApproval:
         """Record a decision. Refuses to revisit one already made."""
-        with self._lock:
-            approval = self._items.get(approval_id)
-            if approval is None:
+        status = ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED
+        return self._close(approval_id, status, by, note)
+
+    def _close(self, approval_id: str, status: ApprovalStatus, by: str,
+               note: str) -> PendingApproval:
+        """Pending to closed, in one step. Of two people answering at the same
+        moment, or a person and the deadline, exactly one gets through."""
+        closed: list[PendingApproval] = []
+
+        def change(row: dict[str, Any] | None) -> dict[str, Any]:
+            if row is None:
                 raise UnknownApproval(f"no approval {approval_id}")
+            approval = PendingApproval.from_row(row)
             if not approval.is_open:
-                raise AlreadyResolved(
-                    f"{approval_id} was already {approval.status.value}"
-                )
-            approval.status = ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED
+                raise AlreadyResolved(f"{approval_id} was already {approval.status.value}")
+            approval.status = status
             approval.decided_at = datetime.now(timezone.utc)
             approval.decided_by = by
             approval.note = note
-            return approval
+            closed[:] = [approval]
+            return approval.as_row()
+
+        self._records.update(self.KIND, approval_id, change)
+        return closed[0]
 
     def pending(self) -> list[PendingApproval]:
-        with self._lock:
-            return [a for a in self._items.values() if a.is_open]
+        found = [PendingApproval.from_row(row) for _, row in self._records.all(self.KIND)]
+        return sorted((a for a in found if a.is_open), key=lambda a: a.created_at)
 
     def expired(self) -> list[PendingApproval]:
         """Mark and return approvals nobody answered in time.
@@ -182,15 +224,15 @@ class ApprovalStore:
         the ledger, and should not.
         """
         now = datetime.now(timezone.utc)
-        with self._lock:
-            stale = [a for a in self._items.values() if a.is_open and a.expires_at <= now]
-            for approval in stale:
-                approval.status = ApprovalStatus.EXPIRED
-                approval.decided_at = now
-                approval.decided_by = "timeout"
-                approval.note = "nobody answered before the deadline"
-            return stale
+        stale = []
+        for approval in self.pending():
+            if approval.expires_at <= now:
+                try:
+                    stale.append(self._close(approval.id, ApprovalStatus.EXPIRED, "timeout",
+                                             "nobody answered before the deadline"))
+                except AlreadyResolved:
+                    pass                         # answered in the last instant
+        return stale
 
     def __len__(self) -> int:
-        with self._lock:
-            return len(self._items)
+        return len(self._records.all(self.KIND))

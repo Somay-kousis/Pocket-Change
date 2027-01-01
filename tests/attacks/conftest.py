@@ -20,6 +20,7 @@ the suite says so instead of quietly passing.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -166,12 +167,17 @@ class Gateway:
                 "context": context, **extra}
         return self.agent.post("/pay", headers=headers, json=body)
 
-    def escalate(self, tok: str, amount: int = 5_000, cart=None) -> str:
+    def escalate(self, tok: str, amount: int = 5_000, cart=None, **extra) -> str:
         """Get one payment held for a person; returns the approval id."""
         self.monitor(Verdict.ESCALATE, "forty reams is not a studio's monthly use")
-        r = self.pay(tok, amount, cart or {"STA-A4-5": 40})
+        r = self.pay(tok, amount, cart or {"STA-A4-5": 40}, **extra)
         assert r.status_code == 202, r.text
         return r.json()["detail"]["approval_id"]
+
+    def let_expire(self, approval_id: str) -> None:
+        """Move one approval's deadline into the past, where it is stored."""
+        past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        self.state.records.update("approvals", approval_id, lambda row: {**row, "expires_at": past})
 
     # --- the money -----------------------------------------------------------
 
