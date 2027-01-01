@@ -2763,8 +2763,9 @@ def verify_audit() -> dict[str, Any]:
         "head": state.audit.head,
         "signed_head": state.audit.head_note(),
         "proves": (
-            "no entry was altered or removed in place, says the gateway itself. "
-            "To check without trusting it, use a head you kept: pocketchange audit-verify."
+            "no entry was altered or removed in place, and this is the gateway checking "
+            "itself. That the whole log was never rewritten takes an external anchor: a "
+            "head you kept, and pocketchange audit-verify."
         ),
     }
 
