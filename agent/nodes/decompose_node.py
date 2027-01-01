@@ -12,7 +12,7 @@ The model's answer is treated as a proposal, not a decision:
 
   * budget shares are RESCALED to fit, never trusted to sum correctly
   * a share of zero or less is dropped
-  * "specific" without a named supplier falls back to "catalogue"
+  * "specific" without a named supplier is left unset, so the parent decides
   * everything else - fan-out, cycles, conservation, depth, node budget - is
     caught by the funnel's own bounds, after this returns
 
@@ -47,7 +47,7 @@ class ProposedSubTask(BaseModel):
         default=None,
         description=(
             "Leave unset to inherit the parent task's sourcing. Set one only to "
-            "NARROW it - the funnel clamps anything wider back to the parent's."
+            "NARROW it under 'best' - the funnel ignores it everywhere else."
         ))
     supplier: Optional[str] = Field(
         default=None, description="Required when sourcing is 'specific'. Never invented.")
@@ -121,7 +121,8 @@ def make_decomposer(bounds: funnel.Bounds | None = None,
             "depth": node.depth,
             "max_depth": limits.max_depth,
             "max_fanout": limits.max_fanout,
-            "sourcing": node.sourcing,
+            "sourcing": (f"{node.sourcing}, only from {node.supplier}"
+                         if node.sourcing == funnel.SPECIFIC else node.sourcing),
         }
         last: Exception | None = None
         for attempt in range(ATTEMPTS):

@@ -31,6 +31,7 @@ import threading
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from importlib.util import find_spec
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
@@ -61,7 +62,7 @@ from .ledger import (
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
-from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation, canonical_name
+from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation, canonical_name, payee_list
 from .registry import AgentCard, AgentRegistry, ExceedsCard, RegistryError, UnknownAgent
 from .razorpay_client import from_env
 from .records import RecordExists, StoreUnavailable, create, delete, put
@@ -993,7 +994,8 @@ class RunRequest(BaseModel):
         default=True,
         description=(
             "Have a second model judge each decomposition before authority is "
-            "minted from it. Advisory: if it is unreachable the run proceeds."
+            "minted from it. It approves or refuses. If it is unreachable the run "
+            "proceeds, and the audit says how many plans it did not see."
         ),
     )
     # Sourcing has to travel as DATA, not only inside the task sentence.
@@ -1008,12 +1010,14 @@ class RunRequest(BaseModel):
         description=(
             "Where goods may be sourced from. The widest exposure any node in "
             "this run may have - sub-tasks inherit it and may narrow it, never "
-            "widen it."
+            "widen it. 'specific' stays with the named supplier throughout. 'best' "
+            "looks on the open web first and records what it found. It does not "
+            "choose: nothing reads the results."
         ),
     )
     supplier: str | None = Field(
         default=None, max_length=intake.MAX_SUPPLIER_CHARS,
-        description="Required when sourcing is 'specific'. Never invented.",
+        description="Required when sourcing is 'specific', and refused otherwise.",
     )
     monitor: bool = Field(
         default=True,
@@ -1025,37 +1029,27 @@ class RunRequest(BaseModel):
     )
 
 
-def _departmental(fan_out: int):
-    """A decomposer that needs no model, and does not pretend to be one.
-
-    Splits a task by department, then by category, then stops. Deterministic on
-    purpose: the console must work on a free tier with no key, and the bounds -
-    which are what this system is actually about - are model-independent.
-    """
+def _by_department(node, fan_out: int) -> list[funnels.SubTask]:
     DEPARTMENTS = ["engineering", "design", "operations", "finance", "support", "facilities"]
     CATEGORIES = ["workstations", "peripherals", "furniture", "consumables",
                   "networking", "licences"]
+    share = node.budget_paise // fan_out
+    if node.depth == 0:
+        return [funnels.SubTask(f"kit out {d}", share) for d in DEPARTMENTS[:fan_out]]
+    if node.depth == 1:
+        return [funnels.SubTask(f"{node.description}: {c}", share) for c in CATEGORIES[:fan_out]]
+    return []
 
-    def decompose(node):
-        share = node.budget_paise // fan_out
-        if node.depth == 0:
-            names = DEPARTMENTS[:fan_out]
-            return [funnels.SubTask(f"kit out {d}", share) for d in names]
-        if node.depth == 1:
-            names = CATEGORIES[:fan_out]
-            return [
-                funnels.SubTask(
-                    f"{node.description}: {c}", share,
-                    # One category per branch is sourced from the open web, so a
-                    # zero-budget looker appears in every run rather than only in
-                    # the ones a reader goes looking for.
-                    sourcing=funnels.BEST if c == "peripherals" else None,
-                )
-                for c in names
-            ]
-        return []
 
-    return decompose
+def _departmental(fan_out: int):
+    """A decomposer that needs no model, and does not pretend to be one.
+
+    Splits a task by department, then by category, then stops. Every piece is
+    sourced the way the person said. Deterministic on purpose: the console must
+    work on a free tier with no key, and the bounds - which are what this system is
+    actually about - are model-independent.
+    """
+    return lambda node: _by_department(node, fan_out)
 
 
 def _choose_decomposer(req: RunRequest, bounds: funnels.Bounds):
@@ -1086,24 +1080,42 @@ def _expected_model_calls(req: RunRequest, using_model: bool) -> int:
     minute, and a run that is one node too wide fails halfway through with the
     monitor failing open, which looks like approval.
 
-    A FLOOR, not a forecast, and exact only for the departmental decomposer.
-    This walks an evenly-divided tree, which is what `_departmental` builds by
-    construction. A model divides unevenly and keeps going where the work keeps
-    going, so real branches run deeper than the arithmetic here allows: a run
-    predicted at 5 calls made closer to 17. Reported alongside
-    `model_calls_exact` so nothing downstream shows a lower bound as a total.
+    The plan is made here once more, on paper. It used to be estimated with a
+    formula beside the one that plans, and about half of the figures that were
+    called exact were wrong.
+
+    Exact for the departmental decomposer, as long as the critic refuses nothing and
+    no payment goes to a person before the monitor sees it (see start_run). For a
+    model it is what an even split would cost, and that is neither a total nor a
+    limit: a model divides unevenly and keeps going where the work does. One run
+    predicted at 5 calls made closer to 17. `model_calls_exact` is there so that nothing
+    shows it as a total.
     """
-    layers, branches = 0, 0
-    budget = req.budget_paise
-    width = 1
-    while layers < req.max_depth and budget // req.fan_out >= req.floor_paise:
-        branches += width
-        width *= req.fan_out
-        budget //= req.fan_out
-        layers += 1
-    leaves = width
-    return ((branches if using_model else 0)
-            + (branches if req.critic and have_model() else 0)     # one judgement per plan
+    plans = asked = 0
+
+    def read(node, subtasks):
+        nonlocal plans
+        plans += 1
+        return funnels.CriticVerdict(True)
+
+    def divide(node):
+        nonlocal asked
+        asked += 1
+        if not using_model:
+            return _by_department(node, req.fan_out)
+        share = node.budget_paise // req.fan_out
+        return [funnels.SubTask(f"{node.id} part {i}", share) for i in range(req.fan_out)]
+
+    try:
+        bounds = _bounds_for(req)
+    except HTTPException:
+        return 0                        # a run that is refused asks nobody anything
+    paper = funnels.Funnel(None, description=req.task, budget_paise=req.budget_paise,
+                           bounds=bounds, bus=events.EventBus(history=1), critic=read)
+    paper.plan(divide)
+    leaves = sum(node.state == funnels.PENDING for node in paper.root.walk())
+    return ((asked if using_model else 0)
+            + (plans if req.critic and have_model() else 0)        # one judgement per plan
             + (leaves if req.monitor and monitor_judges(state.monitor) else 0))
 
 
@@ -1177,6 +1189,39 @@ def read_request(req: IntakeRequest) -> dict[str, Any]:
     return payload
 
 
+def _purpose_of(req: RunRequest) -> str:
+    """What the person authorised, in the words the monitor and the critic are given.
+
+    The supplier belongs in it. They know nothing of the field it came in. It is said
+    even when the task names it already: "modelling" has "Dell" in it, and a task can
+    name a supplier without saying that there is to be no other.
+    """
+    if req.sourcing != "specific":
+        return req.task
+    return f"{req.task}. Buy only from {(req.supplier or '').strip()}."
+
+
+def _bounds_for(req: RunRequest) -> funnels.Bounds:
+    """The limits one run is held to, or a 400 that says which of them cannot be.
+
+    The rail's own ceiling is overridable because it is an OBSERVED limit rather
+    than a documented contract: Razorpay refused a Rs 6,00,000 order and we
+    inferred the rest. A deployment that knows better should be able to say so.
+    """
+    try:
+        max_leaf = int(os.environ.get("POCKETCHANGE_MAX_LEAF_PAISE", "")
+                       or funnels.Bounds.max_leaf_paise)
+    except ValueError:
+        raise HTTPException(400, "POCKETCHANGE_MAX_LEAF_PAISE must be an integer") from None
+    try:
+        return funnels.Bounds(max_depth=req.max_depth, max_fanout=req.fan_out,
+                              decompose_floor_paise=req.floor_paise, max_leaf_paise=max_leaf)
+    except ValueError as exc:
+        # Caught here rather than three payments in: a floor at or above the rail
+        # cap describes a tree with no payable leaf anywhere in it.
+        raise HTTPException(400, {"denied": str(exc)}) from exc
+
+
 @app.post("/runs")
 def start_run(req: RunRequest) -> dict[str, Any]:
     """Mint a mandate and run a funnel under it, in the background.
@@ -1196,32 +1241,28 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         raise HTTPException(status, {"denied": reason})
     rate_limit_runs()
 
-    if req.sourcing == "specific" and not (req.supplier or "").strip():
+    supplier = (req.supplier or "").strip() or None
+    if req.sourcing == "specific" and not supplier:
         # A missing name is not a narrower instruction. Refusing beats sending
         # the tree to a supplier nobody named.
         raise HTTPException(400, {"denied": "sourcing 'specific' must name a supplier"})
-
-    # The rail's own ceiling, overridable because it is an OBSERVED limit rather
-    # than a documented contract: Razorpay refused a Rs 6,00,000 order and we
-    # inferred the rest. A deployment that knows better should be able to say so.
+    if supplier and req.sourcing != "specific":
+        # It was obeyed if the task did not divide, and dropped if it did.
+        raise HTTPException(400, {"denied": "a supplier goes with sourcing 'specific' only"})
     try:
-        max_leaf = int(os.environ.get("POCKETCHANGE_MAX_LEAF_PAISE", "")
-                       or funnels.Bounds.max_leaf_paise)
-    except ValueError:
-        raise HTTPException(400, "POCKETCHANGE_MAX_LEAF_PAISE must be an integer") from None
-
-    try:
-        bounds = funnels.Bounds(max_depth=req.max_depth, max_fanout=req.fan_out,
-                                max_nodes=128, decompose_floor_paise=req.floor_paise,
-                                max_leaf_paise=max_leaf)
+        if supplier:
+            payee_list((supplier,))
     except ValueError as exc:
-        # Caught here rather than three payments in: a floor at or above the rail
-        # cap describes a tree with no payable leaf anywhere in it.
         raise HTTPException(400, {"denied": str(exc)}) from exc
+
+    bounds = _bounds_for(req)
     decompose, decomposer_name = _choose_decomposer(req, bounds)
 
+    # The supplier is signed twice: in words, for whoever judges this, and as a rule,
+    # so that no token of this run can pay another one.
     root, mid = _open_mandate(
-        budget_paise=req.budget_paise, max_depth=req.max_depth, purpose=req.task,
+        budget_paise=req.budget_paise, max_depth=req.max_depth, purpose=_purpose_of(req),
+        payees=[supplier] if req.sourcing == "specific" else None,
         expires=datetime.now(timezone.utc) + timedelta(hours=1))
 
     critic = _make_critic(req) if req.critic else None
@@ -1229,10 +1270,12 @@ def start_run(req: RunRequest) -> dict[str, Any]:
     run = funnels.Funnel(
         root, description=req.task, budget_paise=req.budget_paise,
         bounds=bounds, bus=events.bus,
-        search=lambda node: _search_for(node),
+        # Without the agent package there is nobody to look, and then no looker is
+        # made. That is the one case nothing is said about: nothing was tried.
+        search=_search_for if find_spec("agent") else None,
         critic=critic,
         sourcing=req.sourcing,
-        supplier=(req.supplier or "").strip() or None,
+        supplier=supplier,
         run_id=mid,
     )
 
@@ -1241,20 +1284,24 @@ def start_run(req: RunRequest) -> dict[str, Any]:
 
     finished = threading.Event()
 
-    def stalled() -> None:
-        if finished.is_set():
+    def watch() -> None:
+        left = RUN_DEADLINE_SECONDS
+        while not finished.wait(left):
+            # Counted from the last thing heard of the run, not from its start. A plan
+            # takes one model call per branch now before anything is paid, and a run can
+            # be slow without being stuck.
+            left = RUN_DEADLINE_SECONDS - (perf_counter() - run.heard_at)
+            if left > 0:
+                continue
+            # The work cannot be cancelled from here - a blocked HTTP call in a
+            # daemon thread is not interruptible - but the console can at least stop
+            # showing a live spinner over a run that is not moving.
+            events.bus.emit(
+                "root", events.BOUND_HIT, depth=0, fault=True, run_id=mid,
+                reason=(f"no progress for {RUN_DEADLINE_SECONDS:.0f}s - the run is stalled, "
+                        "most likely on a model call that never returned"),
+            )
             return
-        # The work cannot be cancelled from here - a blocked HTTP call in a
-        # daemon thread is not interruptible - but the console can at least stop
-        # showing a live spinner over a run that is not moving.
-        events.bus.emit(
-            "root", events.BOUND_HIT, depth=0, fault=True, run_id=mid,
-            reason=(f"no progress for {RUN_DEADLINE_SECONDS:.0f}s - the run is stalled, "
-                    "most likely on a model call that never returned"),
-        )
-
-    watchdog = threading.Timer(RUN_DEADLINE_SECONDS, stalled)
-    watchdog.daemon = True
 
     def drive() -> None:
         try:
@@ -1264,9 +1311,8 @@ def start_run(req: RunRequest) -> dict[str, Any]:
                             reason=f"run failed: {exc}")
         finally:
             finished.set()
-            watchdog.cancel()
 
-    watchdog.start()
+    threading.Thread(target=watch, daemon=True, name=f"watch-{mid[:8]}").start()
     threading.Thread(target=drive, daemon=True, name=f"run-{mid[:8]}").start()
 
     return {
@@ -1287,8 +1333,13 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         "expected_model_calls": _expected_model_calls(
             req, using_model=decomposer_name.startswith("model")),
         # Exact only when the tree's shape is known in advance, which is to say
-        # only when no model is choosing it.
-        "model_calls_exact": not decomposer_name.startswith("model"),
+        # only when no model is choosing it. A critic may refuse a part of it. And
+        # every payment has to reach the monitor: above these limits a person is
+        # asked instead.
+        "model_calls_exact": not (
+            decomposer_name.startswith("model") or critic
+            or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PAISE")
+            or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE")),
     }
 
 
@@ -1297,17 +1348,30 @@ def _write_down_run(mandate_id: str, task: str, result: funnels.FunnelResult) ->
 
     What the run refused, what it left waiting, and which plans went ahead
     without the critic having seen them were only ever events, and events are
-    allowed to be lost.
+    allowed to be lost. Every piece that was not bought is named, whatever the
+    reason, because the one that is missing is the one somebody will ask about.
     """
     summary = result.summary()
+    if result.complete:
+        decision, reason = Decision.ALLOWED, "run complete"
+    elif result.refusals:
+        decision, reason = Decision.DENIED, "run incomplete"
+    elif len(result.approvals) == len(result.escalations):
+        decision, reason = Decision.ESCALATED, "run waiting for a person"
+    else:
+        decision, reason = Decision.UNSETTLED, "run waiting to hear what the rail did"
     state.audit.append(
-        mandate_id=mandate_id, actor="gateway", tool="run",
-        decision=Decision.ALLOWED if result.complete else Decision.DENIED,
-        reason="run complete" if result.complete else "run incomplete",
+        mandate_id=mandate_id, actor="gateway", tool="run", decision=decision, reason=reason,
         context=task, amount_paise=summary["committed_paise"],
         detail={**{k: summary[k] for k in ("nodes", "leaves", "executed", "refused", "escalated")},
+                "orders": result.orders(),
+                "plans_the_critic_read": result.reviewed,
+                "plans_the_critic_refused": len(result.critiques),
                 "plans_the_critic_missed": result.unreviewed,
-                "refusals": [f"{node}: {why}"[:200] for node, why in result.refusals[:20]]})
+                "stopped_by": result.stopped,
+                "approval_ids": result.approvals,
+                "not_bought": [f"{n.id} ({n.description[:80]}): {n.refusal or n.state}"[:300]
+                               for n in result.not_bought]})
 
 
 def _make_critic(req: "RunRequest"):
@@ -1322,29 +1386,31 @@ def _make_critic(req: "RunRequest"):
     try:
         from agent.nodes.critic_node import make_critic
 
-        return make_critic(intent=req.task)
+        return make_critic(intent=_purpose_of(req))
     except Exception:  # noqa: BLE001
         return None
 
 
 def _search_for(node) -> list[dict[str, Any]]:
-    """Sourcing for a `best` node. Marked at the boundary, as everywhere else."""
-    try:
-        from agent import search as websearch
+    """Look for a `best` node. Marked at the boundary, as everywhere else.
 
-        hits = websearch.search(node.description)
-        # Remember which suppliers address our agent instead of describing goods.
-        # Recorded, never used to block: a phrase list is trivially evaded, and
-        # the value is that the next payment to them carries this history.
-        for supplier, url in websearch.suspicious(hits):
-            try:
-                state.counterparties.flag(websearch.attributable(supplier, url),
-                                          counterparties.INJECTION)
-            except Exception:  # noqa: BLE001
-                pass
-        return [h.as_prompt_dict() for h in hits]
-    except Exception:  # noqa: BLE001 - the console must survive a missing agent package
-        return []
+    What is found is shown and kept, and nothing chooses from it. A search that fails
+    raises, and the looker says so. It used to come back as an empty list, which reads
+    as somebody having looked.
+    """
+    from agent import search as websearch
+
+    hits = websearch.search(node.description)
+    # Remember which suppliers address our agent instead of describing goods.
+    # Recorded, never used to block: a phrase list is trivially evaded, and
+    # the value is that the next payment to them carries this history.
+    for supplier, url in websearch.suspicious(hits):
+        try:
+            state.counterparties.flag(websearch.attributable(supplier, url),
+                                      counterparties.INJECTION)
+        except Exception:  # noqa: BLE001
+            pass
+    return [h.as_prompt_dict() for h in hits]
 
 
 @dataclass(frozen=True)
@@ -1395,13 +1461,16 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         if exc.status_code == 202:
-            raise funnels.Escalated(detail.get("reason", "held for a human")) from exc
+            raise funnels.Escalated(detail.get("reason", "held for a human"),
+                                    approval_id=detail.get("approval_id")) from exc
         if detail.get("status") == "unsettled":
             # Held, not refused. The budget has not come back.
             raise funnels.Escalated(detail["reason"]) from exc
         raise RuntimeError(detail.get("denied", str(exc.detail))) from exc
     finally:
         MONITOR_ON.reset(reset)
+
+    node.paid_paise = response.amount_paise       # the monitor may have asked for less
 
     # These hold live tokens, so only the recent ones are kept.
     for old in list(_REPLAYABLE)[:-MAX_REPLAYABLE]:
