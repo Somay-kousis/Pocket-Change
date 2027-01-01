@@ -108,21 +108,24 @@ def test_sending_it_again_finds_the_first_order_instead_of_making_a_second(gw, h
     assert money(gw, m) == (1, 6_000, 0)
 
 
-def test_an_order_that_is_not_there_yet_is_not_an_order_that_will_never_be(gw):
+def test_if_the_first_one_never_arrived_sending_it_again_makes_it(gw):
+    """Same payment, same receipt. The rail returns the first order if there is
+    one, so asking again cannot make two."""
     m = start(gw, "never arrived")
     gw.pay(m["token"], 6_000, CART)
     again = gw.pay(m["token"], 6_000, CART)
-    assert again.status_code == 504
-    assert money(gw, m) == (0, 0, 6_000)
-
-
-def test_after_long_enough_a_missing_order_means_it_never_happened(gw, monkeypatch):
-    m = start(gw, "never arrived")
-    gw.pay(m["token"], 6_000, CART)
-    later(monkeypatch, seconds=settlement.GIVE_UP_AFTER.total_seconds() + 1)
-    again = gw.pay(m["token"], 6_000, CART)
-    assert again.status_code == 200 and again.json()["replayed"] is False
+    assert again.status_code == 200
     assert money(gw, m) == (1, 6_000, 0)
+
+
+@pytest.mark.parametrize("second", ["refused", "never arrived"])
+def test_a_no_to_the_second_attempt_says_nothing_about_the_first(gw, second):
+    """The first may still have gone through. A refusal now, for being over a
+    rate limit for one, is not proof that it did not."""
+    m = start(gw, "never arrived", second)
+    gw.pay(m["token"], 6_000, CART)
+    assert gw.pay(m["token"], 6_000, CART).status_code == 504
+    assert money(gw, m) == (0, 0, 6_000)
 
 
 def test_while_the_lookup_itself_fails_nothing_is_concluded(gw, monkeypatch):
@@ -130,7 +133,39 @@ def test_while_the_lookup_itself_fails_nothing_is_concluded(gw, monkeypatch):
     gw.pay(m["token"], 6_000, CART)
     gw.state.rail.lookup_fails = True
     later(monkeypatch, days=1)
-    assert gw.pay(m["token"], 6_000, CART).status_code == 504
+    assert settlement.recover(gw.state)["unknown"] == 1
+    assert money(gw, m) == (0, 0, 6_000)
+
+
+def test_the_sweep_only_looks_and_gives_up_after_an_hour_of_empty_answers(gw, monkeypatch):
+    """It never asks for the order itself. The authority for this payment may
+    have ended since, and nobody is there to have checked it."""
+    m = start(gw, "never arrived")
+    gw.pay(m["token"], 6_000, CART)
+    passed, real = [0], settlement.now
+    monkeypatch.setattr(settlement, "now", lambda: real() + timedelta(minutes=passed[0]))
+    for minute in range(0, 60):
+        passed[0] = minute
+        assert settlement.recover(gw.state)["released"] == 0
+        assert money(gw, m) == (0, 0, 6_000)
+    assert 3 <= gw.state.rail.lookups <= 8, "it backs off"
+    passed[0] = 61
+    assert settlement.recover(gw.state)["released"] == 1
+    assert money(gw, m) == (0, 0, 0)
+
+
+def test_a_lookup_that_failed_does_not_count_as_an_empty_answer(gw, monkeypatch):
+    m = start(gw, "never arrived")
+    gw.pay(m["token"], 6_000, CART)
+    passed, real = [0], settlement.now
+    monkeypatch.setattr(settlement, "now", lambda: real() + timedelta(minutes=passed[0]))
+    gw.state.rail.lookup_fails = True
+    for minute in (1, 2, 5, 15, 30, 60, 61):
+        passed[0] = minute
+        settlement.recover(gw.state)
+    gw.state.rail.lookup_fails = False
+    passed[0] = 125
+    assert settlement.recover(gw.state)["released"] == 0, "one empty answer is not three"
     assert money(gw, m) == (0, 0, 6_000)
 
 
@@ -149,6 +184,18 @@ def test_the_held_budget_counts_at_every_level_below_the_mandate(gw):
     assert gw.pay(sub, 6_000, {"MON-27Q-1": 1}).status_code == 402
     assert gw.pay(sub, 6_000, CART).status_code == 200      # the same one, found
     assert gw.pay(sub, 1_001, {"MON-27Q-1": 1}).status_code == 402
+
+
+def test_the_agents_words_do_not_go_to_the_rail(gw):
+    """Razorpay refuses a request with an emoji in its notes, so an agent that
+    wrote one could not pay. And its text ended up on a merchant's dashboard."""
+    m = start(gw)
+    r = gw.pay(m["token"], 6_000, CART, context="two reams please \U0001f600 <script>",
+               counterparty="Meridian \U0001f600 Systems")
+    assert r.status_code == 200
+    notes = gw.state.rail.orders[0].raw["notes"]
+    assert all(v.isascii() and "<" not in v for v in notes.values()), notes
+    assert "reams" not in str(notes)
 
 
 def test_an_order_found_at_another_amount_is_not_taken_as_ours(gw):

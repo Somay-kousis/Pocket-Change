@@ -4,12 +4,15 @@ Deliberately thin. This module is the one place in the system that holds a
 payment credential, and the agent must never be able to import it - if it can
 call this directly, every check upstream is decoration.
 
-On idempotency: Razorpay offers X-Payout-Idempotency, X-Transfer-Idempotency and
-X-Refund-Idempotency, but publishes no idempotency header for Orders creation,
-which is the endpoint a checkout uses. So a repeated create is a second order,
-and two things follow. The ledger has to be what stops a repeat. And when a
-create is asked for and the answer is lost, nothing may be concluded until the
-order has been looked up by the receipt we sent with it.
+On idempotency: a create is a second order unless it says otherwise. Razorpay
+has headers for payouts, transfers and refunds and none for orders, but since
+2026 an order can be sent with `unique_receipt: true`, and then a receipt that
+was already used returns the order it was used for. We always send it, so asking
+again for the same payment is safe for 180 days.
+
+That protects one call to one endpoint. It knows nothing about a budget shared by
+eighty agents, and it cannot help unless the receipt is the same, so the ledger
+is still what decides whether a payment may be asked for at all.
 
 Every call therefore ends one of three ways:
 
@@ -80,6 +83,10 @@ _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
 # side, a conflict with a request still running, a request that came too early.
 _AMBIGUOUS_4XX = frozenset({408, 409, 425})
 
+# Two documented 400s that mean an order may exist: the first attempt is still
+# being handled, or the receipt already has one.
+_MAY_EXIST = ("another request in progress", "receipt should be unique")
+
 
 class RazorpayClient:
     """Talks to Razorpay over HTTP Basic auth."""
@@ -90,6 +97,14 @@ class RazorpayClient:
                  transport: httpx.BaseTransport | None = None) -> None:
         if not key_id or not key_secret:
             raise ValueError("Razorpay credentials are required")
+        # What is allowed, not what is forbidden. Refusing rzp_live_ alone lets
+        # through every spelling nobody thought of, and nothing in this project
+        # should ever move real money.
+        if not key_id.startswith("rzp_test_"):
+            kind = "a live key" if key_id.startswith("rzp_live_") else "not a test key"
+            raise ValueError(
+                f"RAZORPAY_KEY_ID is {kind}. Pocket Change is test-mode only; "
+                "generate test credentials instead.")
         self._key_id = key_id
         self._auth = (key_id, key_secret)
         self._timeout = timeout
@@ -108,7 +123,8 @@ class RazorpayClient:
 
     def create_order(self, *, amount_paise: int, receipt: str, notes: dict[str, str]) -> Order:
         """Create an order. Amount is paise, as Razorpay expects."""
-        asked = {"amount": amount_paise, "currency": "INR", "receipt": receipt, "notes": notes}
+        asked = {"amount": amount_paise, "currency": "INR", "receipt": receipt,
+                 "unique_receipt": True, "notes": notes}
         try:
             response = self._call("POST", json=asked)
         except _NEVER_SENT as exc:
@@ -119,7 +135,10 @@ class RazorpayClient:
 
         status = response.status_code
         if 400 <= status < 500 and status not in _AMBIGUOUS_4XX:
-            raise PaymentError(f"Razorpay rejected the order ({status}): {_description(response)}")
+            said = _description(response)
+            if _is_their_trouble(response) or any(m in said.lower() for m in _MAY_EXIST):
+                raise PaymentUnknown(f"Razorpay answered {status}: {said}")
+            raise PaymentError(f"Razorpay rejected the order ({status}): {said}")
         if not 200 <= status < 300:
             raise PaymentUnknown(f"Razorpay answered {status}, which does not say "
                                  "whether the order was created")
@@ -155,6 +174,16 @@ def _description(response: httpx.Response) -> str:
         return response.text[:300]
 
 
+def _is_their_trouble(response: httpx.Response) -> bool:
+    """An error on Razorpay's side, which they can send with a 4xx status."""
+    try:
+        error = response.json()["error"]
+        return error.get("code") in ("SERVER_ERROR", "GATEWAY_ERROR") \
+            or error.get("source") == "internal"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _read_order(response: httpx.Response) -> Order | None:
     try:
         return _as_order(response.json())
@@ -179,6 +208,10 @@ class FakeRail:
 
     Tests must be able to exercise the full check order without creating real
     orders, and without credentials being present at all.
+
+    It makes a second order for a repeated receipt, which the real one would not.
+    On purpose: a test that counts orders is then testing this gateway, and not
+    the rail's own protection behind it.
     """
 
     is_simulated = True
@@ -207,20 +240,9 @@ class FakeRail:
 
 
 def from_env() -> PaymentRail:
-    """Real client if credentials are set, otherwise the fake.
-
-    Accepts test keys and nothing else. It used to refuse keys that start with
-    rzp_live_, which lets through anything it has not heard of. Nothing in this
-    project should ever move real money, so the rule is what is allowed.
-    """
+    """Real client if credentials are set, otherwise the fake. Test keys only."""
     key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
     key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
     if not key_id or not key_secret:
         return FakeRail()
-    if not key_id.startswith("rzp_test_"):
-        kind = "a live key" if key_id.startswith("rzp_live_") else "not a test key"
-        raise ValueError(
-            f"RAZORPAY_KEY_ID is {kind}. Pocket Change is test-mode only; "
-            "generate test credentials instead."
-        )
     return RazorpayClient(key_id, key_secret)

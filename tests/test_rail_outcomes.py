@@ -43,6 +43,8 @@ def test_an_accepted_order():
     order = ask(handler)
     assert (order.id, order.amount_paise, order.receipt) == ("order_A", 5_000, "r1")
     assert seen["amount"] == 5_000 and seen["currency"] == "INR" and seen["receipt"] == "r1"
+    # With this, a receipt already used returns the order it was used for.
+    assert seen["unique_receipt"] is True
     assert seen["auth"].startswith("Basic ")
 
 
@@ -54,6 +56,28 @@ def test_a_refusal_is_a_refusal(status):
     with pytest.raises(PaymentError) as caught:
         ask(lambda r: httpx.Response(status, json={"error": {"description": "no thanks"}}))
     assert "no thanks" in str(caught.value)
+
+
+@pytest.mark.parametrize("said", [
+    "Another request in progress for the same process.", "Order receipt should be unique.",
+])
+def test_a_rejection_that_means_the_order_may_exist(said):
+    """Two documented 400s are not refusals. One says the first attempt is still
+    running, the other that the receipt already has an order."""
+    body = {"error": {"code": "BAD_REQUEST_ERROR", "description": said,
+                      "metadata": {"order_id": "order_A"}}}
+    with pytest.raises(PaymentUnknown):
+        ask(lambda r: httpx.Response(400, json=body))
+
+
+@pytest.mark.parametrize("error", [
+    {"code": "SERVER_ERROR", "description": "We are facing some trouble"},
+    {"code": "GATEWAY_ERROR", "description": "Payment failed"},
+    {"code": "BAD_REQUEST_ERROR", "source": "internal", "description": "try again"},
+])
+def test_their_own_trouble_is_not_a_refusal_whatever_the_status(error):
+    with pytest.raises(PaymentUnknown):
+        ask(lambda r: httpx.Response(400, json={"error": error}))
 
 
 @pytest.mark.parametrize("exc", [
@@ -190,3 +214,9 @@ def test_a_test_key_gives_the_real_client_and_none_gives_the_stand_in(monkeypatc
     monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_abc")
     monkeypatch.setenv("RAZORPAY_KEY_SECRET", "shh")
     assert isinstance(from_env(), RazorpayClient) and from_env().is_test_mode
+
+
+def test_the_client_itself_refuses_a_live_key():
+    """from_env is not the only way to build one."""
+    with pytest.raises(ValueError):
+        RazorpayClient("rzp_live_x", "secret")

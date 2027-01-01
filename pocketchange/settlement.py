@@ -24,7 +24,7 @@ Two rules carry it.
 from __future__ import annotations
 
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
@@ -33,7 +33,7 @@ from .audit import AuditLog, AuditUnavailable, Decision
 from .counterparties import CounterpartyBook
 from .idempotency import ReplayStore
 from .ledger import CHARGING, HELD, UNKNOWN, Ledger, LedgerError, Reservation, UnknownReservation
-from .razorpay_client import PaymentError, PaymentRail, PaymentUnknown, receipt_for
+from .razorpay_client import Order, PaymentError, PaymentRail, PaymentUnknown, receipt_for
 from .records import Records, StoreUnavailable, delete, put
 
 NOTES = "payments"
@@ -41,9 +41,14 @@ NOTES = "payments"
 # Longer than any live call to the rail can take. Before this, "charging" may
 # simply mean that another request is waiting for its answer right now.
 RUNNING_FOR = timedelta(seconds=60)
-# How long the rail may take to show an order it accepted. Only after this is
-# "no such order" read as "there will never be one".
-GIVE_UP_AFTER = timedelta(minutes=5)
+# When to look for an order whose answer was lost, counted from when it was asked
+# for, and after that once an hour. Razorpay gives this schedule for payouts:
+# 1, 2 and 5 minutes, and at least an hour before calling one failed.
+LOOK_AFTER = tuple(timedelta(minutes=m) for m in (1, 2, 5, 15, 30, 60))
+# "No such order" is only read as "there will never be one" after this long, and
+# after this many empty answers. A lookup that failed is not an empty answer.
+GIVE_UP_AFTER = timedelta(hours=1)
+EMPTY_ANSWERS = 3
 # A hold nobody asked about for this long belongs to a request that died.
 ABANDONED_AFTER = timedelta(minutes=5)
 
@@ -96,6 +101,8 @@ class Payment:
     counterparty: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
     started_at: str = ""
+    looked: int = 0                 # times the sweep went looking for the order
+    empty: int = 0                  # times the rail said there is none
 
 
 def charge(books: Books, payment: Payment) -> dict[str, Any]:
@@ -109,11 +116,7 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
         raise Refused(f"this payment is already being made: {exc}", None) from exc
 
     try:
-        order = books.rail.create_order(
-            amount_paise=payment.amount_paise,
-            receipt=receipt_for(payment.idempotency_key),
-            notes={"mandate": payment.mandate_id[:16], "context": payment.context[:200]},
-        )
+        order = _ask(books, payment)
     except PaymentError as exc:
         raise Refused(*_give_back(books, payment, f"payment rail failed: {exc}")) from exc
     except Exception as exc:  # noqa: BLE001
@@ -123,6 +126,14 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
             f"the call to the rail broke: {type(exc).__name__}")
         raise Unsettled(*_leave_open(books, payment, reason)) from exc
     return _finish(books, payment, order.id)
+
+
+def _ask(books: Books, payment: Payment) -> Order:
+    return books.rail.create_order(
+        amount_paise=payment.amount_paise, receipt=receipt_for(payment.idempotency_key),
+        # Our ids only. The agent's words used to go along, and the rail refuses
+        # a request with an emoji in it.
+        notes={"pc_mandate": payment.mandate_id[:16], "pc_hold": payment.reservation_id[:16]})
 
 
 def look_into(books: Books, hold: Reservation | None) -> str:
@@ -135,10 +146,13 @@ def look_into(books: Books, hold: Reservation | None) -> str:
         return "waiting"
     if hold.settled and books.records.get(NOTES, hold.id) is None:
         return "waiting"
-    return resume(books, hold)
+    # Whoever is asking has just shown the authority for exactly this payment, so
+    # the rail may be asked for it again.
+    return resume(books, hold, ask_again=True)
 
 
-def resume(books: Books, hold: Reservation) -> str:
+def resume(books: Books, hold: Reservation, *, ask_again: bool = False,
+           look_now: bool = False) -> str:
     """Move one open payment as far as the evidence allows.
 
     Returns "settled", "released", "running" (somebody may still be on it) or
@@ -149,10 +163,10 @@ def resume(books: Books, hold: Reservation) -> str:
         current = books.ledger.find(hold.idempotency_key)
         if current is None or current.id != hold.id:
             return "released"
-        return _resume(books, current)
+        return _resume(books, current, ask_again, look_now or ask_again)
 
 
-def _resume(books: Books, hold: Reservation) -> str:
+def _resume(books: Books, hold: Reservation, ask_again: bool, look_now: bool) -> str:
     note = books.records.get(NOTES, hold.id)
     payment = Payment(**note) if note else Payment(
         mandate_id=hold.mandate_id, reservation_id=hold.id,
@@ -180,24 +194,46 @@ def _resume(books: Books, hold: Reservation) -> str:
     if hold.phase == CHARGING and age < RUNNING_FOR:
         return "running"
 
+    if hold.phase != UNKNOWN:
+        _leave_open(books, payment, "interrupted while the rail was being asked")
+    if not look_now and age < _next_look(payment.looked):
+        return "unknown"
+
+    order, answered = None, True
     try:
         order = books.rail.find_order(receipt_for(hold.idempotency_key))
-        answered = True
+        if order is None and ask_again:
+            # Same receipt, so this returns the first order if there is one. A
+            # refusal now would say nothing about then, which is why it lands in
+            # the same place as no answer.
+            order = _ask(books, payment)
     except Exception:  # noqa: BLE001 - no answer is not an answer
-        order, answered = None, False
+        answered = False
     if order is not None and order.amount_paise == hold.amount_paise:
         _finish(books, payment, order.id, recovered=True)
         return "settled"
-    if answered and order is None and age >= GIVE_UP_AFTER:
+
+    payment = replace(payment, looked=payment.looked + (not ask_again),
+                      empty=payment.empty + (answered and order is None))
+    if payment.empty >= EMPTY_ANSWERS and age >= GIVE_UP_AFTER:
         _give_back(books, payment, "the rail has no such order, so nothing was charged")
         return "released"
-    if hold.phase != UNKNOWN:
-        _leave_open(books, payment, "interrupted while the rail was being asked")
+    put(books.records, NOTES, hold.id, asdict(payment))
     return "unknown"
 
 
-def recover(books: Books) -> dict[str, int]:
-    """Go through everything unfinished. Run at start, on a timer, and by hand."""
+def _next_look(looked: int) -> timedelta:
+    if looked < len(LOOK_AFTER):
+        return LOOK_AFTER[looked]
+    return LOOK_AFTER[-1] * (looked - len(LOOK_AFTER) + 2)
+
+
+def recover(books: Books, *, look_now: bool = False) -> dict[str, int]:
+    """Go through everything unfinished. Run at start and on a timer.
+
+    `look_now` is for a person who wants an answer: it asks the rail about every
+    open payment whether or not it is time to look again.
+    """
     counts = dict(NOTHING_OPEN)
     waiting = {a.reservation_id for a in books.approvals.pending()}
     holds = {h.id: h for h in books.ledger.open_holds() if h.id not in waiting}
@@ -210,7 +246,7 @@ def recover(books: Books) -> dict[str, int]:
             else:
                 delete(books.records, NOTES, key)
     for hold in holds.values():
-        counts[resume(books, hold)] += 1
+        counts[resume(books, hold, look_now=look_now)] += 1
     return counts
 
 
@@ -300,4 +336,4 @@ def _available(books: Books, mandate_id: str) -> int | None:
 
 
 def _dated(payment: Payment) -> Payment:
-    return Payment(**{**asdict(payment), "started_at": now().isoformat()})
+    return replace(payment, started_at=now().isoformat())

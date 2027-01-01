@@ -2055,7 +2055,7 @@ def list_unsettled(request: Request) -> dict[str, Any]:
 def recheck_unsettled(request: Request) -> dict[str, int]:
     """Ask the rail about every one of them now, instead of at the next sweep."""
     require_operator(request, tool="unsettled")
-    return settlement.recover(state)
+    return settlement.recover(state, look_now=True)
 
 
 @app.get("/approvals")
