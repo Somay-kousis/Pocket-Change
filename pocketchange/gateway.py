@@ -21,6 +21,7 @@ cannot show that an attack was stopped.
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import json
 import math
@@ -52,7 +53,7 @@ from . import token
 from . import memory as memory_bank
 from . import settlement
 from .approvals import AlreadyResolved, ApprovalStore, PendingApproval, UnknownApproval
-from .audit import AuditLog, AuditTampered, AuditUnavailable, Decision
+from .audit import AuditKey, AuditLog, AuditTampered, AuditUnavailable, Decision
 from .idempotency import MAX_MANDATE_LIFETIME, ReplayStore, canonical, derive_key
 from .ledger import (
     HELD, AlreadySettled, InFlight, InsufficientBudget, LedgerError, LedgerUnavailable,
@@ -176,7 +177,9 @@ class State:
         stores = stores_from_env()
         self.ledger, self.records = stores.ledger, stores.records
         self.replays = ReplayStore(records=self.records)
-        self.audit = AuditLog(self.records if stores.durable else None)
+        self.audit = AuditLog(
+            self.records if stores.durable else None,
+            AuditKey(keys.audit_seed(), os.environ.get("POCKETCHANGE_AUDIT_ORIGIN", "").strip()))
         self.rail = from_env()
         self.monitor = monitor_from_env()
         self.intents = Intents(self.records)
@@ -708,6 +711,9 @@ class PayResponse(BaseModel):
     remaining_paise: int | None
     replayed: bool
     audit_seq: int | None
+    # The signed head of the audit log, with this payment in it. Keep it: the log
+    # can never again be shown without this payment and still match it.
+    audit_head: str | None = None
 
 
 # --- who is asking -------------------------------------------------------------
@@ -1503,6 +1509,10 @@ def healthz() -> dict[str, Any]:
         "rail": "fake" if isinstance(state.rail, FakeRail) else "razorpay-test",
         "audit_entries": len(state.audit),
         "audit_head": state.audit.head[:16],
+        # To check a log or a receipt with. Better taken from somewhere other than
+        # the gateway you are checking.
+        "audit_key": state.audit.key.public,
+        "root_key": bytes(state.root_public_key.to_bytes()).hex(),
         # Added because the console had no way to know a ticked "semantic
         # monitor" box was sitting over a monitor that could not judge.
         "capabilities": capabilities(),
@@ -2702,18 +2712,40 @@ def facts(request: Request) -> dict[str, Any]:
     }
 
 
+@app.get("/audit/checkpoint")
+def audit_checkpoint() -> Response:
+    """The signed head: how many entries, and one hash over all of them."""
+    return Response(state.audit.head_note(), media_type="text/plain; charset=utf-8")
+
+
+@app.get("/audit/consistency")
+def audit_consistency(old: Annotated[int, Query(ge=0)]) -> dict[str, Any]:
+    """What shows that the log behind an older head is the start of this one."""
+    size = len(state.audit)
+    if old > size:
+        raise HTTPException(400, {"denied": f"the log has {size} entries"})
+    return {"old": old, "new": size,
+            "proof": [base64.b64encode(h).decode() for h in state.audit.consistency(old)]}
+
+
+@app.get("/audit/lines")
+def audit_lines(request: Request, start: Annotated[int, Query(ge=0)] = 0,
+                count: Annotated[int, Query(ge=1, le=10_000)] = 10_000) -> Response:
+    """Entries exactly as they are hashed, one to a line, for audit_verify.py."""
+    require_operator(request, tool="audit")
+    lines = state.audit.lines(start, count)
+    return Response(b"".join(line + b"\n" for line in lines), media_type="application/x-ndjson")
+
+
 @app.get("/audit/verify")
 def verify_audit() -> dict[str, Any]:
-    """Recompute the hash chain.
+    """The gateway checking itself, which is worth what that is worth.
 
-    AuditLog.verify() and .head have existed since day three with no way to reach
-    them, which made the tamper-evidence a claim rather than a check.
-
-    Be precise about what this proves. Each entry stores the hash of the one
-    before it, so altering or removing an entry in place breaks every hash after
-    it and is caught here. It does NOT prove the log was never rewritten from
-    genesis - that needs an anchor outside this process, which we do not have.
-    Saying otherwise would be exactly the overreach this project avoids.
+    Each entry stores the hash of the one before it, so altering or removing one
+    in place breaks every hash after it and is caught here. That the whole log was
+    not rewritten is something only a head kept elsewhere can show: see
+    /audit/checkpoint, the head in every receipt, and audit_verify.py, which
+    checks all of it without asking this process anything.
     """
     try:
         state.audit.verify()
@@ -2729,9 +2761,10 @@ def verify_audit() -> dict[str, Any]:
         "ok": True,
         "entries": len(state.audit),
         "head": state.audit.head,
+        "signed_head": state.audit.head_note(),
         "proves": (
-            "no entry was altered or removed in place. Not that the whole log "
-            "was never rewritten - that needs an external anchor."
+            "no entry was altered or removed in place, says the gateway itself. "
+            "To check without trusting it, use a head you kept: pocketchange audit-verify."
         ),
     }
 

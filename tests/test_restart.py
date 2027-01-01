@@ -11,10 +11,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from pocketchange.approvals import AlreadyResolved, ApprovalStatus, ApprovalStore
-from pocketchange.audit import AuditLog, AuditTampered, AuditUnavailable, Decision
+from pocketchange.audit import AuditKey, AuditLog, AuditTampered, AuditUnavailable, Decision
 from pocketchange.idempotency import ReplayStore
 from pocketchange.records import SqliteRecords, StoreUnavailable, put
 from pocketchange.sqlite_store import Database
+
+
+KEY = AuditKey(bytes(range(32)))
 
 
 @pytest.fixture
@@ -31,18 +34,18 @@ def line(log, n, **extra):
 
 
 def test_the_chain_continues_across_a_restart(reopen):
-    first = AuditLog(reopen())
+    first = AuditLog(reopen(), KEY)
     for n in range(3):
         line(first, n)
-    second = AuditLog(reopen())
+    second = AuditLog(reopen(), KEY)
     assert [e.seq for e in second.entries()] == [0, 1, 2] and second.head == first.head
     assert line(second, 3).prev_hash == first.head
-    AuditLog(reopen()).verify()
+    AuditLog(reopen(), KEY).verify()
 
 
 @pytest.mark.parametrize("damage", ["edit", "remove", "swap"])
 def test_a_gateway_does_not_start_on_a_history_that_was_changed(reopen, damage):
-    log = AuditLog(reopen())
+    log = AuditLog(reopen(), KEY)
     for n in range(4):
         line(log, n)
     records = reopen()
@@ -55,21 +58,21 @@ def test_a_gateway_does_not_start_on_a_history_that_was_changed(reopen, damage):
         put(records, "audit", "000000000001", rows["000000000002"])
         put(records, "audit", "000000000002", rows["000000000001"])
     with pytest.raises(AuditTampered):
-        AuditLog(reopen())
+        AuditLog(reopen(), KEY)
 
 
 def test_two_gateways_cannot_both_write_one_audit(reopen):
-    one, two = AuditLog(reopen()), AuditLog(reopen())
+    one, two = AuditLog(reopen(), KEY), AuditLog(reopen(), KEY)
     line(one, 0)
     with pytest.raises(AuditUnavailable):
         line(two, 0)
     assert len(two) == 0, "what was not stored must not be in memory either"
-    assert len(AuditLog(reopen())) == 1
+    assert len(AuditLog(reopen(), KEY)) == 1
 
 
 def test_an_entry_that_cannot_be_stored_is_not_an_entry(reopen):
     records = reopen()
-    log = AuditLog(records)
+    log = AuditLog(records, KEY)
     line(log, 0)
     head = log.head
     records.update = lambda *a: (_ for _ in ()).throw(StoreUnavailable("disk full"))

@@ -1,32 +1,37 @@
-"""Append-only hash-linked audit chain and completion blocks.
-
-Razorpay's brief asks to "show the audit trail". This is it.
+"""The audit trail: append-only, kept, and signed.
 
 Every decision is recorded - allowed and refused alike, each with its reason.
 A log that only records successes cannot demonstrate that an attack was stopped,
-and demonstrating exactly that is the whole demo.
+and demonstrating exactly that is the whole point.
 
 Entries are hash-linked: each carries the hash of the one before it, so altering
-or removing any entry breaks every hash after it. That does not prevent tampering
-by whoever holds the log, but it makes tampering *evident*, which is the property
-an auditor actually needs.
+or removing one breaks every hash after it. That is the same technique a split
+tally stick used - notches cut across two halves that had to match when rejoined.
 
-The technique is the same one a split tally stick used - notches cut across two
-halves that had to match when rejoined. Seven hundred years older than SHA-256,
-identical idea.
+A chain has a blind spot, though, and this one had it. Nothing follows the newest
+entry, so cutting off the end breaks nothing, and somebody who can write the file
+can recompute every hash in it. So the log is also a tree, and its head - how many
+entries, and one hash over all of them - is signed with a key of its own after
+each one. The head goes out with every receipt. audit_verify.py is the other half:
+it checks a log against a head with only the public key.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
+from nacl.signing import SigningKey
+
+from . import audit_verify as av
 from .idempotency import canonical
-from .records import RecordExists, Records, StoreUnavailable, create
+from .records import RecordExists, Records, StoreUnavailable, create, put
 
 GENESIS = "0" * 64
 
@@ -78,6 +83,10 @@ class AuditEntry:
         """What is hashed and what is stored, so the two cannot drift apart."""
         return {**asdict(self), "decision": self.decision.value, "at": self.at.isoformat()}
 
+    def line(self) -> bytes:
+        """The entry as one line of ASCII. These bytes are what the tree is over."""
+        return canonical(self.as_dict()).encode()
+
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> "AuditEntry":
         return cls(**{**row, "decision": Decision(row["decision"]),
@@ -88,22 +97,70 @@ class AuditUnavailable(Exception):
     """The entry could not be written, so it was not written anywhere."""
 
 
-class AuditLog:
-    """An append-only chain. Nothing here can update or delete.
+class AuditTampered(Exception):
+    """The log does not verify. Something was edited, removed or cut off."""
 
-    With a record store, every entry is on disk before append() returns, and a
-    new process continues the chain it finds. It checks that chain first: adding
-    good entries to a broken history would only make the break harder to see.
+
+class AuditKey:
+    """What signs the head. Not the root key: whoever can sign a mandate should
+    not be able to sign a history in which it was never used, or the reverse.
+
+    `origin` names the log, and by the format's convention looks like an address
+    its owner controls.
     """
 
-    KIND = "audit"
+    def __init__(self, seed: bytes, origin: str = "") -> None:
+        self._signing = SigningKey(seed)
+        raw = bytes(self._signing.verify_key)
+        self.origin = origin or f"pocketchange.local/audit/{hashlib.sha256(raw).hexdigest()[:8]}"
+        self.public = av.public_key_string(self.origin, raw)
 
-    def __init__(self, records: Records | None = None) -> None:
+    def sign(self, size: int, root: bytes) -> str:
+        text = av.Head(self.origin, size, root).text()
+        signature = self._signing.sign(text.encode()).signature
+        return text + "\n" + av.signature_line(
+            self.origin, bytes(self._signing.verify_key), signature)
+
+
+class AuditLog:
+    """An append-only log. Nothing here can update or delete.
+
+    With a record store, every entry is on disk before append() returns, and a
+    new process continues the log it finds. It checks it first, against the signed
+    head as well as against itself: adding good entries to a broken history would
+    only make the break harder to see.
+    """
+
+    KIND, HEAD = "audit", "audit_head"
+
+    def __init__(self, records: Records | None = None, key: AuditKey | None = None) -> None:
         self._lock = threading.Lock()
         self._records = records
+        self.key = key or AuditKey(os.urandom(32))
         self._entries: list[AuditEntry] = [
             AuditEntry.from_dict(row) for _, row in (records.all(self.KIND) if records else [])]
+        self._tree = av.Tree()
+        for line in self.lines():
+            self._tree.add(av.leaf_hash(line))
+        self._note = ""
         self.verify()
+        if records is not None:
+            self._check_against_head(records)
+
+    def _check_against_head(self, records: Records) -> None:
+        kept = records.get(self.HEAD, "latest")
+        if kept is None:
+            if self._entries:
+                raise AuditTampered("there are entries, and the signed head over them is gone")
+            return
+        try:
+            av.verify_log(self.lines(), kept["head"], kept["key"])
+        except av.Untrustworthy as exc:
+            raise AuditTampered(str(exc)) from exc
+        if kept["key"] != self.key.public:
+            self.append(mandate_id="gateway", actor="gateway", tool="audit",
+                        decision=Decision.ALLOWED, reason="this log is signed with a new key",
+                        detail={"was": kept["key"], "now": self.key.public})
 
     def append(
         self,
@@ -131,9 +188,11 @@ class AuditLog:
                 reason=reason,
                 context=context,
                 prev_hash=prev,
-                detail=detail or {},
+                # A copy, and only what JSON can hold. The caller's own dictionary
+                # could be changed after it was hashed.
+                detail=json.loads(canonical(detail or {})),
             )
-            entry = AuditEntry(**{**draft.__dict__, "entry_hash": draft.compute_hash()})
+            entry = replace(draft, entry_hash=draft.compute_hash())
             if self._records is not None:
                 try:
                     create(self._records, self.KIND, f"{entry.seq:012d}", entry.as_dict())
@@ -145,14 +204,45 @@ class AuditLog:
                 except StoreUnavailable as exc:
                     raise AuditUnavailable(str(exc)) from exc
             self._entries.append(entry)
+            self._tree.add(av.leaf_hash(entry.line()))
+            self._note = ""
+            if self._records is not None:
+                # After the entry, never before it: a head over something that was
+                # not stored would be a false alarm at the next start.
+                try:
+                    put(self._records, self.HEAD, "latest",
+                        {"head": self._signed(), "key": self.key.public})
+                except StoreUnavailable:
+                    pass                         # the next one signs over this one too
             return entry
+
+    def _signed(self) -> str:
+        if not self._note:
+            self._note = self.key.sign(self._tree.size, self._tree.root)
+        return self._note
+
+    def head_note(self) -> str:
+        """The signed head over everything so far. Worth keeping somewhere else."""
+        with self._lock:
+            return self._signed()
+
+    def lines(self, start: int = 0, count: int | None = None) -> list[bytes]:
+        """Entries exactly as they are hashed. What a verifier wants."""
+        end = None if count is None else start + count
+        return [entry.line() for entry in self._entries[start:end]]
+
+    def consistency(self, old: int) -> list[bytes]:
+        """What shows that a log of `old` entries is the start of this one."""
+        with self._lock:
+            return av.consistency(old, [av.leaf_hash(line) for line in self.lines()])
 
     def verify(self) -> None:
         """Walk the chain. Raises on the first entry that does not hold.
 
         Checks both links: that each entry's own hash still matches its content,
         and that it points at its predecessor. The first catches edited entries,
-        the second catches removed ones.
+        the second catches removed ones, and the count against the tree catches a
+        missing end.
         """
         expected_prev = GENESIS
         for i, entry in enumerate(self._entries):
@@ -163,6 +253,9 @@ class AuditLog:
             if entry.entry_hash != entry.compute_hash():
                 raise AuditTampered(f"entry {i} content does not match its hash")
             expected_prev = entry.entry_hash
+        if len(self._entries) != self._tree.size:
+            raise AuditTampered(
+                f"{self._tree.size} entries were written and {len(self._entries)} are here")
 
     def entries(self, mandate_id: str | None = None) -> list[AuditEntry]:
         with self._lock:
@@ -172,14 +265,10 @@ class AuditLog:
 
     @property
     def head(self) -> str:
-        """Current tip. Publishing this pins the whole history."""
+        """Hash of the newest entry."""
         with self._lock:
             return self._entries[-1].entry_hash if self._entries else GENESIS
 
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
-
-
-class AuditTampered(Exception):
-    """The chain does not verify. Something was edited or removed."""

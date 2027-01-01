@@ -52,7 +52,8 @@ def test_every_route_says_who_it_is_for():
 def test_what_a_stranger_can_reach_is_a_short_list():
     open_to_all = {r for r, who in access.ACCESS.items() if who == access.OPEN}
     assert open_to_all == {("GET", "/status"), ("GET", "/healthz"), ("GET", "/facts"),
-                           ("GET", "/session"), ("POST", "/session"), ("DELETE", "/session")}
+                           ("GET", "/session"), ("POST", "/session"), ("DELETE", "/session"),
+                           ("GET", "/audit/checkpoint"), ("GET", "/audit/consistency")}
 
 
 BODIES = {

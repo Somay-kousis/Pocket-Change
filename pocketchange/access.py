@@ -36,6 +36,9 @@ ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/session"): OPEN,
     ("POST", "/session"): OPEN,          # checks the credential it is given
     ("DELETE", "/session"): OPEN,
+    # A count and a hash, for people to keep. The more of them outside, the better.
+    ("GET", "/audit/checkpoint"): OPEN,
+    ("GET", "/audit/consistency"): OPEN,
 
     ("POST", "/pay"): HOLDER,
     ("POST", "/payout"): HOLDER,
@@ -53,6 +56,7 @@ ACCESS: dict[tuple[str, str], str] = {
     # then called "your instruction".
     ("POST", "/events"): OPERATOR,
     ("POST", "/standing"): OPERATOR,
+    ("GET", "/audit/lines"): OPERATOR,
 
     ("GET", "/audit"): CONSOLE,
     ("GET", "/audit/verify"): CONSOLE,

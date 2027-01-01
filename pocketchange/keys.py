@@ -36,6 +36,7 @@ from .idempotency import MAX_MANDATE_LIFETIME
 
 ROOT_KEY_FILE = "root.key"
 RETIRED_FILE = "root.retired.json"
+AUDIT_KEY_FILE = "audit.key"
 KEY_BYTES = 32
 
 
@@ -78,17 +79,37 @@ def key_id_of(public: PublicKey) -> int:
 
 
 def _folder(directory: Path | None) -> Path:
-    return directory or Path(os.getenv("POCKETCHANGE_KEY_DIR", "").strip() or ".keys")
+    """Where keys are kept. Not where the command happened to be typed: started
+    from another folder, the gateway used to make itself a new root key there."""
+    named = os.getenv("POCKETCHANGE_KEY_DIR", "").strip()
+    if directory or named:
+        return directory or Path(named).expanduser()
+    checkout = Path(__file__).resolve().parent.parent
+    if (checkout / "pyproject.toml").exists():
+        return checkout / ".keys"
+    return Path.home() / ".pocketchange"
 
 
-def _pair(raw: bytes, where: str) -> KeyPair:
+def _checked(raw: bytes, where: str) -> bytes:
+    if len(raw) != KEY_BYTES or len(set(raw)) < 8:
+        what = (f"holds {len(raw)} bytes and a key is {KEY_BYTES}" if len(raw) != KEY_BYTES
+                else "is not random, so anyone could guess it")
+        raise DamagedKey(
+            f"{where} {what}. It was not touched. Restore it from a backup. Or move it "
+            "away to start with a new key, which cancels every mandate signed so far.")
+    return raw
+
+
+def _from_hex(text: str, where: str) -> bytes:
+    try:
+        return bytes.fromhex(text)
+    except ValueError:
+        raise DamagedKey(f"{where} is not hexadecimal") from None
+
+
+def _pair(raw: bytes) -> KeyPair:
     # `PrivateKey.from_bytes` needs the algorithm named explicitly - the raw 32
     # bytes do not say which curve they belong to.
-    if len(raw) != KEY_BYTES:
-        raise DamagedKey(
-            f"{where} holds {len(raw)} bytes and a root key is {KEY_BYTES}. It was not "
-            "touched. Restore it from a backup. Or move it away to start with a new "
-            "key, which cancels every mandate signed so far.")
     return KeyPair.from_private_key(PrivateKey.from_bytes(raw, Algorithm.Ed25519))
 
 
@@ -116,15 +137,35 @@ def _write_private(path: Path, content: bytes, *, replace: bool) -> None:
         draft.unlink(missing_ok=True)
 
 
+def _kept_seed(path: Path) -> bytes:
+    """The 32 secret bytes in this file, made on first use and checked every time."""
+    if not path.exists():
+        try:
+            _write_private(path, os.urandom(KEY_BYTES), replace=False)
+        except FileExistsError:
+            pass                                 # another gateway was first; use theirs
+    raw = path.read_bytes()
+    if path.stat().st_mode & 0o077:
+        raise DamagedKey(f"{path} can be read by other users of this machine. If nobody "
+                         f"has, run: chmod 600 {path}")
+    return _checked(raw, str(path))
+
+
 def load_or_create(directory: Path | None = None) -> KeyRing:
     """The root key, created on first use and reused thereafter."""
     path = _folder(directory) / ROOT_KEY_FILE
-    if not path.exists():
-        try:
-            _write_private(path, bytes(KeyPair().private_key.to_bytes()), replace=False)
-        except FileExistsError:
-            pass                                 # another gateway was first; use theirs
-    return KeyRing(_pair(path.read_bytes(), str(path)), _read_retired(path.parent))
+    return KeyRing(_pair(_kept_seed(path)), _read_retired(path.parent))
+
+
+def audit_seed() -> bytes:
+    """The secret that signs the audit head. Kept beside the root key, never the
+    same one. POCKETCHANGE_AUDIT_KEY takes it from a secret store."""
+    handed_in = os.getenv("POCKETCHANGE_AUDIT_KEY", "").strip()
+    if handed_in:
+        return _checked(_from_hex(handed_in, "POCKETCHANGE_AUDIT_KEY"), "POCKETCHANGE_AUDIT_KEY")
+    if os.getenv("POCKETCHANGE_EPHEMERAL_KEYS") == "1":
+        return os.urandom(KEY_BYTES)
+    return _kept_seed(_folder(None) / AUDIT_KEY_FILE)
 
 
 def _read_retired(folder: Path) -> dict[int, tuple[PublicKey, datetime]]:
@@ -173,11 +214,8 @@ def from_env() -> KeyRing:
     """
     handed_in = os.getenv("POCKETCHANGE_ROOT_KEY", "").strip()
     if handed_in:
-        try:
-            raw = bytes.fromhex(handed_in)
-        except ValueError:
-            raise DamagedKey("POCKETCHANGE_ROOT_KEY is not hexadecimal") from None
-        return KeyRing(_pair(raw, "POCKETCHANGE_ROOT_KEY"))
+        where = "POCKETCHANGE_ROOT_KEY"
+        return KeyRing(_pair(_checked(_from_hex(handed_in, where), where)))
     if os.getenv("POCKETCHANGE_EPHEMERAL_KEYS") == "1":
         return KeyRing(KeyPair())
     return load_or_create()

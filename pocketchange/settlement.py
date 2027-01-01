@@ -273,7 +273,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
     result = {
         "order_id": order_id, "amount_paise": payment.amount_paise,
         "mandate_id": payment.mandate_id, "remaining_paise": remaining,
-        "replayed": False, "audit_seq": None,
+        "replayed": False, "audit_seq": None, "audit_head": None,
     }
     try:
         result["audit_seq"] = books.audit.append(
@@ -282,6 +282,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
             amount_paise=payment.amount_paise,
             detail={"order_id": order_id, "remaining": remaining, **payment.detail, **extra},
         ).seq
+        result["audit_head"] = books.audit.head_note()
         books.replays.record(payment.idempotency_key, result)
         if "ledger" not in extra:
             delete(books.records, NOTES, payment.reservation_id)
