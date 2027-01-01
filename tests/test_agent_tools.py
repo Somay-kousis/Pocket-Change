@@ -8,6 +8,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from agent.buyer import build_payer, build_shopper
+from agent.models import llm
 from agent.tools import ToolSurface
 from merchant import catalog, offers
 from pocketchange import gateway
@@ -154,3 +156,13 @@ def test_an_exception_does_not_quote_the_token(tools, use):
     assert "LocalProtocolError" in said
     for raw in held(tools):
         assert raw not in said
+
+
+# --- asking a model -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("build", [build_shopper, build_payer])
+def test_the_old_pair_of_agents_asks_its_model_like_everybody_else(tools, build):
+    """Given a bare name, the framework opens a client of its own, and the first 429
+    ends the errand."""
+    assert build(tools, "gemini-x").model.retry_options == llm.RETRY
