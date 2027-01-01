@@ -1,0 +1,204 @@
+/* The console. It is the same place as the front page: sage ground, forest bars, pixel type for
+   names and amounts. Colour says one thing each: green went through, amber waits for somebody,
+   coral was refused or stopped. Nothing is said by colour alone. */
+
+@import './base.css';
+
+body { padding-bottom: 4rem; }
+body > * { --side: max(1rem, (100vw - 68rem) / 2); }
+.about, main, body > .trouble { margin-inline: var(--side); }
+
+h2 { font-family: var(--pixel); font-weight: 400; font-size: 2.4rem; line-height: 1; }
+h2:focus { outline: none; }
+.small { font-size: 0.875rem; color: var(--ink-3); }
+.lead { max-width: 42rem; color: var(--ink-2); margin: 0.5rem 0 1rem; }
+.bad { color: var(--coral-ink); }
+.good { color: var(--green-ink); }
+.nothing, .none { color: var(--ink-3); }
+.trouble {
+  background: var(--coral-soft); color: var(--coral-ink);
+  border-left: 6px solid var(--coral); padding: 0.75rem 1rem; margin-block: 1rem;
+}
+
+/* --- things to press and to type in ------------------------------------------ */
+
+button, summary, select {
+  min-height: 2.75rem; padding: 0.5rem 1rem; cursor: pointer;
+  background: var(--paper-3); border: 1px solid var(--edge); border-radius: 4px;
+}
+button:hover, summary:hover { background: #fff; border-color: var(--ink); }
+button:disabled, button[aria-disabled] { cursor: default; color: var(--ink-3); background: var(--paper-2); border-style: dashed; }
+button.go:enabled:not([aria-disabled]) { background: var(--green-ink); border-color: var(--green-ink); color: #fff; }
+button.go:enabled:not([aria-disabled]):hover { background: var(--ink); }
+button.no:enabled:not([aria-disabled]) { border-color: var(--coral-ink); color: var(--coral-ink); }
+button.quiet { background: none; }
+.chip { min-height: 2.25rem; padding: 0.25rem 0.75rem; font-size: 0.875rem; }
+.chip[aria-pressed='true'] { background: var(--ink); border-color: var(--ink); color: var(--paper-3); }
+
+input:not([type='checkbox']), textarea {
+  display: block; width: 100%; min-height: 2.75rem; padding: 0.5rem 0.75rem;
+  background: #fff; border: 1px solid var(--edge); border-radius: 4px;
+}
+textarea { resize: vertical; }
+input:disabled { background: var(--paper-2); }
+label { font-weight: 600; }
+.acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.75rem; }
+
+/* A switch that stops something. The first press only opens it. */
+.asks summary { display: inline-block; list-style: none; color: var(--coral-ink); border-color: var(--coral-ink); }
+.asks summary::-webkit-details-marker { display: none; }
+.asks form {
+  max-width: 34rem; margin-top: 0.5rem; padding: 1rem;
+  color: var(--ink); background: var(--paper-3); border: 1px solid var(--coral-ink); border-radius: 4px;
+}
+.asks form > * + * { margin-top: 0.75rem; }
+.asks label { display: block; }
+
+/* --- the top ------------------------------------------------------------------- */
+
+.top {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem;
+  padding: 0.75rem var(--side); background: var(--forest); color: var(--on-forest);
+}
+.top h1 { font-family: var(--pixel); font-weight: 400; font-size: 1.75rem; line-height: 1; margin-right: auto; }
+.top h1 a { text-decoration: none; }
+.top h1 a:hover { text-decoration: underline; }
+.top .live { font-size: 0.875rem; color: var(--on-forest-2); }
+.top .quiet { border-color: var(--on-forest-2); }
+.top .quiet:hover { background: var(--on-forest); color: var(--ink); }
+.stop-everything details[open] { width: 100%; }
+.stop-everything:has([open]) { flex-basis: 100%; }
+
+.stopped {
+  position: sticky; top: 0; z-index: 2; max-height: 100dvh; overflow: auto;
+  padding: 0.75rem var(--side); background: var(--coral-ink); color: #fff; font-size: 1.125rem;
+}
+.stopped .asks { margin-top: 0.5rem; font-size: 1rem; }
+/* What the keyboard moves to must not end up under it. */
+html:has(.stopped:not([hidden])) { scroll-padding-top: 8rem; }
+
+.about ul { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; list-style: none; padding-block: 0.75rem; font-size: 0.875rem; }
+.about li { color: var(--ink-2); }
+.about .bad { color: var(--amber-ink); font-weight: 600; }
+
+/* --- who is here ---------------------------------------------------------------- */
+
+.sign-in { max-width: 26rem; padding-block: 2rem; }
+.sign-in > * + * { margin-top: 0.75rem; }
+
+/* --- the views ------------------------------------------------------------------ */
+
+.views { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin-block: 0.5rem 1.5rem; border-bottom: 1px solid var(--edge); }
+.views a { padding: 0.625rem 0; text-decoration: none; color: var(--ink-2); border-bottom: 4px solid transparent; }
+.views a:hover { border-color: var(--edge); }
+.views [aria-current] { color: var(--ink); font-weight: 600; border-color: var(--ink); }
+.views b:not(:empty) { padding: 0 0.4rem; background: var(--amber-ink); color: #fff; border-radius: 4px; }
+
+#unfinished ul { max-width: 42rem; list-style: none; }
+#unfinished li { padding: 0.625rem 0.875rem; background: var(--amber-soft); border-left: 4px solid var(--amber); }
+#unfinished li + li { margin-top: 0.25rem; }
+
+/* --- what a person decides from -------------------------------------------------- */
+
+.card {
+  margin-block: 1rem 2rem; padding: clamp(1rem, 3vw, 1.75rem);
+  background: var(--paper-3); border: 1px solid var(--edge); border-left: 6px solid var(--amber); border-radius: 4px;
+}
+.card h3 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1.5rem; }
+.card .who { font-size: clamp(1.5rem, 1rem + 2.5vw, 2.25rem); line-height: 1.2; }
+.card .amount { font-family: var(--pixel); font-weight: 400; font-size: clamp(2.75rem, 2rem + 3.5vw, 4rem); line-height: 1; }
+.cut { font-weight: 600; margin-top: 0.5rem; }
+
+.facts { margin-block: 1rem; }
+.facts > dt { font-size: 0.875rem; line-height: 1.6rem; color: var(--ink-3); }
+.facts > dd { margin-bottom: 0.625rem; }
+.quotes { margin-block: 1rem; padding: 0.75rem 1rem; background: var(--paper-2); border-left: 2px solid var(--edge); font-size: 0.9375rem; }
+.quotes dt { font-size: 0.875rem; color: var(--ink-3); }
+.quotes dd + dt { margin-top: 0.5rem; }
+.quotes dd, .facts dd, .why { white-space: pre-line; }
+.left { font-weight: 600; font-variant-numeric: tabular-nums; }
+.became:not(:empty) { margin-block: 1rem; padding: 0.75rem 1rem; background: var(--amber-soft); border-left: 2px solid var(--amber); }
+.cards { max-width: 56rem; }
+.card > .acts button { flex: 0 1 9rem; }
+/* Not an answer to the question above it, so it does not look like one. */
+.card .asks { margin-top: 1.25rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.card .asks summary { min-height: 0; padding: 0.25rem 0; background: none; border: none; text-decoration: underline; font-size: 0.9375rem; }
+
+@media (min-width: 44rem) {
+  .facts { display: grid; grid-template-columns: 13rem minmax(0, 1fr); }
+  .facts > dt { padding-right: 1rem; }
+}
+
+/* A cart, or anything else that came as JSON. */
+.outline { list-style: none; }
+.outline .outline { padding-left: 0.75rem; border-left: 1px solid var(--line); }
+.outline > div { display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
+.outline > div:has(> dd > .outline) { display: block; }
+.outline dt { color: var(--ink-3); }
+ol.outline > li + li { margin-top: 0.375rem; }
+
+/* --- lists ----------------------------------------------------------------------- */
+
+.entries, .layers ol { list-style: none; }
+.entries > li, .layers li { padding: 0.625rem 0 0.625rem 0.75rem; border-bottom: 1px solid var(--line); border-left: 4px solid transparent; }
+.yes { border-left-color: var(--green) !important; }
+.no:is(li) { border-left-color: var(--coral) !important; }
+.ask:is(li), .open { border-left-color: var(--amber) !important; }
+.no:is(li) .decision { color: var(--coral-ink); }
+.ask:is(li) .decision, .open .decision { color: var(--amber-ink); }
+.yes .decision { color: var(--green-ink); }
+.seq, time { font-variant-numeric: tabular-nums; }
+.seq, .line time { font-size: 0.875rem; color: var(--ink-3); }
+.entries .amount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.entries summary, .layers summary { min-height: 0; padding: 0.25rem 0; background: none; border: none; }
+.entries summary { display: inline-block; font-size: 0.875rem; text-decoration: underline; color: var(--ink-2); }
+#chain pre { padding: 0.75rem; background: var(--paper-3); border: 1px solid var(--line); white-space: pre-wrap; }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; background: var(--paper-3); border: 1px solid var(--line); }
+th, td { padding: 0.625rem 0.875rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+thead th { font-size: 0.875rem; color: var(--ink-3); background: var(--paper-2); white-space: nowrap; }
+td ul { list-style: none; }
+@media (max-width: 43.99rem) {
+  table, tbody, tr, tbody th, td { display: block; }
+  thead { display: none; }
+  tr { padding: 0.75rem; border-bottom: 1px solid var(--line); }
+  tbody th, td { padding: 0.125rem 0; border: none; }
+  td:empty { display: none; }
+  td::before { content: attr(data-head) ': '; font-size: 0.875rem; color: var(--ink-3); }
+  td ul { display: inline; }
+  td li { display: inline; }
+}
+
+/* --- runs ------------------------------------------------------------------------- */
+
+.ask:is(form) { max-width: 44rem; margin-block: 1rem; }
+.ask:is(form) > * + * { margin-top: 0.5rem; }
+.ask > label:first-child { font-family: var(--pixel); font-weight: 400; font-size: 1.75rem; line-height: 1; }
+.samples { font-size: 0.875rem; color: var(--ink-3); }
+.samples button { min-height: 0; padding: 0.25rem 0; margin-right: 0.75rem; text-align: left; background: none; border: none; text-decoration: underline; color: var(--ink-2); }
+.tick { display: flex; align-items: center; gap: 0.5rem; font-weight: 400; }
+.tick input { width: 1.25rem; height: 1.25rem; accent-color: var(--green-ink); }
+
+.intake { max-width: 44rem; margin-block: 1rem; padding: 1rem; background: var(--paper-3); border: 1px solid var(--line); border-radius: 4px; }
+.intake > * + * { margin-top: 0.5rem; }
+.question { border: none; border-top: 1px solid var(--line); padding-top: 0.75rem; }
+.question legend { font-weight: 600; float: left; width: 100%; }
+.question .acts input { flex: 1 1 12rem; width: auto; }
+.choice { display: block; width: 100%; text-align: left; margin-top: 0.5rem; }
+
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 1rem; }
+.pick select { max-width: 100%; }
+.running h3 { font-size: 1.25rem; margin-top: 1rem; }
+.sums { max-width: 30rem; }
+.sums progress { width: 100%; height: 0.75rem; accent-color: var(--green-ink); }
+.sums .facts { display: grid; grid-template-columns: 6rem 1fr; margin-top: 0.5rem; }
+.sums dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+.layers h4 { margin-top: 1rem; font-family: var(--pixel); font-weight: 400; font-size: 1.5rem; line-height: 1; }
+.layers summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 1rem; align-items: baseline; }
+.layers summary::-webkit-details-marker { display: none; }
+.layers .task { font-weight: 400; }
+.layers .task, .layers summary .small { grid-column: 1; }
+.layers .amount, .layers .decision { grid-column: 2; text-align: right; font-variant-numeric: tabular-nums; }
+.layers .amount { grid-row: 1; }
+.layers .decision { grid-row: 2; font-size: 0.875rem; }
+.layers pre { margin-block: 0.5rem; padding: 0.75rem; background: var(--paper-3); border: 1px solid var(--line); white-space: pre-wrap; }
