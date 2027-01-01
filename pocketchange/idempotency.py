@@ -168,11 +168,11 @@ class ReplayStore:
             return self._records.update(
                 self.KIND, where, lambda now: now if self._live(where, now) else fresh) or fresh
 
-        kept = first(key)
         cart, _, name = key.partition("@")
         if name:
-            first(f"{cart}@{ANY_NAME}")      # for a resend that leaves the name out
-        return self._replay(key, kept)
+            first(f"{cart}@{ANY_NAME}")          # for a resend that leaves the name out
+        # Its own one last. Being there means that all of it is written.
+        return self._replay(key, first(key))
 
     def forget(self, key: str) -> None:
         """Drop a key so the action can be attempted again.

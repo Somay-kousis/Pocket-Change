@@ -533,3 +533,26 @@ def test_a_yes_that_comes_to_nothing_leaves_nothing_behind(gw, monkeypatch, end)
         settlement.recover(gw.state)
         assert gw.state.ledger.open_holds() == [] and gw.state.rail.orders == []
     assert gw.state.records.all(settlement.NOTES) == []
+
+
+@pytest.mark.parametrize("fails", [1, 2], ids=["the_first_write", "the_second_write"])
+def test_half_a_receipt_is_not_a_receipt(gw, monkeypatch, fails):
+    """A payment that names a supplier leaves two: its own, and the one a resend without
+    the name looks for. With only its own written, the sweep took the work for done, and
+    such a resend was paid as a new payment."""
+    m, real, writes = gw.mandate(), gw.state.records.update, []
+
+    def update(kind, key, change):
+        if kind == gw.state.replays.KIND:
+            writes.append(key)
+            if len(writes) == fails:
+                raise StoreUnavailable("x")
+        return real(kind, key, change)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.records, "update", update)
+        assert gw.pay(m["token"], 5_000, CART, counterparty="apex").status_code == 200
+    settlement.recover(gw.state)
+    assert gw.pay(m["token"], 5_000, CART).json()["replayed"] is True
+    assert len(gw.state.rail.orders) == 1
+    assert gw.state.counterparties.lookup("apex").orders == 1
