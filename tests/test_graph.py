@@ -157,6 +157,24 @@ def test_every_agent_gets_its_own_quota(tools):
     assert len(set(names)) == 3
 
 
+@pytest.mark.parametrize("broker,one_seller", [("", True), ("b", False)])
+def test_shoppers_are_asked_for_a_cart_that_can_be_paid_for(broker, one_seller):
+    """Without a broker a cart from two sellers is always refused, and the shoppers were
+    told to expect one."""
+    surface = ToolSurface(client=None, shopper_token="s", payer_token="p", broker_token=broker)
+    buyer = build_buyer(surface, model="gemini-3.5-flash-lite")
+    for shopper in buyer.sub_agents[0].sub_agents:
+        assert ("from ONE seller" in shopper.instruction) is one_seller
+        assert ("usually span more than one" in shopper.instruction) is not one_seller
+
+
+def test_the_reviewer_knows_what_our_own_two_refusals_mean(tools):
+    """They come from checkout itself, and another cart is the answer to both."""
+    reviewer = build_buyer(tools, model="gemini-3.5-flash-lite").sub_agents[-1]
+    assert "a payment goes to one seller" in reviewer.instruction
+    assert '"guard:"' in reviewer.instruction
+
+
 def test_shoppers_cannot_pay_and_payer_cannot_browse(tools):
     """The trust boundary, asserted rather than assumed."""
     shopper = {f.__name__ for f in tools.shopper_functions()}

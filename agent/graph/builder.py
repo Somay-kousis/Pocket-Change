@@ -130,9 +130,9 @@ def build_buyer(tools: ToolSurface, model: str | None = None) -> LoopAgent:
     )
 
     # With a broker token the purchase is split per seller and each share is paid
-    # under its own capped mandate. Without one, a single payer settles the whole
-    # cart - the older single-seller path, kept so a surface without delegation
-    # authority still works.
+    # under its own capped mandate. Without one there is a single payment, so the
+    # shoppers are asked for a cart from one seller and checkout refuses any other.
+    # Kept so a surface without delegation authority still works.
     settle = (
         [broker_node(tools, models[-3]), sub_payer_node(tools, models[-2])]
         if tools.broker_token

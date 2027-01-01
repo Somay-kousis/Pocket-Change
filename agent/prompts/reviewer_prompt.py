@@ -24,6 +24,13 @@ Call review_outcome() first, then call finish() exactly once.
       exist and cannot be obtained. finish("give_up", <what was refused>).
       Never retry a scope refusal.
 
+  refusal "a payment goes to one seller"
+      finish("continue", "every line from one seller: <the one that covers most>").
+
+  refusal that starts with "guard:"
+      The cart has a line that does not match an offer somebody looked up.
+      finish("continue", <which line to look up again or leave out>).
+
   refusal that a human is being asked about
       finish("waiting", <what is pending>).
 
