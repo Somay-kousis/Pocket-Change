@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent.nodes import establish, intake_node, plan_requisition, tick
+from agent.nodes.planner_node import smaller_budget
 
 
 class NotSupported(Exception):
@@ -102,11 +103,13 @@ def interpret(
 
     A standing request produces no purchase. It produces a policy, which is the
     distinction that makes it safe to set up and forget.
+
+    A budget named in the text counts only when it is smaller than `budget_paise`.
     """
     classified = intake_node({"request": request})
     kind = classified.get("task_kind", "errand")
     commands = classified.get("commands") or {}
-    budget = commands.get("budget_paise") or budget_paise
+    budget = smaller_budget(commands.get("budget_paise"), budget_paise)
 
     if kind == "standing":
         if not budget:
