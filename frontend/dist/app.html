@@ -1,251 +1,172 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Pocket Change console — watch a task decompose into a tree of narrower spending authorities." />
-    <title>Pocket Change — Console</title>
-    <script type="module" crossorigin src="/assets/app-CY4m05i_.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/gateway-CtT9b1Hm.js">
-    <link rel="stylesheet" crossorigin href="/assets/app-CEw24qGU.css">
-  </head>
-  <body>
-    <div class="shell">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description"
+    content="What is waiting on a person, what was decided, and the switch that stops it." />
+  <title>Pocket Change console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script type="module" crossorigin src="/assets/app-cQLyP2Pl.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/words-CeuIH75N.js">
+  <link rel="stylesheet" crossorigin href="/assets/app-Bzhm_VkV.css">
+</head>
+<body>
+  <header class="top">
+    <h1><a href="/">Pocket Change</a> console</h1>
+    <p class="live" id="live" role="status"></p>
+    <button type="button" class="quiet" id="to-sign-in" hidden>Sign in</button>
+    <button type="button" class="quiet" id="sign-out" hidden>Sign out</button>
+    <div class="stop-everything" id="stop-everything" hidden></div>
+  </header>
+  <div class="stopped" id="stopped" role="alert" hidden></div>
 
-      <!-- ============ SIDEBAR: the money, the limits, the shape ============ -->
-      <aside class="sidebar">
-        <div class="sb-head">
-          <a href="/" class="sb-home">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                 stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-              <polyline points="15 18 9 12 15 6"/>
-            </svg>
-            Home
-          </a>
-          <span class="sb-conn" id="conn">checking</span>
-        </div>
+  <section class="about" id="about" aria-label="What this gateway says about itself"></section>
+  <p class="trouble" id="no-gateway" role="alert" hidden></p>
 
-        <div class="sb-scroll">
-          <section class="sb-block">
-            <h2 class="sb-title" data-tip-title="Authority" data-tip="The root mandate: what you signed, and how much of it is left. Committed is spent, held is reserved but waiting on a person, available is what the tree can still draw on.">Authority</h2>
-            <p class="mandate-amount num" id="cap">—</p>
-            <p class="mandate-task" id="task-line">No run yet</p>
-            <p class="mandate-id" id="mandate-id"></p>
+  <main>
+    <form class="sign-in" id="sign-in" method="post" hidden>
+      <h2>Sign in</h2>
+      <p>The trail, the queue and every decision belong to whoever runs this gateway.</p>
+      <label for="credential">Operator credential</label>
+      <input id="credential" name="credential" type="password" autocomplete="current-password"
+        required />
+      <div class="acts">
+        <button type="submit" class="go">Sign in</button>
+        <button type="button" class="quiet" id="not-now" hidden>Not now</button>
+      </div>
+      <p class="trouble" role="alert" hidden></p>
+      <p class="small">It is sent once and this page does not keep it. What stays in the browser is
+        a cookie that no script can read.</p>
+    </form>
 
-            <div class="meter"><div class="meter-fill" id="meter"></div></div>
-            <dl class="ledger-lines">
-              <div class="ledger-line"><dt>Committed</dt><dd id="committed">—</dd></div>
-              <div class="ledger-line is-held"><dt>Held</dt><dd id="held">—</dd></div>
-              <div class="ledger-line"><dt>Available</dt><dd id="available">—</dd></div>
-            </dl>
-          </section>
+    <div id="console" hidden>
+      <nav class="views" id="views" aria-label="Views">
+        <a href="#waiting">Waiting on you <b id="how-many"></b></a>
+        <a href="#run">Runs</a>
+        <a href="#trail">Trail</a>
+        <a href="#suppliers">Suppliers</a>
+        <a href="#agents">Agents</a>
+        <a href="#policies">Policies</a>
+        <a href="#unfinished" hidden>Not finished <b></b></a>
+      </nav>
 
-          <section class="sb-block">
-            <h2 class="sb-title" data-tip-title="Funnel profile" data-tip="One bar per layer of the tree. Width is how many agents that layer holds; colour is what happened to them. The funnel narrows because each layer gets a strict share of the layer above.">Funnel profile</h2>
-            <div class="profile" id="profile"></div>
-            <div class="legend">
-              <span><i style="background:var(--ok)"></i>done</span>
-              <span><i style="background:var(--held)"></i>held</span>
-              <span><i style="background:var(--accent)"></i>stopped</span>
-              <span><i style="background:var(--ink-3);opacity:.45"></i>open</span>
-            </div>
-          </section>
+      <section id="waiting" hidden>
+        <h2 tabindex="-1">Waiting on you</h2>
+        <p class="lead">Nothing here has been paid. The budget of a payment is held until somebody
+          answers or its time runs out.</p>
+        <p class="trouble" role="alert" hidden></p>
+        <p class="nothing" hidden>Nothing is waiting.</p>
+        <div class="cards"></div>
+      </section>
 
-          <section class="sb-block approvals-block" id="approvals-block" hidden>
-            <h2 class="sb-title" data-tip-title="Waiting on you" data-tip="Payments the monitor stopped. Nothing moves on these until you decide, and both decisions are written to the audit trail.">Waiting on you</h2>
-            <div id="approvals"></div>
-          </section>
+      <section id="unfinished" hidden>
+        <h2 tabindex="-1">Not finished</h2>
+        <p class="lead">The rail was asked for these, or was about to be, and nobody knows yet how
+          it ended. Their budget stays held until somebody has looked. The gateway keeps asking by
+          itself.</p>
+        <p class="trouble" role="alert" hidden></p>
+        <p class="nothing" hidden>None is open.</p>
+        <ul></ul>
+        <div class="acts"><button type="button">Ask the rail now</button></div>
+        <p role="status"></p>
+      </section>
 
-          <section class="sb-block">
-            <h2 class="sb-title" data-tip-title="Bounds" data-tip="The limits the run is actually held to. Enforcement is deterministic and in-path — it cannot be argued with by any model, including ours.">Bounds</h2>
-            <div class="bounds" id="bounds"></div>
-          </section>
-        </div>
-      </aside>
-
-      <!-- ============ MAIN: the run, as it happens ============ -->
-      <main class="main">
-        <div class="main-head">
-          <nav class="tabs" role="tablist">
-            <button class="tab is-on" data-tab="run"     role="tab" data-tip-title="Run" data-tip="The tree as it is built. Every row is one agent holding one token, and the indent is the delegation depth — which is read off the token's block count, never claimed by the agent.">Run</button>
-            <button class="tab" data-tab="ledger"        role="tab" data-tip-title="Ledger" data-tip="Where the money actually went, and the hash-linked audit trail behind it. You can verify the chain yourself and replay any payment to prove it does not charge twice.">Ledger</button>
-            <button class="tab" data-tab="parties"       role="tab" data-tip-title="Counterparties" data-tip="Our record of who we have paid, written at settlement. A seller can inflate its own star rating; it cannot make us have paid it — so this is the one reputation number that cannot be gamed from outside.">Counterparties</button>
-            <button class="tab" data-tab="fleet"         role="tab" data-tip-title="Fleet" data-tip="The agents registered to act, and the widest token each was ever approved to hold. Attenuation stops a token being widened; this stops one being minted too wide in the first place.">Fleet</button>
-            <button class="tab" data-tab="policies"      role="tab" data-tip-title="Policies" data-tip="Recurring spend — reorder rules that tick on their own. Inert until a human approves them, because an injection that lands in a standing policy keeps paying out for months.">Policies</button>
-          </nav>
-          <div class="filters" id="run-filters" role="group" aria-label="Filter nodes">
-            <button class="chip is-on" data-filter="all" data-tip="Every node in the tree, branches and leaves alike.">All</button>
-            <button class="chip" data-filter="paid" data-tip="Only the leaves where money actually moved. Branches delegate; they never pay.">Paid</button>
-            <button class="chip" data-filter="web" data-tip="Nodes that read the open web. These are the ones handling seller-controlled text, and the agent that reads it holds no budget at all.">Web-sourced</button>
-            <button class="chip" data-filter="trouble" data-tip="Anything a bound refused or the monitor held for a person. The rows worth reading first.">Held &amp; stopped</button>
-          </div>
-        </div>
-
-        <p class="pane-note" id="head-note">Say what needs buying. It asks for the rest — then watch the authority narrow.</p>
-
-        <div class="pane transcript" id="pane-run">
-          <div class="empty" id="empty">
-            <h2>What needs buying?</h2>
-            <p>
-              Say it in one line. The agent reads it back, asks for whatever it still
-              needs — and it is never allowed to guess the ceiling. Once you set one,
-              the task decomposes into sub-tasks, each handed a token narrower than its
-              parent's, until the pieces are small enough to simply buy.
-            </p>
-            <div class="empty-chips">
-              <button class="task-chip" data-task="Kit out the new engineering office" data-budget="200000">
-                Kit out the new engineering office <span>₹2,00,000</span>
-              </button>
-              <button class="task-chip" data-task="Refresh design team hardware" data-budget="600000">
-                Refresh design team hardware <span>₹6,00,000</span>
-              </button>
-              <button class="task-chip" data-task="Quarterly consumables restock" data-budget="45000">
-                Quarterly consumables restock <span>₹45,000</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- LEDGER -->
-        <div class="pane" id="pane-ledger" hidden>
-          <section class="card">
-            <header class="card-head">
-              <h2>Two layers, measured</h2>
-              <span class="hint">enforcement always runs; judgement is one model call</span>
-            </header>
-            <div class="latency" id="latency"></div>
-          </section>
-
-          <section class="card">
-            <header class="card-head">
-              <h2>Audit chain</h2>
-              <button class="mini-btn" id="verify-chain" data-tip-title="Verify chain" data-tip="Recomputes every hash in the audit log from the entry before it. If one row were edited or removed after the fact, the chain breaks here and names the entry.">Verify chain</button>
-            </header>
-            <div class="chain" id="chain"><p class="sb-empty">Not checked yet.</p></div>
-          </section>
-
-          <section class="card">
-            <header class="card-head">
-              <h2>The trail</h2>
-              <div class="filters" role="group" aria-label="Filter the trail">
-                <button class="chip is-on" data-audit="all" data-tip="Every entry, in the order it was written.">All</button>
-                <button class="chip" data-audit="allowed" data-tip="Passed all nine checks and settled.">Allowed</button>
-                <button class="chip" data-audit="escalated" data-tip="Enforcement passed, but the monitor thought a person should look. The money is reserved, not spent.">Held</button>
-                <button class="chip" data-audit="denied" data-tip="Refused by the deterministic layer — scope, budget, depth, expiry or a replayed key. No model was involved in saying no.">Denied</button>
-              </div>
-            </header>
-            <div class="table-wrap"><table class="grid" id="audit-table"></table></div>
-          </section>
-        </div>
-
-        <!-- COUNTERPARTIES -->
-        <div class="pane" id="pane-parties" hidden>
-          <section class="card">
-            <header class="card-head">
-              <h2>Who we have paid</h2>
-              <span class="hint">our record, written at settlement — not the seller's</span>
-            </header>
-            <div class="table-wrap"><table class="grid" id="parties-table"></table></div>
-            <p class="card-foot">
-              A supplier can inflate its own star rating; it cannot make us have paid
-              it. <b>A tally is not a reputation</b> — anything with concerns sorts
-              first, because the biggest number must not bury the row worth reading.
-            </p>
-          </section>
-        </div>
-
-        <!-- FLEET -->
-        <div class="pane" id="pane-fleet" hidden>
-          <section class="card">
-            <header class="card-head">
-              <h2>The fleet</h2>
-              <span class="hint">a second bound, and one that fails differently</span>
-            </header>
-            <div class="table-wrap"><table class="grid" id="fleet-table"></table></div>
-            <p class="card-foot">
-              Attenuation stops a token being <i>widened</i>. The registry stops one
-              being <i>minted</i> wider than the agent was ever approved to hold. Two
-              checks that fail for different reasons, so a bug in one does not
-              disable the other.
-            </p>
-          </section>
-        </div>
-
-        <!-- POLICIES -->
-        <div class="pane" id="pane-policies" hidden>
-          <section class="card">
-            <header class="card-head">
-              <h2>Standing policies</h2>
-              <span class="hint">recurring spend, inert until a human approves it</span>
-            </header>
-            <div id="policies"></div>
-            <p class="card-foot">
-              Persistence changes the shape of an injection. One against an errand
-              buys the wrong thing once; one that lands while a recurring policy is
-              being written keeps paying out for months — and the mechanism that
-              makes ticks cheap (pure arithmetic, no model) is exactly what stops
-              anything noticing later. So a policy does nothing until approved.
-            </p>
-          </section>
-        </div>
-
-        <p class="degraded" id="degraded" hidden></p>
-
-        <!-- Intake lives OUTSIDE every pane on purpose: drawTranscript replaces
-             #pane-run wholesale each time the tree grows, which would delete a
-             half-answered question and the listeners attached to it. -->
-        <div class="intake" id="intake" hidden aria-live="polite"></div>
-
-        <div class="composer">
-          <div class="composer-box">
-            <textarea id="task" class="composer-ta" rows="1"
-                      data-tip-title="Just say it in one line"
-                      data-tip="No fields to fill in. Write what needs buying and the agent asks for anything it still needs — starting with the ceiling, which is the one number it is not allowed to guess."
-                      placeholder="Say what needs buying — the agent will ask the rest…"></textarea>
-            <button class="send" id="send" disabled aria-label="Read this request"
-                    data-tip="Reads your request. It does not start spending — nothing is minted until you confirm a ceiling.">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-              </svg>
-            </button>
-          </div>
-          <div class="composer-opts">
-            <label class="opt"
-                   data-tip-title="Semantic monitor"
-                   data-tip-full="A second, trusted model reads every payment against what you authorised and can allow it, cut it down, or hold it for you. Switching it off removes no cryptographic guarantee — the two layers are separable — and costs one model call per leaf less."
-                   data-tip="A second, trusted model reads every payment against what you authorised and can allow it, cut it down, or hold it for you. Switching it off removes no cryptographic guarantee — the two layers are separable — and costs one model call per leaf less.">
-              <input type="checkbox" id="opt-monitor" checked />
-              <span>Semantic monitor</span>
-            </label>
-            <span class="opt-cost" id="opt-cost"
-                  data-tip="Every branch of the tree costs one model call to split, and every leaf one to judge. Shown before you commit, because a run that outruns the quota fails halfway with the monitor failing open — which looks exactly like approval."></span>
-          </div>
-          <p class="composer-note" id="note">
-            The ceiling is <b>cryptographic</b>, not a setting — it lives in the token,
-            and no agent below can raise it.
+      <section id="run" hidden>
+        <h2 tabindex="-1">Runs</h2>
+        <form class="ask" id="ask">
+          <label for="task">What needs buying?</label>
+          <textarea id="task" name="task" rows="2" maxlength="1000" required
+            aria-describedby="task-help"></textarea>
+          <p class="small" id="task-help">One sentence is enough. What is missing is asked for, and
+            the ceiling always is. Nothing is signed until you confirm it.</p>
+          <p class="samples">For example:
+            <button type="button">Kit out the new engineering office, around ₹2,00,000</button>
+            <button type="button">Refresh the design team's hardware, around ₹6,00,000</button>
+            <button type="button">Restock consumables for the quarter, around ₹45,000</button>
           </p>
-        </div>
-      </main>
+          <label class="tick"><input type="checkbox" id="judge" checked />
+            Have the monitor judge every payment</label>
+          <p class="small" id="no-judge" hidden>There is no monitor on this gateway, so nobody would
+            judge a payment. The rules are still enforced.</p>
+          <div class="acts"><button type="submit" class="go">Read it</button></div>
+        </form>
+        <div class="intake" id="intake" hidden></div>
 
-      <!-- token inspector -->
-      <aside class="drawer" id="drawer" hidden aria-label="Token inspector">
-        <header class="drawer-head">
-          <div>
-            <h2 id="drawer-title">Token</h2>
-            <p id="drawer-sub"></p>
-          </div>
-          <button class="drawer-x" id="drawer-close" aria-label="Close">&times;</button>
-        </header>
-        <div class="drawer-body" id="drawer-body"></div>
-        <p class="drawer-foot">
-          The signed token itself never leaves the gateway. A live <code>pay</code>
-          token is a bearer credential — anything in a browser is one devtools tab
-          from being copied. These are the constraints it carries, not the token.
+        <p class="pick" id="pick" hidden>
+          <label for="which-run">Run on the screen</label>
+          <select id="which-run"></select>
         </p>
-      </aside>
+        <div class="running" id="running" hidden>
+          <h3 id="run-task"></h3>
+          <p class="small" id="run-made-by"></p>
+          <div class="sums" id="sums"></div>
+          <div id="stop-run"></div>
+          <p class="small">The agents below are what the run reports about itself. What was spent is
+            what the ledger says.</p>
+          <div class="acts" role="group" aria-label="Show only">
+            <button type="button" class="chip" value="" aria-pressed="true">All</button>
+            <button type="button" class="chip" value="paid" aria-pressed="false">Paid</button>
+            <button type="button" class="chip" value="web" aria-pressed="false">Web</button>
+            <button type="button" class="chip" value="trouble" aria-pressed="false">Waiting or
+              refused</button>
+          </div>
+          <p role="status"><b id="ended"></b></p>
+          <p id="tail"></p>
+          <div class="layers" id="layers"></div>
+        </div>
+      </section>
 
+      <section id="trail" hidden>
+        <h2 tabindex="-1">Trail</h2>
+        <p class="lead">Everything this gateway decided, refusals included, newest first.</p>
+        <div class="acts" role="group" aria-label="Show only">
+          <button type="button" class="chip" value="" aria-pressed="true">All</button>
+          <button type="button" class="chip" value="allowed" aria-pressed="false">Allowed</button>
+          <button type="button" class="chip" value="denied" aria-pressed="false">Denied</button>
+          <button type="button" class="chip" value="escalated"
+            aria-pressed="false">Escalated</button>
+          <button type="button" class="chip" value="unsettled"
+            aria-pressed="false">Unsettled</button>
+        </div>
+        <p class="trouble" role="alert" hidden></p>
+        <p class="small" id="how-much" role="status"></p>
+        <ol class="entries"></ol>
+        <div class="acts">
+          <button type="button" id="older" hidden>Show older entries</button>
+          <button type="button" id="check-chain">Check the chain</button>
+        </div>
+        <div id="chain" role="status"></div>
+      </section>
+
+      <section id="suppliers" hidden>
+        <h2 tabindex="-1">Suppliers</h2>
+        <p class="lead">Who this gateway has paid, from its own books. A supplier cannot write in
+          them. The name on a payment is the agent's word. Anyone with concerns comes first.</p>
+        <p class="trouble" role="alert" hidden></p>
+        <div class="table"></div>
+      </section>
+
+      <section id="agents" hidden>
+        <h2 tabindex="-1">Agents</h2>
+        <p class="lead">Agents with a card, and the most that any one grant to them may carry. A
+          card binds an agent that goes by its own name: a name in a token is a claim.</p>
+        <p class="trouble" role="alert" hidden></p>
+        <div class="table"></div>
+      </section>
+
+      <section id="policies" hidden>
+        <h2 tabindex="-1">Policies</h2>
+        <p class="lead">Buying that repeats, under one instruction. A policy does nothing until a
+          person has approved it. After that it buys when it is called on: nothing here runs it on
+          a timer.</p>
+        <p class="trouble" role="alert" hidden></p>
+        <div class="table"></div>
+      </section>
     </div>
-    <div class="tip" id="tip" role="tooltip" hidden></div>
-  </body>
+  </main>
+
+  <noscript><p class="trouble">The console is drawn by a script, and scripts are off in this
+    browser. <code>pocketchange approvals</code> does the same from a terminal.</p></noscript>
+</body>
 </html>

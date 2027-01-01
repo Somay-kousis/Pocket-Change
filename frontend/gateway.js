@@ -1,165 +1,186 @@
-// The gateway, as the console sees it.
-//
-// Every number on screen comes from here. Nothing is generated, estimated or
-// animated into existence — the previous console produced mandate ids with
-// Math.random() and paid imaginary sellers on a timer, which looked convincing
-// and told you nothing about whether the system worked.
+// The gateway, as these pages see it. Every request goes out from here, and every refusal comes
+// back as a sentence.
 
-// Same-origin when the console is served by the gateway itself, which is how it
-// is deployed; localhost only when running `npm run dev` against a local API.
-// An empty base means every fetch is a relative path, so there is no CORS
-// preflight and nothing to configure.
-// Optional-chained: Vite substitutes import.meta.env at build time, but the
-// bare expression throws anywhere it has not been substituted.
-const DEFAULT = import.meta.env?.DEV ? 'http://localhost:8080' : ''
+// Public, and no secret: it ships inside the page of a public demo and only slows strangers
+// down. A gateway that asks for one and serves a page built without it can have it set by hand,
+// as pc.token in this browser's storage.
+const demoToken = () => stored('pc.token') || import.meta.env?.VITE_DEMO_TOKEN || ''
 
-export const url = () =>
-  (localStorage.getItem('pc.gateway') ?? DEFAULT).replace(/\/$/, '')
+function stored(name) {
+  try { return localStorage.getItem(name) } catch { return null }
+}
 
-// Public by design. This gates writes so a crawler cannot drain a shared free
-// tier mid-judging; it is a brake, not authentication, and anyone who opens
-// devtools has it. Reads never need it.
-const DEMO_TOKEN =
-  localStorage.getItem('pc.token') || import.meta.env?.VITE_DEMO_TOKEN || ''
+/** The operator's credential used to be kept in this browser, and the address of the gateway
+ * could be changed here. Neither is true any more, and what was left behind goes. */
+export function forgetOldSettings() {
+  for (const name of ['pc.operator', 'pc.gateway']) {
+    try { localStorage.removeItem(name) } catch { /* nothing is kept here at all */ }
+  }
+}
 
-const writeHeaders = () => ({
-  'Content-Type': 'application/json',
-  ...(DEMO_TOKEN ? { 'X-Demo-Token': DEMO_TOKEN } : {}),
-})
+/** Something was asked and the answer is not a yes. `status` is 0 when there was no answer, and
+ * `said` is what the gateway gave as its reason, or '' if it gave none. */
+export class Problem extends Error {
+  constructor(message, { status = 0, said = '' } = {}) {
+    super(message)
+    Object.assign(this, { status, said })
+  }
 
-async function json(path, init, timeout = 5000) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
+  /** May it have been done all the same? No answer is not a no. Neither is an error without a
+   * reason: that was not our gateway refusing but something in between giving up, or the gateway
+   * falling over, and either can happen after the rail was asked. */
+  get unknown() {
+    return !this.status || this.status === 504 || (this.status >= 500 && !this.said)
+  }
+
+  /** In words, as in `problem.says('it was started', 'Not started')`. */
+  says(itWasDone, not) {
+    return this.unknown ? `Nobody knows whether ${itWasDone} (${this.message}).`
+      : `${not}: ${this.message}.`
+  }
+}
+
+/** The reason in a refusal. The gateway has four ways to send one. */
+function reasonIn(body) {
+  const detail = body?.detail
+  for (const words of [detail?.denied, detail?.reason, detail]) {
+    if (typeof words === 'string' && words) return words
+  }
+  if (!Array.isArray(detail)) return ''
+  return detail.filter((fault) => typeof fault?.msg === 'string')
+    .map((fault) => `${fault.loc?.at?.(-1) ?? 'request'}: ${fault.msg}`).join('; ')
+}
+
+let signedOut = () => {}
+/** What to do when the gateway no longer knows who this is. */
+export const onSignedOut = (act) => { signedOut = act }
+
+// A deadline is counted on the gateway's clock, and a laptop can be minutes off it.
+let behind = 0
+export const now = () => Date.now() + behind
+
+const SECOND = 1_000
+const READING = 15 * SECOND
+const DECIDING = 45 * SECOND         // the rail may take its time, and then our own books
+
+async function json(path, { method = 'GET', body, headers = {}, wait = READING } = {}) {
+  const changes = method !== 'GET'
+  const asking = new AbortController()
+  let timer
+  const tooLong = new Promise((_, give) => {
+    timer = setTimeout(() => {
+      give(new Problem(`no answer in ${wait / SECOND} seconds`))
+      asking.abort()
+    }, wait)
+  })
+  const answer = fetch(path, {
+    method, signal: asking.signal, body: body && JSON.stringify(body),
+    headers: {
+      ...(body && { 'Content-Type': 'application/json' }),
+      // A browser sends the cookie whoever caused the request. Another site cannot add this.
+      ...(changes && { 'X-Console': '1' }),
+      ...(changes && demoToken() && { 'X-Demo-Token': demoToken() }),
+      ...headers,
+    },
+  }).then(read, () => { throw new Problem('the gateway could not be reached') })
   try {
-    const response = await fetch(url() + path, { ...init, signal: controller.signal })
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
-      const error = new Error(`${path} → ${response.status}`)
-      error.status = response.status
-      error.detail = body.detail ?? body
-      throw error
-    }
-    return response.json()
+    return await Promise.race([answer, tooLong])
+  } catch (problem) {
+    if (problem.status === 401 && path !== '/session') signedOut(problem)
+    throw problem
   } finally {
     clearTimeout(timer)
   }
 }
 
-const post = (path, body) => json(path, {
-  method: 'POST',
-  headers: writeHeaders(),
-  body: JSON.stringify(body),
-})
+async function read(response) {
+  const clock = Date.parse(response.headers.get('date') ?? '')
+  if (clock) behind = clock - Date.now()
+  let body
+  try {
+    body = JSON.parse(await response.text(), asItWasSent)
+  } catch {
+    if (response.ok) throw new Problem('the answer could not be read')
+  }
+  if (response.ok) return body
+  const said = reasonIn(body)
+  throw new Problem(said || `the gateway answered ${response.status} and did not say why`,
+    { status: response.status, said })
+}
 
-export const health    = () => json('/status')
-export const audit     = () => json('/audit')
+/** An account number of eighteen digits, kept as its digits. As a JavaScript number the last of
+ * them would change, and a person would approve something else than they read. */
+const asItWasSent = (_, value, about) => (
+  Number.isInteger(value) && !Number.isSafeInteger(value) ? about?.source ?? value : value)
+
+const change = (path, body, more) => json(path, { method: 'POST', body, ...more })
+const part = encodeURIComponent
+
+// --- who is here -----------------------------------------------------------------
+
+export const health = () => json('/status')
+export const facts = () => json('/facts')
+export const session = () => json('/session')
+/** Sends the credential once. What comes back is a cookie that no script can read. */
+export async function signIn(credential) {
+  // A header cannot hold it, and the browser would call that a broken connection.
+  if (/[^ -~]/.test(credential)) {
+    throw new Problem('a credential is made of plain letters, digits and signs')
+  }
+  return change('/session', undefined, { headers: { 'X-Operator-Token': credential } })
+}
+export const signOut = () => json('/session', { method: 'DELETE' })
+
+// --- a person's decisions --------------------------------------------------------
+
 export const approvals = () => json('/approvals')
-export const mandate   = (id) => json(`/mandates/${id}`)
-export const events    = (limit = 800) => json(`/events?limit=${limit}`)
+export const decide = (id, answer) => change(`/approvals/${part(id)}`, answer, { wait: DECIDING })
+export const freeze = (reason) => change('/freeze', { reason })
+export const thaw = () => json('/freeze', { method: 'DELETE' })
+export const stop = (mandateId, reason) => change('/revoke', { mandate_id: mandateId, reason })
+export const unsettled = () => json('/unsettled')
+export const askTheRail = () => change('/unsettled', undefined, { wait: DECIDING })
 
-// The floor is where splitting stops, and it has to be set relative to the
-// budget rather than as a fixed rupee figure. Left at a flat ₹5,000 under a
-// ₹2,00,000 ceiling, every node in the tree stays "big enough to split", so
-// every node is granted `delegate` — including the ones that turn out to be
-// leaves. The floor is what makes a leaf a leaf.
-export const floorFor = (rupees) => Math.max(1000, Math.round(rupees / 8))
+// --- the books -------------------------------------------------------------------
 
-export const startRun = (task, budgetRupees, options = {}) => post('/runs', {
-  task,
-  budget_paise: Math.round(budgetRupees * 100),
-  fan_out: options.fanOut ?? 3,
-  max_depth: options.maxDepth ?? 8,
-  floor_paise: Math.round((options.floorRupees ?? floorFor(budgetRupees)) * 100),
-  decomposer: options.decomposer ?? 'auto',
-  monitor: options.monitor ?? true,
-})
-
-// The front door. One sentence in; what the gateway understood, and the
-// questions it still needs answered, out. Costs at most one model call and
-// mints nothing — a proposal only becomes a mandate at startProposal.
-//
-// 20s rather than the default 5: this waits on a model, and a front door that
-// times out before the model answers sends people straight back to the form it
-// replaced.
-export const readRequest = (text, answers = {}, options = {}) =>
-  json('/intake', {
-    method: 'POST',
-    headers: writeHeaders(),
-    body: JSON.stringify({
-      text,
-      answers,
-      fan_out: options.fanOut ?? 3,
-      max_depth: options.maxDepth ?? 8,
-      monitor: options.monitor ?? true,
-      critic: options.critic ?? true,
-    }),
-  }, 20000)
-
-// Posts the proposal back verbatim. Deliberately not reassembled here: the
-// gateway validated that exact object, and rebuilding it in the browser is how
-// a field quietly stops matching what was confirmed on screen.
-export const startProposal = (proposal) => post('/runs', proposal)
-
+export function audit(which = {}) {
+  const asked = Object.entries(which).filter(([, value]) => value != null)
+  return json(`/audit?${new URLSearchParams(asked)}`)
+}
 export const verifyChain = () => json('/audit/verify')
+export const mandate = (id) => json(`/mandates/${part(id)}`)
 export const counterparties = () => json('/counterparties')
 export const agents = () => json('/agents')
-// include_pending, because a policy waiting on a person is the state most
-// worth showing - the tick loop still reads the narrow default.
+// The ones nobody has approved are the ones worth looking at.
 export const standing = () => json('/standing?include_pending=true')
-export const replay = (auditSeq) => post(`/replay/${auditSeq}`)
 
-// The operator credential. Unlike the demo token it is never built into the
-// page: the person deciding pastes it once and this browser keeps it. Without
-// it the gateway refuses every decision, because the agent whose payment is
-// held must not be the one releasing it.
-const operatorToken = () => {
-  let token = localStorage.getItem('pc.operator') || ''
-  if (!token && typeof window !== 'undefined' && window.prompt) {
-    token = (window.prompt('Operator token (POCKETCHANGE_OPERATOR_TOKEN):') || '').trim()
-    if (token) localStorage.setItem('pc.operator', token)
-  }
-  return token
-}
+// --- runs ------------------------------------------------------------------------
 
-export const decide = async (id, approve) => {
-  const token = operatorToken()
-  try {
-    return await json(`/approvals/${id}`, {
-      method: 'POST',
-      headers: { ...writeHeaders(), ...(token ? { 'X-Operator-Token': token } : {}) },
-      body: JSON.stringify({ decision: approve ? 'approve' : 'deny', by: 'console', note: '' }),
-    })
-  } catch (error) {
-    // A stale or mistyped token is forgotten so the next click asks again.
-    if (error.status === 401) localStorage.removeItem('pc.operator')
-    throw error
-  }
-}
+// Reading a request waits on a model.
+export const readRequest = (text, answers = {}, options = {}) =>
+  change('/intake', { text, answers, ...options }, { wait: DECIDING })
+// The proposal goes back exactly as it came. Put together again here, a field could stop
+// matching what was confirmed on the screen.
+export const startRun = (proposal) => change('/runs', proposal)
+export const replay = (auditSeq) =>
+  change(`/replay/${part(auditSeq)}`, undefined, { wait: DECIDING })
 
-// --- live ------------------------------------------------------------------
-//
-// EventSource reconnects by itself, and the gateway replays its buffer on each
-// connection, so the caller must key events rather than append them.
+const KINDS = ['spawned', 'granted', 'decomposed', 'searching', 'paying', 'allowed', 'denied',
+  'escalated', 'settled', 'bound_hit']
 
-const KINDS = [
-  'spawned', 'granted', 'decomposed', 'searching', 'paying',
-  'allowed', 'denied', 'escalated', 'settled', 'bound_hit',
-]
-
-export function stream({ onEvent, onOpen, onError }) {
-  let source
-  try {
-    source = new EventSource(`${url()}/stream?replay=true`)
-  } catch {
-    onError?.()
-    return () => {}
-  }
+/** What runs report while they go, from the start of what the gateway still remembers.
+ *
+ * `onState` hears 'live', 'reconnecting' while the browser tries again by itself, or 'lost'
+ * when it has given up. Returns what ends it.
+ */
+export function stream(onEvent, onState) {
+  const source = new EventSource('/stream?replay=true')
   for (const kind of KINDS) {
     source.addEventListener(kind, (message) => {
-      try { onEvent(JSON.parse(message.data)) } catch { /* a bad frame is not fatal */ }
+      try { onEvent(JSON.parse(message.data)) } catch { /* one bad line is not the end of it */ }
     })
   }
-  source.addEventListener('open', () => onOpen?.())
-  source.addEventListener('error', () => onError?.())
+  source.addEventListener('open', () => onState('live'))
+  source.addEventListener('error', () => onState(source.readyState === 2 ? 'lost' : 'reconnecting'))
   return () => source.close()
 }
