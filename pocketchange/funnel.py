@@ -74,6 +74,7 @@ from typing import Any, Callable, Iterator
 from biscuit_auth import Biscuit, KeyPair
 
 from . import events, holder, policy, token as tokens
+from .marking import visible
 from .policy import Grant, Operation
 
 # --- sourcing: how a task finds what it is buying ---------------------------
@@ -384,10 +385,11 @@ def _token_facts(tok: Biscuit) -> dict[str, Any]:
 def _normalise(text: str) -> str:
     """For cycle detection. Case, punctuation and spacing are not the point.
 
-    Letters of any script count, and so do the marks on them: in Hindi a vowel is one.
+    Letters, marks and digits of any script are. Only a to z used to count, so every
+    phrase in Hindi or Tamil became the same empty string and was refused as a loop.
     """
-    kept = (c if unicodedata.category(c)[0] in "LMN" else " "
-            for c in unicodedata.normalize("NFKC", text).casefold())
+    plain = visible(unicodedata.normalize("NFKC", text), "").casefold()
+    kept = (c if unicodedata.category(c)[0] in "LMN" else " " for c in plain)
     return " ".join("".join(kept).split())
 
 

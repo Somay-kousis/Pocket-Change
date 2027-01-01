@@ -367,6 +367,7 @@ _recent_runs: list[float] = []
 INTAKE_LIMIT = 40
 _recent_questions: list[float] = []
 _runs_lock = threading.Lock()
+_policy_lock = threading.Lock()
 
 
 @app.exception_handler(RequestValidationError)
@@ -981,7 +982,7 @@ class RunRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    task: str = Field(min_length=1, max_length=400)
+    task: str = Field(min_length=1, max_length=intake.MAX_TASK_CHARS)
     budget_paise: StrictInt = Field(gt=0, le=MAX_RUN_PAISE)
     max_depth: int = Field(default=8, ge=1, le=8)
     fan_out: int = Field(default=3, ge=2, le=6)
@@ -1407,7 +1408,7 @@ def _search_for(node) -> list[dict[str, Any]]:
     for supplier, url in websearch.suspicious(hits):
         try:
             state.counterparties.flag(websearch.attributable(supplier, url),
-                                      counterparties.INJECTION)
+                                      counterparties.INJECTION, page=url)
         except Exception:  # noqa: BLE001
             pass
     return [h.as_prompt_dict() for h in hits]
@@ -2658,30 +2659,14 @@ def decide_approval(request: Request, approval_id: str,
     if stopped and stopped.id == EVERYTHING:
         # Not an answer to the question, so the question stays.
         raise HTTPException(503, {"denied": _because_stopped(stopped)[0]})
+    if approval.kind == "policy":
+        return _decide_policy(approval, approved=approved, by=by, note=req.note)
     try:
         approval = state.approvals.resolve(
             approval_id, approved=approved, by=by, note=req.note
         )
     except AlreadyResolved as exc:
         raise HTTPException(409, str(exc)) from exc
-
-    # A policy approval activates a standing order. Nothing is held while it
-    # waits, so a denial simply leaves it inert - there is no budget to release.
-    if approval.kind == "policy":
-        entry = state.audit.append(
-            mandate_id=approval.mandate_id, actor=by, tool="standing",
-            decision=Decision.ALLOWED if approved else Decision.DENIED,
-            reason=f"policy {'approved' if approved else 'refused'} by {by}",
-            context=approval.context, amount_paise=approval.amount_paise,
-            detail={"approval_id": approval.id, "standing_order": approval.subject_id},
-        )
-        if approved:
-            state.memory.approve(approval.subject_id, by=by)
-        return {
-            "approval_id": approval.id, "kind": "policy",
-            "status": "approved" if approved else "denied",
-            "standing_order": approval.subject_id, "audit_seq": entry.seq,
-        }
 
     if not approved:
         # Remembered before anything else is done about it. If giving the budget
@@ -2696,8 +2681,10 @@ def decide_approval(request: Request, approval_id: str,
             detail={"approval_id": approval.id},
         )
         # The strongest signal in the book: not a rule, not a model - a person
-        # looked at this counterparty and said no.
-        _flag(approval.counterparty, counterparties.VETOED)
+        # looked at this counterparty and said no. Except to a repeat: "one box is
+        # enough" says nothing about who sold it.
+        if approval.kind != "repurchase":
+            _flag(approval.counterparty, counterparties.VETOED)
         return {"approval_id": approval.id, "status": "denied", "audit_seq": entry.seq,
                 "mandate_stopped": ended}
 
@@ -2712,6 +2699,9 @@ def decide_approval(request: Request, approval_id: str,
     # judgement in the log that no monitor ever made. What the monitor did is
     # copied from when it was held: nothing else here knows.
     held_by = "escalate" if approval.kind == "payment" else approval.kind
+    if approval.kind == "payment":
+        # It was marked as held when it stopped, and that mark stays. This is the rest.
+        _flag(approval.counterparty, counterparties.RELEASED)
     result = _settle(
         mandate_id=approval.mandate_id, reservation_id=approval.reservation_id,
         idempotency_key=approval.idempotency_key, amount_paise=approval.amount_paise,
@@ -2728,6 +2718,46 @@ def decide_approval(request: Request, approval_id: str,
     put(state.records, "unseen", approval.mandate_id, {"paise": 0})
     put(state.records, "paid_to", canonical_name(approval.counterparty), {})
     return {"approval_id": approval.id, "status": "approved", **result}
+
+
+def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
+                   note: str) -> dict[str, Any]:
+    """A policy approval activates a standing order. Nothing is held while it waits, so a
+    denial simply leaves it inert - there is no budget to release.
+
+    What other policies cover is checked when one is drafted, and again here. Two drafted
+    in the same moment, by a double click, did not see each other. The lock makes the
+    check and the yes one step, in this process: two instances can still both say yes.
+    """
+    with _policy_lock:
+        if approved:
+            mine = {rule["sku"] for rule in approval.cart.get("rules", ())}
+            for other in _policies(include_pending=False):
+                both = sorted(mine & {rule.sku for rule in other.rules})
+                if both and other.id != approval.subject_id:
+                    raise HTTPException(409, {
+                        "denied": f"{other.id} already covers {', '.join(both)}",
+                        "hint": "refuse this one, and draft it again for what is left"})
+        try:
+            approval = state.approvals.resolve(approval.id, approved=approved, by=by, note=note)
+        except AlreadyResolved as exc:
+            raise HTTPException(409, str(exc)) from exc
+        entry = state.audit.append(
+            mandate_id=approval.mandate_id, actor=by, tool="standing",
+            decision=Decision.ALLOWED if approved else Decision.DENIED,
+            reason=f"policy {'approved' if approved else 'refused'} by {by}",
+            context=approval.context, amount_paise=approval.amount_paise,
+            detail={"approval_id": approval.id, "standing_order": approval.subject_id},
+        )
+        if approved:
+            state.memory.approve(approval.subject_id, by=by)
+        else:
+            state.memory.deactivate(approval.subject_id)
+    return {
+        "approval_id": approval.id, "kind": "policy",
+        "status": "approved" if approved else "denied",
+        "standing_order": approval.subject_id, "audit_seq": entry.seq,
+    }
 
 
 def _remember_refusal(approval: PendingApproval, by: str) -> bool:
@@ -2847,6 +2877,7 @@ def register_standing_policy(request: Request, req: StandingRequest) -> dict[str
     require_operator(request, tool="standing", context=req.instruction)
     try:
         from agent.nodes import establish
+        from agent.nodes.standing_node import without_covered
 
         order = establish(
             instruction=req.instruction, department=req.department,
@@ -2859,10 +2890,18 @@ def register_standing_policy(request: Request, req: StandingRequest) -> dict[str
             "denied": "no model could draft this policy, so there is none",
             "cause": type(exc).__name__}) from exc
 
+    try:
+        order = without_covered(order, _policies(include_pending=True))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
     state.memory.remember(order)
     approval = state.approvals.open(
         kind="policy", subject_id=order.id, mandate_id=order.id,
-        amount_paise=order.period_budget_paise, cart={},
+        amount_paise=order.period_budget_paise,
+        # What will run, not only the sentence it came from. The digest covers the cart,
+        # so the yes is for these rules and for this period.
+        cart={"period": order.period, "rules": [rule.as_dict() for rule in order.rules]},
         context=req.instruction,
         reason=f"a standing policy would spend up to {order.period_budget_paise}p "
                f"per {order.period}, unattended",
@@ -2882,6 +2921,21 @@ def register_standing_policy(request: Request, req: StandingRequest) -> dict[str
     }
 
 
+def _policies(department: str | None = None, *,
+              include_pending: bool) -> list[memory_bank.StandingOrder]:
+    """Policies that run, and with `include_pending` those a person can still say yes to.
+
+    One is waiting while its question is open. A refused or expired one has no open
+    question, and used to be listed as waiting for ever.
+    """
+    orders = state.memory.standing_orders(department, include_pending=include_pending)
+    if include_pending:
+        _sweep_expired()
+        waiting = {a.subject_id for a in state.approvals.pending()}
+        orders = [o for o in orders if o.approved or o.id in waiting]
+    return [o.this_period() for o in orders]
+
+
 @app.get("/standing")
 def list_standing(department: str | None = None,
                   include_pending: bool = False) -> dict[str, Any]:
@@ -2893,7 +2947,7 @@ def list_standing(department: str | None = None,
     console asks for both, because a policy sitting unapproved is the thing most
     worth looking at.
     """
-    orders = state.memory.standing_orders(department, include_pending=include_pending)
+    orders = _policies(department, include_pending=include_pending)
     return {"orders": [o.as_dict() for o in orders]}
 
 

@@ -142,6 +142,25 @@ def test_a_repeated_sub_task_is_caught_as_a_cycle():
     assert [r for _, r in result.refusals] == ["cycle"]
 
 
+@pytest.mark.parametrize("task, one, other", [
+    pytest.param("नए दफ़्तर का सामान", "चार कुर्सियाँ", "दो मेज़ें", id="hindi"),
+    pytest.param("அலுவலகப் பொருட்கள்", "நான்கு நாற்காலிகள்", "இரண்டு மேசைகள்", id="tamil"),
+    pytest.param("काम", "की", "के", id="only_a_vowel_sign_differs"),
+])
+def test_two_different_sub_tasks_are_not_a_cycle_in_any_script(task, one, other):
+    f, _ = make()
+    f.root.description = task
+    children = f.split(f.root, [funnel.SubTask(one, 1_000), funnel.SubTask(other, 1_000)])
+    assert [c.description for c in children] == [one, other]
+
+
+@pytest.mark.parametrize("again", ["चार  कुर्सियाँ!", "चार\u200b कुर्सियाँ"])
+def test_the_same_sub_task_is_a_cycle_in_any_script(again):
+    f, _ = make()
+    with pytest.raises(funnel.BoundExceeded, match="cycle"):
+        f.split(f.root, [funnel.SubTask("चार कुर्सियाँ", 1_000), funnel.SubTask(again, 1_000)])
+
+
 def test_over_allocation_is_refused_even_though_the_chain_would_catch_it():
     def greedy(node):
         return [funnel.SubTask(f"{node.description} / greedy", node.budget_paise * 2)]
@@ -225,20 +244,31 @@ def test_a_sub_task_may_narrow_the_sourcing():
     assert child.supplier == "meridian-systems"
 
 
-def test_a_named_supplier_does_not_leak_onto_a_narrowed_sibling():
-    """Inheriting a supplier is right; inheriting it onto a sub-task that chose
-    a different sourcing is not."""
+def _one_from_stock(**piece):
     def mixed(node):
         if node.depth > 0:
             return []
         half = node.budget_paise // 2
-        return [funnel.SubTask("same source", half),
+        return [funnel.SubTask("same source", half, **piece),
                 funnel.SubTask("from stock", half, sourcing=funnel.CATALOGUE)]
+    return mixed
+
+
+def test_a_supplier_the_person_named_is_not_dropped_by_the_decomposer():
+    """This used to expect the second piece to go to the catalogue, and no supplier.
+    "Only from Meridian" is the person's word. What answers here is the untrusted part,
+    and "our own catalogue" was how it bought somewhere else."""
     f, _ = make(sourcing=funnel.SPECIFIC, supplier="meridian-systems")
-    result = f.run(mixed, noop_execute)
-    inherited, narrower = result.root.children
-    assert (inherited.sourcing, inherited.supplier) == (funnel.SPECIFIC, "meridian-systems")
-    assert (narrower.sourcing, narrower.supplier) == (funnel.CATALOGUE, None)
+    for piece in f.run(_one_from_stock(), noop_execute).root.children:
+        assert (piece.sourcing, piece.supplier) == (funnel.SPECIFIC, "meridian-systems")
+
+
+def test_a_supplier_one_piece_names_does_not_leak_onto_its_sibling():
+    f, _ = make(sourcing=funnel.BEST)
+    named, other = f.run(_one_from_stock(sourcing=funnel.SPECIFIC, supplier="meridian-systems"),
+                         noop_execute).root.children
+    assert (named.sourcing, named.supplier) == (funnel.SPECIFIC, "meridian-systems")
+    assert (other.sourcing, other.supplier) == (funnel.CATALOGUE, None)
 
 
 def test_a_sub_task_may_narrow_its_sourcing_but_never_widen_it():

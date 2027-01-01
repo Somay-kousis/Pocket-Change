@@ -213,18 +213,27 @@ def attributable(supplier: str, url: str) -> str:
 
     The supplier a page names is the page's own claim. Flagging it as written
     let any site put a competitor's name on an injection and have us record the
-    competitor as the injector. So the claimed name counts only when the page
-    is served from that supplier's own host; otherwise the record goes against
-    the URL, which is the one thing about the page we observed ourselves.
-    """
-    from urllib.parse import urlparse
+    competitor as the injector. So a host in our register decides by itself, whatever
+    the page says: live search names no supplier at all, and those marks went nowhere.
 
-    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    Anything else is held against its URL, which is the one thing about the page we
+    observed ourselves. Not against the host: one bad listing says nothing about a
+    whole marketplace.
+
+    A name that is not in the register may still be held against itself, when it is
+    the whole host minus its top-level label. That is looser than the register, since
+    anybody can have name.click. So it never counts for a supplier we do know.
+    """
+    from merchant import sellers
+    from pocketchange.policy import canonical_name
+
+    owner = sellers.owner_of(url)
+    if owner:
+        return owner
+    host = sellers.host_of(url)
     name = (supplier or "").strip().lower()
-    # The whole host minus its top-level label, nothing looser: a subdomain
-    # like meridian-systems.evil.example is the attacker's, not Meridian's.
-    # Hosts under two-part suffixes fall back to the URL, the safe direction.
-    if name and "." in host and host.rsplit(".", 1)[0] == name:
+    if name and "." in host and host.rsplit(".", 1)[0] == name \
+            and not sellers.known(canonical_name(name)):
         return supplier.strip()
     return url
 

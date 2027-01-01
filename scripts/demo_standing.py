@@ -63,7 +63,7 @@ def main() -> int:
     show_tick("now, with the cupboard low:", first)
 
     if first.acts:
-        bank.record_check(order.id, spent_paise=first.total_paise,
+        bank.record_check(order.id, spent_paise=first.total_paise, bought=first.to_cart(),
                           note="topped up paper and toner")
         order = bank.recall(order.id)
 

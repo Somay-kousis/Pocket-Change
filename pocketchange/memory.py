@@ -9,13 +9,15 @@ what it bought last week and how much of this quarter's budget is left.
 This is the gap the enterprise brief calls "context across weeks of asynchronous
 operation", and it is the one row that project failed.
 
-Two things are remembered, and only two:
+Three things are remembered, and only three:
 
   the instruction   what a person said once, and the reorder policy derived
                     from it, so a later tick does not re-interpret the sentence
   the spend         how much of the period budget has gone, so the ledger's
                     per-mandate ceiling is not silently reset every time a new
                     mandate is minted
+  what is coming    what was ordered and has not had time to arrive, so a shelf
+                    that still looks empty is not filled twice
 
 The second is the subtle one. Each tick mints a fresh mandate; without a
 remembered period total, a standing order would get a full budget every tick and
@@ -34,6 +36,11 @@ from .records import MemoryRecords, Records, put
 PERIODS = {"week": timedelta(days=7), "month": timedelta(days=30),
            "quarter": timedelta(days=91)}
 
+# How long something ordered counts as on its way. Nothing tells us that it came, so
+# what arrives sooner is counted twice until this has passed, and the next order is
+# late rather than double. What takes longer is ordered again.
+DELIVERY_WINDOW = timedelta(days=7)
+
 
 class MemoryError_(Exception):
     """Base for everything this module refuses."""
@@ -50,10 +57,25 @@ class ReorderRule:
     sku: str
     reorder_point: int
     target_level: int
+    # What one of them cost when a person said yes. None in a policy written before this
+    # was kept, and then there is nothing to hold today's price against.
+    price_paise: int | None = None
 
     def as_dict(self) -> dict:
         return {"sku": self.sku, "reorder_point": self.reorder_point,
-                "target_level": self.target_level}
+                "target_level": self.target_level, "price_paise": self.price_paise}
+
+
+@dataclass(frozen=True)
+class Ordered:
+    """One top-up that was bought, and when."""
+
+    sku: str
+    quantity: int
+    at: datetime
+
+    def as_dict(self) -> dict:
+        return {"sku": self.sku, "quantity": self.quantity, "at": self.at.isoformat()}
 
 
 @dataclass(frozen=True)
@@ -78,6 +100,7 @@ class StandingOrder:
     approved: bool = False
     active: bool = True
     notes: tuple[str, ...] = field(default_factory=tuple)
+    ordered: tuple[Ordered, ...] = ()
 
     @property
     def remaining_paise(self) -> int:
@@ -86,6 +109,21 @@ class StandingOrder:
     def period_expired(self, now: datetime | None = None) -> bool:
         now = now or datetime.now(timezone.utc)
         return now - self.period_started_at >= PERIODS[self.period]
+
+    def this_period(self, now: datetime | None = None) -> StandingOrder:
+        """The order as it stands today: a new period has its whole budget.
+
+        Only a purchase used to start one. So an order that had spent everything was
+        over its budget for ever, because it could not buy, because it was over.
+        """
+        now = now or datetime.now(timezone.utc)
+        if not self.period_expired(now):
+            return self
+        return replace(self, period_started_at=now, spent_this_period_paise=0)
+
+    def on_the_way(self, now: datetime | None = None) -> tuple[Ordered, ...]:
+        now = now or datetime.now(timezone.utc)
+        return tuple(o for o in self.ordered if now - o.at < DELIVERY_WINDOW)
 
     def as_dict(self) -> dict:
         return {
@@ -104,6 +142,7 @@ class StandingOrder:
             "approved": self.approved,
             "active": self.active,
             "notes": list(self.notes),
+            "ordered": [o.as_dict() for o in self.ordered],
         }
 
 
@@ -114,7 +153,8 @@ class MemoryBank(Protocol):
     def recall(self, order_id: str) -> StandingOrder: ...
     def standing_orders(self, department: str | None = None, *,
                         include_pending: bool = False) -> list[StandingOrder]: ...
-    def record_check(self, order_id: str, *, spent_paise: int, note: str) -> StandingOrder: ...
+    def record_check(self, order_id: str, *, spent_paise: int, note: str,
+                     bought: dict[str, int] | None = None) -> StandingOrder: ...
 
 
 class StandingOrders:
@@ -165,8 +205,12 @@ class StandingOrders:
             key=lambda o: o.created_at,
         )
 
-    def record_check(self, order_id: str, *, spent_paise: int, note: str) -> StandingOrder:
-        """Note that a tick happened, and what it cost.
+    def record_check(self, order_id: str, *, spent_paise: int, note: str,
+                     bought: dict[str, int] | None = None) -> StandingOrder:
+        """Note that a tick happened, what it cost and what it bought.
+
+        `bought` is the tick's cart. Left out, the next tick does not know that
+        anything is on its way.
 
         Rolls the period first if it has elapsed, so a quarter's budget resets
         exactly once rather than drifting with whenever someone happened to run.
@@ -174,8 +218,7 @@ class StandingOrders:
         now = datetime.now(timezone.utc)
 
         def check(order: StandingOrder) -> StandingOrder:
-            if order.period_expired(now):
-                order = replace(order, period_started_at=now, spent_this_period_paise=0)
+            order = order.this_period(now)
             if spent_paise > order.remaining_paise:
                 raise MemoryError_(
                     f"{order_id} has {order.remaining_paise}p left this "
@@ -187,6 +230,8 @@ class StandingOrders:
                 last_checked_at=now,
                 checks=order.checks + 1,
                 notes=(order.notes + (note,))[-20:],
+                ordered=order.on_the_way(now) + tuple(
+                    Ordered(sku, quantity, now) for sku, quantity in (bought or {}).items()),
             )
 
         return self._change(order_id, check)
@@ -210,7 +255,7 @@ _DATES = ("created_at", "period_started_at", "last_checked_at")
 
 
 def _as_row(order: StandingOrder) -> dict[str, Any]:
-    row = {**order.as_dict(), "rules": [rule.as_dict() for rule in order.rules]}
+    row = order.as_dict()
     del row["remaining_paise"]                       # derived, never stored
     return row
 
@@ -218,7 +263,10 @@ def _as_row(order: StandingOrder) -> dict[str, Any]:
 def _as_order(row: dict[str, Any]) -> StandingOrder:
     dates = {d: datetime.fromisoformat(row[d]) if row[d] else None for d in _DATES}
     return StandingOrder(**{**row, **dates, "notes": tuple(row["notes"]),
-                            "rules": tuple(ReorderRule(**rule) for rule in row["rules"])})
+                            "rules": tuple(ReorderRule(**rule) for rule in row["rules"]),
+                            "ordered": tuple(
+                                Ordered(**{**o, "at": datetime.fromisoformat(o["at"])})
+                                for o in row.get("ordered", ()))})
 
 
 def new_order(
