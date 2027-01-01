@@ -2163,7 +2163,7 @@ def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: st
         kind=kind, mandate_id=caller.mandate_id, reservation_id=hold.id, idempotency_key=key,
         amount_paise=amount_paise or req.amount_paise, requested_paise=req.amount_paise,
         cart=req.cart, context=req.context, reason=reason, agent=caller.name,
-        counterparty=req.counterparty or "",
+        counterparty=req.counterparty or "", payee_record=_counterparty_history(req.counterparty),
         # The question ends with the mandate, and is withdrawn with any part of the
         # authority behind it. Not with the token that asked: those live for minutes,
         # and this one asked in time.
@@ -2487,7 +2487,7 @@ def list_approvals() -> dict[str, Any]:
     """
     _sweep_expired()
     return {"pending": [
-        {**a.summary(), "payee_record": _counterparty_history(a.counterparty),
+        {**a.summary(),
          "purpose": state.intents.get(a.mandate_id, "") if a.kind != "policy" else "",
          "mandate": _ledger_or_none(a.mandate_id) if a.kind != "policy" else None}
         for a in state.approvals.pending()]}

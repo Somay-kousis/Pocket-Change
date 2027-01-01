@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -228,6 +229,9 @@ class FakeRail:
 
     def __init__(self) -> None:
         self.orders: list[Order] = []
+        # Its numbers start again with each process, and the books do not. Without
+        # this, two payments a restart apart had the same order id.
+        self._run = secrets.token_hex(3)
 
     @property
     def is_test_mode(self) -> bool:
@@ -235,7 +239,7 @@ class FakeRail:
 
     def create_order(self, *, amount_paise: int, receipt: str, notes: dict[str, str]) -> Order:
         order = Order(
-            id=f"order_fake_{len(self.orders):04d}",
+            id=f"order_fake_{self._run}_{len(self.orders):04d}",
             amount_paise=amount_paise,
             currency="INR",
             receipt=receipt[:RECEIPT_CHARS],
