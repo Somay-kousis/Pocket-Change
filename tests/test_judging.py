@@ -173,6 +173,21 @@ def test_it_reads_that_among_the_facts(monkeypatch):
     assert "2 were refused by one" in facts
 
 
+@pytest.mark.parametrize("words", ["laptops for everybody", ""], ids=["changed", "lost"])
+def test_it_is_never_asked_about_words_nobody_signed(gw, words):
+    """What the person wrote is kept beside the ledger, and its hash is in the token
+    they signed. Compared with other words, a payment gets a confident answer to a
+    question nobody asked."""
+    m = gw.mandate(purpose="paper for the studio")
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(m["token"], 5_000, CART).status_code == 200
+    gw.state.intents[m["mandate_id"]] = words
+    held = gw.pay(m["token"], 60_000, {"STA-A4-5": 30})
+    assert held.status_code == 202, held.text
+    assert [s.intent for s in gw.state.monitor.seen] == ["paper for the studio"]
+    assert last(gw)["held_because"] == "unjudged" and last(gw)["monitor_ran"] is False
+
+
 # --- the published numbers -----------------------------------------------------
 
 

@@ -12,9 +12,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from biscuit_auth import BlockBuilder, KeyPair
+from biscuit_auth import Algorithm, BlockBuilder, KeyPair, PrivateKey
 
-from pocketchange import holder, token
+from pocketchange import holder, identity, token
 from pocketchange.policy import Grant
 from tests.attacks.conftest import Gateway
 
@@ -143,6 +143,17 @@ def test_an_earlier_holder_cannot_stand_in_for_a_later_one(gw, mandate):
     for key in (A, B, THIEF):
         refused(gw, sign(gw, last, key, body()), body())
     assert send(gw, sign(gw, last, C, body()), body()).status_code == 200
+
+
+def test_it_is_refused_while_it_is_read_and_not_only_when_it_is_used(gw, mandate):
+    """The checks in the blocks catch this too, at the moment of paying. What a token
+    says is acted on before that: who it is from, how deep it is, what it may hand on."""
+    bound = made_out_to(gw, mandate["token"], A, tools=("delegate", "pay"))
+    for signer in (THIEF, None):
+        longer = token.attenuate(parse(gw, bound), to="agent://thief", context="mine now",
+                                 grant=Grant(("pay",), 1_000), signer=signer)
+        with pytest.raises(token.Denied, match="was not added by the key"):
+            token.read(longer)
 
 
 # --- the thief has a request that was sent -------------------------------------
@@ -293,8 +304,13 @@ def test_a_holder_is_a_whole_public_key(gw, mandate, key):
 def test_only_ed25519_signatures_are_taken(gw, mandate):
     """The other kind the library reads has two valid forms of each signature, so
     one block could be given a second id, and with it a fresh allowance."""
-    chain = token.read(parse(gw, mandate["token"]))
-    assert all(len(i) == token.ID_HEX for i in chain.ids)
+    assert token.read(parse(gw, mandate["token"]))
+    p256 = KeyPair.from_private_key(PrivateKey.from_bytes(bytes(range(1, 33)), Algorithm.Secp256r1))
+    other = identity.web("pocketchange.dev", "principal", keypair=p256)
+    signed = token.mint(other, budget_paise=1_000, expires=datetime.now(timezone.utc)
+                        + timedelta(hours=1))
+    with pytest.raises(token.Denied, match="a kind of key this gateway does not take"):
+        token.read(token.deserialize(token.serialize(signed), other.public_key))
 
 
 def test_a_leaf_of_the_funnel_cannot_be_spent_from_its_token_alone(gw):

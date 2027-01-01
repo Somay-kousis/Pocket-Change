@@ -8,6 +8,8 @@ something twenty times larger. Each drifted because a person had to remember.
 
 import pathlib
 import re
+import subprocess
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -71,17 +73,21 @@ def test_facts_survives_a_broken_store(client, monkeypatch):
 # --- the one number that cannot be derived ---------------------------------
 
 
-def test_the_landing_page_test_count_matches_reality(request):
+def test_the_landing_page_does_not_claim_more_tests_than_there_are():
     """`tests offline` is a fact about this repository, not about the running
-    system, so /facts cannot supply it. This turns silent drift into a failure."""
-    claimed = re.search(r'id="stat-tests">(\d+)<', INDEX.read_text())
-    assert claimed, "the landing page no longer states a test count"
+    system, so /facts cannot supply it.
 
-    actual = request.session.testscollected
-    assert int(claimed.group(1)) == actual, (
-        f"the landing page claims {claimed.group(1)} tests; there are {actual}. "
-        "Update frontend/index.html."
-    )
+    It is a floor. As an exact number it was wrong after every new test, and the
+    check for it failed whenever somebody ran a part of the suite. Collected by
+    itself for the same reason.
+    """
+    claimed = re.search(r'id="stat-tests">([\d,]+)\+?<', INDEX.read_text())
+    assert claimed, "the landing page no longer states a test count"
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "tests"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    there_are = sum("::" in line for line in collected.splitlines())
+    assert 0 < int(claimed[1].replace(",", "")) <= there_are
 
 
 # --- the console must ask for a path the deployment actually answers --------

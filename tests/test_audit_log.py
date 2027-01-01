@@ -228,6 +228,19 @@ def test_what_is_stored_cannot_be_changed_through_what_was_handed_in():
     assert log.entries()[0].detail == {"list": [1]}
 
 
+def test_the_end_of_it_cannot_go_missing_while_it_runs():
+    """Every entry that is left still follows the one before it. Only the count says
+    that there were more."""
+    log = AuditLog()
+    for n in range(4):
+        log.append(mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED,
+                   reason=str(n))
+    log.verify()
+    del log._entries[-1]
+    with pytest.raises(AuditTampered, match="4 entries were written and 3 are here"):
+        log.verify()
+
+
 # --- through the gateway -------------------------------------------------------
 
 
