@@ -43,7 +43,7 @@ const SILENT = new Map([
   ['unconfigured', 'there is no monitor on this gateway'],
   ['unavailable', 'the monitor did not answer'],
   ['unreadable', 'the monitor answered and it made no sense'],
-  ['refused', 'the model would not answer'],
+  ['refused', 'whoever runs the model would not let it read this'],
   ['fallback', 'only a stand-in model saw it, and its yes does not count'],
   ['not-consulted', 'it was held for another reason and no monitor was asked'],
 ])

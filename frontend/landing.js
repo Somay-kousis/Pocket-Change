@@ -3,7 +3,7 @@
 import { el, fill } from './elements.js'
 import * as gateway from './gateway.js'
 import recording from './recording.json' with { type: 'json' }
-import { money } from './words.js'
+import { count, money } from './words.js'
 
 const byId = (id) => document.getElementById(id)
 const EVERY = 10_000
@@ -88,6 +88,6 @@ function now({ frozen, books, capabilities }, { payments, refused, held }) {
     !monitor || monitor === 'unconfigured' ? 'no monitor' : 'a monitor',
     books?.store && `books in ${books.store}`,
     Number.isInteger(payments)
-      && `${payments} orders, ${refused} refused, ${held} held for a person`,
+      && `${count(payments, 'order')}, ${refused} refused, ${held} held for a person`,
   ].filter(Boolean).join(', '), '.']
 }

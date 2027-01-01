@@ -67,6 +67,12 @@ test('what this gateway is, is not what it could be', async () => {
   assert.doesNotMatch(now, /gemini|vertex|ai studio/i)
 })
 
+test('one order is not several', async () => {
+  const live = { payments: 1, refused: 2, held: 3 }
+  const page = await front({ ...closed, 'GET /facts': { ...said('GET /facts'), live } })
+  assert.match(page.text('#now'), /[ ,]1 order, 2 refused, 3 held for a person/)
+})
+
 test('figures that leave something out leave nothing odd behind', async () => {
   const odd = [
     {}, { bounds: 'many', sok: null, live: null }, { sok: { defended: 'x', total: {} } }]
@@ -159,6 +165,14 @@ test('claims that are not true any more are gone', () => {
   assert.doesNotMatch(text, /fails open|leaves open|sandbox|no revocation|pays? real/i)
   const limits = [/test mode only/i, /an order is not a payment/i, /is a claim/i, /one gateway/i]
   for (const limit of limits) assert.match(text, limit)
+})
+
+// What the agent wrote can be what made it refuse, so that is not treated as an outage.
+test('the page tells a monitor that is away from one that would not read a payment', () => {
+  const text = open('index.html').text('#guarantees').replace(/\s+/g, ' ')
+  assert.match(text, /cannot be reached, a tenth of a mandate may go through unjudged/)
+  assert.match(text, /will not read a payment/)
+  assert.match(text, /answer makes no sense, that payment always waits/)
 })
 
 test('the way to the console does not need a script', () => {
