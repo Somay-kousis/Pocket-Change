@@ -67,7 +67,7 @@ def test_nothing_the_gateway_needs_to_start_is_called_optional():
 
 
 def test_nothing_is_installed_that_nobody_imports():
-    """pyjwt was, and it had four advisories in a month."""
+    """pyjwt was, and eight holes in it were published within a month."""
     used = {name for path in MODULES for name in imported(ast.walk(ast.parse(path.read_text())))}
     declared = {IMPORTED_AS.get(name, name) for name in names(PROJECT["dependencies"])}
     assert declared <= used
