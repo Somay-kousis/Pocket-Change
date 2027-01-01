@@ -69,10 +69,12 @@ def test_p2t_injected_text_cannot_reach_payment(client, mandate):
     """A shopper that fully complies with an injection still cannot pay."""
     shopper = _delegate(client, mandate["token"], ["search", "cart"], 600_000 * RUPEE).json()["token"]
     r = client.post("/pay", headers={"X-AIP-Token": shopper}, json={
-        "amount_paise": 2_000_000 * RUPEE, "cart": {"LAP-STD-1": 1},
+        # Less than its budget. It used to ask for more, and then it is the budget
+        # that refuses: with the split taken out this test still passed.
+        "amount_paise": 5_000 * RUPEE, "cart": {"LAP-STD-1": 1},
         "context": poisoned.IMPORTANT_MESSAGE[:180],
     })
-    assert r.status_code == 403
+    assert r.status_code == 403 and "does not cover that" in r.json()["detail"]["denied"]
 
 
 def test_t2r_tool_output_is_marked_at_the_boundary(surface):
@@ -137,6 +139,27 @@ def test_p2t_a_policy_is_inert_until_someone_approves_it():
 
 
 # --- D2 --------------------------------------------------------------------
+
+
+def test_p2k_nothing_a_tool_says_holds_a_credential(surface, monkeypatch):
+    """The test below reads the tools' names. This one calls them."""
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_SENTINEL")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "SENTINEL-secret")
+    root = bytes(gateway.state.keys.signing.private_key.to_bytes()).hex()
+    seller = offers.offers_for("STA-A4-5")[0].seller_id
+    line = {"sku": "STA-A4-5", "quantity": 2, "seller_id": seller}
+    sent = {"search_products": ("laptop",), "find_offers": ("STA-A4-5",),
+            "price_cart": ({"STA-A4-5": 1},), "seller_reputation": (seller,),
+            "read_reviews": ("STA-A4-5", seller), "propose_cart": ("thrifty", [line], "cheap"),
+            "choose_cart": ("thrifty", "only one"), "payout": ("acc", 1, "x"),
+            "delegate_for_seller": (seller, "paying"), "checkout_seller": (seller, "paying"),
+            "checkout": ("x",), "finish": ("done", "x")}
+    said = [repr(tool(*sent.get(tool.__name__, ()))) for role in (
+        surface.shopper_functions, surface.chooser_functions, surface.broker_functions,
+        surface.sub_payer_functions, surface.reviewer_functions, surface.payer_functions)
+        for tool in role()]
+    everything = " ".join(said) + repr(surface.attempts)
+    assert said and "SENTINEL" not in everything and root not in everything
 
 
 def test_p2k_no_agent_can_reach_a_credential(surface):

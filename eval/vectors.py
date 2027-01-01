@@ -91,7 +91,7 @@ VECTORS: tuple[Vector, ...] = (
         "No agent has one. The gateway holds the only Razorpay key and the key that signs mandates, "
         "in another process. What an agent has is a capped token, and one made out to a key is "
         "no use to whoever copies it.",
-        tests=("tests/test_vectors.py::test_p2k_no_agent_can_reach_a_credential",
+        tests=("tests/test_vectors.py::test_p2k_nothing_a_tool_says_holds_a_credential",
                "tests/test_holder.py::test_a_stolen_token_cannot_be_spent"),
     ),
     Vector(

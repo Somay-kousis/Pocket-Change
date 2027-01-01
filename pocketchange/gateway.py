@@ -314,12 +314,14 @@ def bearer_token(request: Request) -> str:
     if found is None and a2a:
         found = a2a
 
+    what = request.url.path.strip("/") or "gateway"
     if found is None:
-        raise HTTPException(401, "no AIP token: use X-AIP-Token, Authorization: AIP, or aip_token")
+        raise _turn_away("no AIP token", 401, tool=what,
+                         hint="use X-AIP-Token, Authorization: AIP, or aip_token")
     # A depth-8 chain is about 3KB. Anything far past that is not a token this
     # gateway minted, and parsing it is work an unauthenticated caller chose.
     if len(found) > MAX_TOKEN_CHARS:
-        raise HTTPException(401, f"token longer than {MAX_TOKEN_CHARS} characters")
+        raise _turn_away(f"token longer than {MAX_TOKEN_CHARS} characters", 401, tool=what)
     return found
 
 

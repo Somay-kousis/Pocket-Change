@@ -11,6 +11,7 @@ import threading
 
 import pytest
 
+from pocketchange import ledger as ledger_module, sqlite_store
 from pocketchange.ledger import (
     CHARGING, HELD, SETTLED, UNKNOWN, AlreadySettled, FirestoreLedger, InFlight,
     InsufficientBudget, LedgerError, LedgerUnavailable, MemoryLedger, UnknownMandate,
@@ -257,6 +258,42 @@ def test_racing_payers_cannot_pass_a_shared_cap(ledger):
     assert len(won) == 10
     assert figures(ledger, "leaf") == (1_000, 0, 1_000)
     assert figures(ledger, "m") == (10_000, 0, 1_000)
+
+
+def test_a_second_payer_cannot_look_while_the_first_is_deciding(ledger, monkeypatch):
+    """The race above hopes for an overlap, and without the lock it missed one in
+    13 runs of 17. This makes the overlap: the first payer stands between looking
+    at the balance and taking from it until the second has looked too."""
+    real = ledger_module.check_cover
+    first, second = threading.Event(), threading.Event()
+
+    def stands_there(*args, **kwargs):
+        real(*args, **kwargs)
+        if first.is_set():
+            second.set()
+        else:
+            first.set()
+            second.wait(0.4)
+
+    for module in (ledger_module, sqlite_store):
+        monkeypatch.setattr(module, "check_cover", stands_there)
+    ledger.open("m", 1_000)
+    answers = []
+
+    def pay(key):
+        try:
+            answers.append(ledger.reserve("m", 600, key))
+        except LedgerError as exc:
+            answers.append(type(exc))
+
+    threads = [threading.Thread(target=pay, args=(k,)) for k in ("a", "b")]
+    threads[0].start()
+    first.wait(2)
+    threads[1].start()
+    for t in threads:
+        t.join()
+    assert answers.count(InsufficientBudget) == 1, answers
+    assert ledger.state("m").reserved_paise == 600
 
 
 def test_racing_copies_of_one_payment_get_one_hold(ledger):
