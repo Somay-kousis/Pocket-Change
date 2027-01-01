@@ -60,7 +60,7 @@ from .ledger import (
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
-from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation
+from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation, canonical_name
 from .registry import AgentCard, AgentRegistry, ExceedsCard, RegistryError, UnknownAgent
 from .razorpay_client import from_env
 from .records import RecordExists, StoreUnavailable, create, delete, put
@@ -282,7 +282,10 @@ state = State()
 
 
 def _shows_a_token(request: Request) -> bool:
-    return bool(request.headers.get("x-aip-token") or request.headers.get("authorization"))
+    """One of ours. A proxy with a login in front adds an Authorization of its own."""
+    other = request.headers.get("authorization", "")
+    return bool(request.headers.get("x-aip-token", "").strip()
+                or other.startswith("AIP ") and other[4:].strip())
 
 
 def bearer_token(request: Request) -> str:
@@ -315,11 +318,13 @@ def bearer_token(request: Request) -> str:
         found = a2a
 
     if found is None:
-        raise HTTPException(401, "no AIP token: use X-AIP-Token, Authorization: AIP, or aip_token")
+        raise _turn_away("no AIP token", 401, tool=request.url.path.strip("/"),
+                         hint="use X-AIP-Token, Authorization: AIP, or aip_token")
     # A depth-8 chain is about 3KB. Anything far past that is not a token this
     # gateway minted, and parsing it is work an unauthenticated caller chose.
     if len(found) > MAX_TOKEN_CHARS:
-        raise HTTPException(401, f"token longer than {MAX_TOKEN_CHARS} characters")
+        raise _turn_away(f"token longer than {MAX_TOKEN_CHARS} characters", 401,
+                         tool=request.url.path.strip("/"))
     return found
 
 
@@ -1989,6 +1994,11 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
                             reason="this mandate asks for a person above a set amount, counted "
                                    "since the last one they approved")
 
+    if _a_lot_for_one_payee(req.counterparty or "", req.amount_paise):
+        raise _ask_a_person(caller, req, hold, key=idem, kind="payee_total", deny=deny,
+                            reason="with this one, more has gone to them in a day than this "
+                                   "gateway sends one supplier unseen")
+
     # Two separate reasons there may be no judgement, and they must not be
     # collapsed. `wanted` is a choice someone made for this run; `able` is
     # whether a monitor capable of an opinion exists at all. An unconfigured
@@ -2125,14 +2135,9 @@ def _person_wanted(chain: token.Chain, amount_paise: int) -> bool:
     the last payment a person approved, because a limit on each payment is passed
     by sending two halves.
     """
-    limit = chain.approve_above_paise
-    if limit is None:
-        try:
-            limit = int(os.environ.get("POCKETCHANGE_APPROVE_ABOVE_PAISE", "").strip() or 0)
-        except ValueError:
-            limit = 1                           # set to something unreadable: ask always
-        if limit <= 0:
-            return False
+    limit = chain.approve_above_paise or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PAISE")
+    if not limit:
+        return False
     wanted = False
 
     def count(row: dict[str, Any] | None) -> dict[str, Any]:
@@ -2142,6 +2147,45 @@ def _person_wanted(chain: token.Chain, amount_paise: int) -> bool:
         return {"paise": so_far if wanted else so_far + amount_paise}
 
     state.records.update("unseen", chain.root.id, count)
+    return wanted
+
+
+def _limit_from(variable: str) -> int:
+    """An amount from a setting. 0 when there is none, and 1, which asks about
+    everything, when it is there and cannot be read."""
+    try:
+        return max(0, int(os.environ.get(variable, "").strip() or 0))
+    except ValueError:
+        return 1
+
+
+def _this_hour() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+
+
+def _a_lot_for_one_payee(payee: str, amount_paise: int) -> bool:
+    """Has one supplier had as much as this gateway sends unseen in a day?
+
+    Any limit on a payment is passed by splitting it, and one on a mandate by
+    using another. This is on where the money goes, whoever sends it. Payments
+    that name nobody count as one supplier together, or naming nobody would be
+    the way round. What it cannot see is two names for one party: for that there
+    is a mandate that says who may be paid.
+    """
+    limit = _limit_from("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE")
+    if not limit:
+        return False
+    now = _this_hour()
+    since = (datetime.strptime(now, "%Y-%m-%dT%H") - timedelta(hours=24)).strftime("%Y-%m-%dT%H")
+    wanted = False
+
+    def count(row: dict[str, Any] | None) -> dict[str, Any]:
+        nonlocal wanted
+        hours = {h: paise for h, paise in (row or {}).items() if h > since}
+        wanted = sum(hours.values()) + amount_paise > limit
+        return hours if wanted else {**hours, now: hours.get(now, 0) + amount_paise}
+
+    state.records.update("paid_to", canonical_name(payee), count)
     return wanted
 
 
@@ -2163,7 +2207,7 @@ def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: st
         kind=kind, mandate_id=caller.mandate_id, reservation_id=hold.id, idempotency_key=key,
         amount_paise=amount_paise or req.amount_paise, requested_paise=req.amount_paise,
         cart=req.cart, context=req.context, reason=reason, agent=caller.name,
-        counterparty=req.counterparty or "",
+        counterparty=req.counterparty or "", payee_record=_counterparty_history(req.counterparty),
         # The question ends with the mandate, and is withdrawn with any part of the
         # authority behind it. Not with the token that asked: those live for minutes,
         # and this one asked in time.
@@ -2487,7 +2531,7 @@ def list_approvals() -> dict[str, Any]:
     """
     _sweep_expired()
     return {"pending": [
-        {**a.summary(), "payee_record": _counterparty_history(a.counterparty),
+        {**a.summary(),
          "purpose": state.intents.get(a.mandate_id, "") if a.kind != "policy" else "",
          "mandate": _ledger_or_none(a.mandate_id) if a.kind != "policy" else None}
         for a in state.approvals.pending()]}
@@ -2598,8 +2642,10 @@ def decide_approval(request: Request, approval_id: str,
                 "monitor": {"escalate": "escalate", "unjudged": "unavailable"}.get(
                     held_by, "not-consulted")},
     )
-    # A person has now seen where this mandate stands. Counting starts again.
+    # A person has now seen where this mandate and this supplier stand. Counting
+    # starts again.
     put(state.records, "unseen", approval.mandate_id, {"paise": 0})
+    put(state.records, "paid_to", canonical_name(approval.counterparty), {})
     return {"approval_id": approval.id, "status": "approved", **result}
 
 
@@ -2890,12 +2936,13 @@ def facts(request: Request) -> dict[str, Any]:
             book = state.counterparties.all()
             live["counterparties"] = len(book)
             live["with_concerns"] = sum(1 for c in book if c.trouble)
-        except StoreUnavailable:
-            pass                             # the page says what it can
+        except Exception:  # noqa: BLE001
+            pass                             # the front page says what it can
 
     return {
         "bounds": bounds,
-        "sok": {"defended": len(sok.applicable()), "total": len(sok.VECTORS)},
+        "sok": {**{status.replace(" ", "_"): n for status, n in sok.counts().items()},
+                "total": len(sok.VECTORS)},
         "verdicts": [v.value for v in Verdict],
         "rail": capabilities()["rail"],
         "models": {

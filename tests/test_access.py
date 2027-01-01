@@ -35,12 +35,26 @@ def demo(monkeypatch):
 
 
 def routes():
-    return sorted({(method, r.path) for r in gateway.app.routes
-                   for method in (getattr(r, "methods", None) or ()) if method != "HEAD"
-                   if getattr(r, "include_in_schema", False)})
+    """From the published description, which lists them however they are put together."""
+    return sorted({(method.upper(), path) for path, methods in gateway.app.openapi()["paths"].items()
+                   for method in methods})
 
 
 # --- the table -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/pay", {"amount_paise": 100, "cart": {"a": 1}, "context": "no token at all"}),
+    ("/payout", {"amount_paise": 100, "account": "x", "context": "no token at all"})])
+@pytest.mark.parametrize("sent", [None, "x" * 20_000], ids=["none", "far_too_long"])
+def test_an_attempt_to_pay_without_a_token_is_written_down(gw, stranger, path, body, sent):
+    """"Every denial is written down" had these two exceptions, and nobody knew."""
+    before = len(gw.state.audit)
+    r = stranger.post(path, json=body, headers={"X-AIP-Token": sent} if sent else {})
+    assert r.status_code == 401
+    (entry,) = gw.state.audit.entries()[before:]
+    assert entry.tool == path[1:] and entry.decision.value == "denied"
+    assert len(str(entry.detail)) < 400, "what a stranger sent is not kept whole"
 
 
 def test_every_route_says_who_it_is_for():

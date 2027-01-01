@@ -136,6 +136,18 @@ def test_a_holder_can_ask_what_is_left(gw):
     assert balance(gw, m["mandate_id"]).status_code == 401
 
 
+@pytest.mark.parametrize("header", ["Bearer eyJhbGciOi", "Basic YWRtaW46eA==", "AIP "])
+def test_a_header_some_proxy_added_is_not_a_token(gw, header):
+    """Behind a login page every request carries one, and the console's own reads
+    were refused for not having an AIP token in it."""
+    m = gw.mandate()
+    r = gw.operator.get(f"/mandates/{m['mandate_id']}", headers={"Authorization": header})
+    assert r.status_code == 200, r.text
+    r = gw.operator.post("/events", json={"node_id": "root", "kind": "spawned"},
+                         headers={"Authorization": header})
+    assert r.status_code == 200, r.text
+
+
 def test_it_is_told_about_its_own_part_and_no_other(gw):
     m, other = gw.mandate(budget=100_000), gw.mandate()
     payer = gw.delegate(m["token"], budget=5_000)

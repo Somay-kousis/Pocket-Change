@@ -61,6 +61,7 @@ BECAUSE = {
     "unjudged": "no monitor could judge it",
     "repurchase": "this was already bought once",
     "threshold": "the mandate asks for a person above this amount",
+    "payee_total": "a lot has gone to this supplier in the last day",
     "refused_before": "a person refused this cart before",
     "policy": "it would spend on its own, again and again",
 }
@@ -98,6 +99,9 @@ class PendingApproval:
     # without a default is a TypeError at import - the same ordering trap this
     # dataclass fell into once already.
     counterparty: str = ""
+    # What we knew of them when this stopped. Looked up later it would already
+    # include this one: "1 held for review", about the payment being reviewed.
+    payee_record: str = ""
     reservation_id: str = ""        # payment only
     idempotency_key: str = ""       # payment only
     subject_id: str = ""            # policy only: the standing order id
@@ -156,6 +160,7 @@ class PendingApproval:
             "amount_paise": self.amount_paise,
             "requested_paise": self.requested_paise or self.amount_paise,
             "payee": self.counterparty,
+            "payee_record": self.payee_record,
             "agent": self.agent,
             "path": list(self.path),
             "digest": self.digest,
@@ -189,6 +194,7 @@ class ApprovalStore:
         counterparty: str = "", ttl: timedelta | None = None,
         not_after: datetime | None = None, chain: tuple[str, ...] = (),
         agent: str = "", requested_paise: int = 0, path: tuple[str, ...] = (),
+        payee_record: str = "",
     ) -> PendingApproval:
         """Put a question in front of a person.
 
@@ -217,6 +223,7 @@ class ApprovalStore:
             chain=tuple(chain),
             agent=agent,
             path=tuple(path),
+            payee_record=payee_record,
             requested_paise=requested_paise,
         )
         create(self._records, self.KIND, approval.id, approval.as_row())
