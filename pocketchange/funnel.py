@@ -489,8 +489,10 @@ class Funnel:
             # a plan half-executes and stops.
             raise BoundExceeded("conservation", {
                 "allocated": total, "available": node.budget_paise})
-        if len(subtasks) == 1 and total == node.budget_paise:
-            return      # one item, and of course it is called what the task is called
+        if len(subtasks) == 1 and node.budget_paise - total < policy.RUPEE:
+            # One item, and of course it is called what the task is called. Within a
+            # rupee, because a model is shown whole rupees and can only answer in them.
+            return
         seen = set(self._ancestors(node))
         for s in subtasks:
             key = _normalise(s.description)

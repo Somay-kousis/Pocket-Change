@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agent.nodes.decompose_node import Decomposition, ProposedSubTask, make_decomposer
 from pocketchange import events, funnel, identity, token as tokens
 from pocketchange.funnel import SubTask
 from pocketchange.policy import RUPEE, Operation
@@ -268,6 +269,36 @@ def test_one_piece_with_the_whole_budget_is_bought(name):
     assert (payer.id, payer.description, payer.budget_paise) == ("root.1", name, 50_000 * RUPEE)
     with pytest.raises(tokens.Denied):
         payer.may(Operation("delegate", 0, depth=payer.depth))
+
+
+def test_a_model_that_is_shown_whole_rupees_can_still_say_one_item():
+    """Three laptops at 40,000 out of 1,00,000 are scaled down to 33,333.33 each. Asked
+    about one of them, the model can only answer 33,333, and that was called a cycle."""
+    class Chain:
+        def invoke(self, asked):
+            named = [f"laptop {c}" for c in "abc"] if asked["depth"] == 0 else [asked["description"]]
+            share = 40_000 if asked["depth"] == 0 else asked["budget_rupees"]
+            return Decomposition(subtasks=[
+                ProposedSubTask(description=name, budget_rupees=share) for name in named])
+
+    f = make(100_000 * RUPEE, floor=5_000 * RUPEE)
+    result = f.run(make_decomposer(f.bounds, Chain()), paid)
+    assert result.refusals == []
+    assert [(n.description, n.budget_paise) for n in result.executed] == [
+        (f"laptop {c}", 33_333 * RUPEE) for c in "abc"]
+
+
+@pytest.mark.parametrize("short, refusals", [(99, []), (100, [("root", "cycle")])])
+def test_a_task_restated_for_less_is_a_cycle_from_one_rupee_on(short, refusals):
+    f = make(50_000 * RUPEE)
+    result = f.run(lambda node: [SubTask(node.description, node.budget_paise - short)], paid)
+    assert result.refusals == refusals
+
+
+def test_one_piece_for_half_the_budget_is_paid_half():
+    result = make(50_000 * RUPEE).run(
+        lambda node: [SubTask("one studio camera", 25_000 * RUPEE)], paid)
+    assert [n.budget_paise for n in result.executed] == [25_000 * RUPEE]
 
 
 def test_one_child_each_cannot_go_on(clock):
