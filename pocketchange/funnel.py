@@ -64,7 +64,7 @@ what makes a hundred-node tree affordable.
 
 from __future__ import annotations
 
-import re
+import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -381,8 +381,13 @@ def _token_facts(tok: Biscuit) -> dict[str, Any]:
 
 
 def _normalise(text: str) -> str:
-    """For cycle detection. Case, punctuation and spacing are not the point."""
-    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    """For cycle detection. Case, punctuation and spacing are not the point.
+
+    Letters of any script count, and so do the marks on them: in Hindi a vowel is one.
+    """
+    kept = (c if unicodedata.category(c)[0] in "LMN" else " "
+            for c in unicodedata.normalize("NFKC", text).casefold())
+    return " ".join("".join(kept).split())
 
 
 class Funnel:

@@ -331,6 +331,20 @@ def test_the_payer_has_to_find_room_as_well():
     assert result.stopped == {"node budget": ["root.2", "root.3"]}
 
 
+@pytest.mark.parametrize("task, one, other", [
+    ("स्टूडियो का सामान", "दो कुर्सी", "दो कुर्सा"),          # these two differ in one vowel sign
+    ("அலுவலக பொருட்கள்", "மேசை", "நாற்காலி"), ("办公设备", "桌子", "椅子")])
+def test_a_task_in_any_script_is_divided_and_its_loops_are_found(task, one, other):
+    """Only a to z and digits were compared, so all of these were the same empty text."""
+    f = make(floor=200_000 * RUPEE)
+    f.root.description = task
+    assert f.run(once(SubTask(one, 100), SubTask(other, 100)), paid).complete
+    f = make()
+    f.root.description = task
+    looping = f.run(once(SubTask(f" {task}!", 100), SubTask(other, 100)), paid)
+    assert looping.refusals == [("root", "cycle")]
+
+
 # --- one bad answer ------------------------------------------------------------
 
 
