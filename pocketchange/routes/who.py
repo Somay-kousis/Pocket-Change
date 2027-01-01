@@ -258,7 +258,7 @@ def identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
         try:
             running.state.registry.check_grant(link.name, link.tools or (), link.budget_paise)
         except ExceedsCard as exc:
-            raise deny(str(exc), 403) from exc
+            raise deny(str(exc), 403, {"granted_tools": list(link.tools or ())}) from exc
 
     # The monitor will read it, and an empty one makes both audit and monitor
     # worthless.

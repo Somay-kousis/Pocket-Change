@@ -244,14 +244,6 @@ class AuditLog:
                 self._unsure[entry.entry_hash] = entry
                 raise AuditUnavailable(str(exc)) from exc
         self._keep(entry)
-        if self._records is not None:
-            # After the entry, never before it: a head over something that was
-            # not stored would be a false alarm at the next start.
-            try:
-                put(self._records, self.HEAD, "latest",
-                    {"head": self._signed(), "key": self.key.public})
-            except StoreUnavailable:
-                pass                         # the next one signs over this one too
         return entry
 
     def _keep(self, entry: AuditEntry) -> None:
@@ -260,6 +252,15 @@ class AuditLog:
         self._entries.append(entry)
         self._tree.add(av.leaf_hash(entry.line()))
         self._note = ""
+        if self._records is not None:
+            # After the entry, never before it: a head over something that was not stored
+            # would be a false alarm at the next start. And after every entry, also one that
+            # was taken back: entries without a head over them stop the next start.
+            try:
+                put(self._records, self.HEAD, "latest",
+                    {"head": self._signed(), "key": self.key.public})
+            except StoreUnavailable:
+                pass                             # the next one signs over this one too
 
     def _take_back(self) -> bool:
         """A write that failed may have arrived, and only its answer was lost. Then the entry
@@ -295,8 +296,8 @@ class AuditLog:
         except StoreUnavailable as exc:
             raise AuditUnavailable(str(exc)) from exc
         if taken is not None and len(self) <= taken["seq"]:
-            with self._lock:
-                if self._take_back():
+            with self._lock:                     # or somebody else has just taken it back
+                if self._take_back() or len(self._entries) > taken["seq"]:
                     return
             raise AuditUnavailable(f"entry {taken['seq']} was written by another process")
 

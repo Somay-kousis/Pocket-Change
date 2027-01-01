@@ -81,6 +81,11 @@ GUARDS = [
     Guard("an agent is given more than its card allows, by a block made offline",
           'running.state.registry.check_grant(link.name, link.tools or (), link.budget_paise)',
           "pass", "tests/test_token_chain.py"),
+    Guard("a stopped token goes on stopping others",
+          "chain.ids, everything=False) is None)", "chain.ids, everything=False) is None or True)",
+          "tests/test_written_down.py"),
+    Guard("an agent puts its name on the operator's stop",
+          '{**(there or fresh), "until": fresh["until"]}', "fresh", "tests/test_written_down.py"),
     Guard("a payment gives no reason, and the monitor has nothing to read",
           """    if not context.strip():
         raise deny(""",

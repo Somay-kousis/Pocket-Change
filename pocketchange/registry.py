@@ -77,10 +77,11 @@ class AgentCard:
         """Would this card allow such a grant? Returns the reason when not."""
         if not self.approved:
             return False, f"{self.ref} is published but not approved"
-        extra = set(tools) - set(self.capabilities)
-        if extra:
+        if set(tools) - set(self.capabilities):
+            # Which ones is for the caller to write down: an agent names tools in a block of
+            # its own, and this sentence is ours.
             return False, (
-                f"{self.ref} is not approved for {sorted(extra)}; "
+                f"{self.ref} is not approved for everything in this grant; "
                 f"its card allows {sorted(self.capabilities)}"
             )
         if budget_paise > self.max_budget_paise:

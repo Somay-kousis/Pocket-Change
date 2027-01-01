@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import pytest
 
-from pocketchange import access
+from pocketchange import access, audit_verify, token
 from pocketchange.audit import AuditLog, AuditUnavailable, Decision
+from pocketchange.memory import ReorderRule, new_order
 from pocketchange.monitor import Verdict
+from pocketchange.policy import Grant
 from pocketchange.records import MemoryRecords, StoreUnavailable
 from tests._operator import approve
 from tests.attacks.conftest import Gateway
@@ -165,8 +167,6 @@ def test_a_card_that_is_published_is_in_the_record(gw):
 
 @pytest.mark.parametrize("then", ["approve", "deny"])
 def test_a_yes_to_a_policy_that_broke_can_be_said_again_or_taken_back(gw, monkeypatch, then):
-    from pocketchange.memory import ReorderRule, new_order
-
     order = new_order(instruction="paper", department="ops", period="month",
                       period_budget_paise=50_000, rules=(ReorderRule("STA-A4-5", 3, 12),))
     gw.state.memory.remember(order)
@@ -295,3 +295,68 @@ def test_whoever_withdraws_a_card_is_named(gw, monkeypatch):
     gw.operator.post("/agents", json=CARD)
     gw.agent.post("/agents/studio/withdraw", headers={"X-Operator-Token": "a" * 24})
     assert gw.state.audit.entries()[-1].actor == "asha"
+
+
+def test_nor_the_tools_it_writes_into_a_block_of_its_own(gw):
+    """Blocks are added offline, so what is in them never came past /delegate."""
+    gw.operator.post("/agents", json=CARD)
+    mine = token.deserialize(gw.delegate(gw.mandate()["token"], ("delegate", "pay"), budget=20_000),
+                             gw.state.keys.verify_with)
+    forged = token.attenuate(mine, to=CARD["identity"], context="x", grant=Grant(
+        ("checked.by.the.operator", "nothing.is.wrong", "raise.this.limit"), 100))
+    for path, body in (("/delegate", {"token": token.serialize(forged), "tools": ["pay"],
+                                      "budget_paise": 1, "context": "x"}),
+                       ("/pay", {"aip_token": token.serialize(forged), "amount_paise": 1,
+                                 "cart": {"n": 1}, "context": "x"})):
+        r = gw.agent.post(path, json=body)
+        last = gw.state.audit.entries()[-1]
+        assert r.status_code == 403 and "operator" not in r.text + last.reason
+        assert "checked.by.the.operator" in last.detail["granted_tools"]
+
+
+@pytest.mark.parametrize("store", [Lossy, TwiceOver, Late])
+@pytest.mark.parametrize("before", [0, 1])
+def test_what_is_taken_back_is_signed_over_at_once(store, before):
+    """The head was only written for an entry that was stored the ordinary way. A restart
+    right after found entries with no head over them, and the gateway did not start."""
+    records = store()
+    log = AuditLog(records)
+    for _ in range(before):
+        note(log, "earlier")
+    records.lose = True
+    try:
+        note(log, "this one")
+    except AuditUnavailable:
+        log.check()
+        log.check()
+    kept = records.get(AuditLog.HEAD, "latest")
+    size = audit_verify.read_head(kept["head"], kept["key"]).size
+    assert size == len(log) == len(AuditLog(records, log.key))
+    assert [e.reason for e in log.entries()].count("this one") == 1
+
+
+def test_a_no_to_a_half_done_yes_is_for_good(gw, monkeypatch):
+    """It was written down as refused, and left as approved. When ending the policy broke as
+    well, another yes started it."""
+    order = new_order(instruction="paper", department="ops", period="month",
+                      period_budget_paise=50_000, rules=(ReorderRule("STA-A4-5", 3, 12),))
+    gw.state.memory.remember(order)
+    asked = gw.state.approvals.open(kind="policy", subject_id=order.id, mandate_id=order.id,
+                                    amount_paise=50_000, cart={}, context="paper", reason="x")
+
+    def down(*args, **kw):
+        raise StoreUnavailable("x")
+
+    def answer(decision):
+        return gw.operator.post(f"/approvals/{asked.id}",
+                                json={"decision": decision, "digest": asked.digest})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.memory, "approve", down)
+        patch.setattr(gw.state.memory, "deactivate", down)
+        assert answer("approve").status_code == 503
+        assert answer("deny").status_code == 503
+    for decision in ("approve", "deny"):
+        again = answer(decision)
+        assert again.status_code == 409 and "already denied" in again.text
+    assert gw.state.memory.standing_orders() == []

@@ -252,6 +252,8 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
                 for o in running.state.memory.standing_orders(include_pending=True))
             if not half:
                 raise HTTPException(409, str(exc)) from exc
+            if not approved:
+                approval = running.state.approvals.take_back(approval.id, by=by, note=note)
         entry = running.state.audit.append(
             mandate_id=approval.mandate_id, actor=by, tool="standing",
             decision=Decision.ALLOWED if approved else Decision.DENIED,
