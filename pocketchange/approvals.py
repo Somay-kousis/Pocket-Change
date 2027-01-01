@@ -19,12 +19,14 @@ expired one is denied and released rather than waiting forever.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
+from .idempotency import canonical
 from .records import MemoryRecords, Records, create
 
 DEFAULT_TTL = timedelta(minutes=15)
@@ -49,16 +51,26 @@ class AlreadyResolved(ApprovalError):
     """Someone already decided this one. Decisions are not revisited."""
 
 
+# Why something is waiting, in our words. The monitor's sentence and the agent's
+# are shown too, and neither of them gets to be the heading.
+BECAUSE = {
+    "payment": "the monitor objected",
+    "unjudged": "no monitor could judge it",
+    "repurchase": "this was already bought once",
+    "threshold": "the mandate asks for a person above this amount",
+    "refused_before": "a person refused this cart before",
+    "policy": "it would spend on its own, again and again",
+}
+
+
 @dataclass
 class PendingApproval:
     """Something waiting on a person.
 
-    Two kinds, sharing one queue, one endpoint and one CLI:
-
-      payment  a purchase paused mid-flight; the reservation is held until
-               someone decides
-      policy   a standing instruction awaiting authorisation before it may run
-               unattended
+    Two sorts, sharing one queue, one endpoint and one CLI. A payment paused
+    mid-flight, whose reservation is held until someone decides; `kind` says why
+    it stopped. And a policy: a standing instruction awaiting authorisation
+    before it may run unattended.
 
     They are here together because a person answering their approvals queue
     should not need to know which mechanism produced the question - and because
@@ -74,7 +86,7 @@ class PendingApproval:
     reason: str                     # why this needs a person
     created_at: datetime
     expires_at: datetime
-    kind: str = "payment"           # payment | policy
+    kind: str = "payment"           # one of BECAUSE
     # Carried through the pause so a payment resumed by a human records the same
     # dealing as one that never stopped. Without it an escalated purchase would
     # vanish from the counterparty record precisely when a person looked at it.
@@ -86,6 +98,8 @@ class PendingApproval:
     reservation_id: str = ""        # payment only
     idempotency_key: str = ""       # payment only
     subject_id: str = ""            # policy only: the standing order id
+    agent: str = ""                 # payment only: whose token asked
+    requested_paise: int = 0        # payment only: before the monitor reduced it
     # Every block of the token that asked, so that withdrawing any of them also
     # withdraws the question.
     chain: tuple[str, ...] = ()
@@ -112,13 +126,33 @@ class PendingApproval:
     def is_open(self) -> bool:
         return self.status is ApprovalStatus.PENDING
 
+    @property
+    def digest(self) -> str:
+        """A fingerprint of everything the decision is about.
+
+        Sent out with the question and back with the yes. A yes that carries
+        another one, because the screen was stale or something changed it on the
+        way, is a yes to something else. EU payment rules ask for the same thing:
+        an approval is specific to the amount and the payee it was given for.
+        """
+        return hashlib.sha256(canonical({
+            "v": 1, "approval": self.id, "kind": self.kind, "subject": self.subject_id,
+            "mandate": self.mandate_id, "amount_paise": self.amount_paise, "currency": "INR",
+            "payee": self.counterparty, "cart": self.cart, "context": self.context,
+            "expires_at": self.expires_at.isoformat()}).encode()).hexdigest()
+
     def summary(self) -> dict[str, Any]:
         return {
             "approval_id": self.id,
             "kind": self.kind,
+            "because": BECAUSE.get(self.kind, self.kind),
             "subject_id": self.subject_id,
             "mandate_id": self.mandate_id,
             "amount_paise": self.amount_paise,
+            "requested_paise": self.requested_paise or self.amount_paise,
+            "payee": self.counterparty,
+            "agent": self.agent,
+            "digest": self.digest,
             "cart": self.cart,
             "reason": self.reason,
             "agent_claim": self.context,
@@ -148,6 +182,7 @@ class ApprovalStore:
         reservation_id: str = "", idempotency_key: str = "", subject_id: str = "",
         counterparty: str = "", ttl: timedelta | None = None,
         not_after: datetime | None = None, chain: tuple[str, ...] = (),
+        agent: str = "", requested_paise: int = 0,
     ) -> PendingApproval:
         """Put a question in front of a person.
 
@@ -174,6 +209,8 @@ class ApprovalStore:
             created_at=now,
             expires_at=min(deadline, not_after) if not_after else deadline,
             chain=tuple(chain),
+            agent=agent,
+            requested_paise=requested_paise,
         )
         create(self._records, self.KIND, approval.id, approval.as_row())
         return approval
@@ -203,6 +240,10 @@ class ApprovalStore:
             approval = PendingApproval.from_row(row)
             if not approval.is_open:
                 raise AlreadyResolved(f"{approval_id} was already {approval.status.value}")
+            if status is ApprovalStatus.APPROVED and \
+                    approval.expires_at <= datetime.now(timezone.utc):
+                # Left open on purpose: the sweep finds it and gives the money back.
+                raise AlreadyResolved(f"{approval_id} ran out before it was answered")
             approval.status = status
             approval.decided_at = datetime.now(timezone.utc)
             approval.decided_by = by

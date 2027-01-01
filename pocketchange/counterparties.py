@@ -38,11 +38,11 @@ somebody looked and said no.
 
 from __future__ import annotations
 
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from .policy import canonical_name
 from .records import MemoryRecords, Records
 
 
@@ -142,20 +142,6 @@ ESCALATED = "escalated"   # the monitor stopped a payment for a person
 VETOED = "vetoed"         # a person looked and said no
 INJECTION = "injections"  # a page attributed to them carried instructions
 FLAGS = (ESCALATED, VETOED, INJECTION)
-
-
-def canonical_name(name: str) -> str:
-    """One supplier, one record, however the agent spells it.
-
-    The name comes from the agent, and the record is only worth something if a
-    bad one cannot be left behind by writing it differently. Case, spacing,
-    full-width letters and characters nobody can see are not a different party.
-    Look-alikes from another alphabet still are: telling those apart needs the
-    token to say who may be paid, which it can (see Grant.payees).
-    """
-    plain = unicodedata.normalize("NFKC", name)
-    visible = "".join(c for c in plain if unicodedata.category(c) not in ("Cf", "Cc") or c.isspace())
-    return " ".join(visible.casefold().split())
 
 
 class CounterpartyBook(Protocol):

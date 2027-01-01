@@ -451,7 +451,9 @@ class Funnel:
             child_token = tokens.attenuate(
                 node.token,
                 to=f"agent://pocketchange/{authority}{child_id}",
-                grant=Grant(tools=tools, budget_paise=sub.budget_paise, expires=expires),
+                # A leaf that is for one supplier can pay that one and no other.
+                grant=Grant(tools=tools, budget_paise=sub.budget_paise, expires=expires,
+                            payees=(supplier,) if supplier and not splittable else None),
                 context=f"sub-task of {node.id}: {sub.description}",
             )
             child = TaskNode(
@@ -543,7 +545,8 @@ class Funnel:
         child_token = tokens.attenuate(
             node.token,
             to=f"agent://pocketchange/{child_id}",
-            grant=Grant(tools=("pay",), budget_paise=node.budget_paise, expires=expires),
+            grant=Grant(tools=("pay",), budget_paise=node.budget_paise, expires=expires,
+                        payees=(node.supplier,) if node.supplier else None),
             context=f"sole payer for {node.id}: the task did not divide",
         )
         child = TaskNode(

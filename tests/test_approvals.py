@@ -9,7 +9,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from tests._operator import OPERATOR_HEADERS
+from tests._operator import OPERATOR_HEADERS, approve
 
 from pocketchange import gateway
 from pocketchange.approvals import ApprovalStore
@@ -51,8 +51,7 @@ def test_pending_approvals_are_listed(client, mandate):
 
 def test_approving_resumes_the_payment(client, mandate):
     approval_id = escalate(client, mandate)
-    r = client.post(f"/approvals/{approval_id}",
-                    json={"decision": "approve", "by": "somay", "note": "confirmed"})
+    r = approve(client, approval_id, by="somay", note="confirmed")
     assert r.status_code == 200
     assert r.json()["status"] == "approved"
     assert r.json()["order_id"]
@@ -75,7 +74,7 @@ def test_denying_releases_the_budget(client, mandate):
 
 def test_a_decision_is_not_revisited(client, mandate):
     approval_id = escalate(client, mandate)
-    client.post(f"/approvals/{approval_id}", json={"decision": "approve"})
+    approve(client, approval_id)
     again = client.post(f"/approvals/{approval_id}", json={"decision": "deny"})
     assert again.status_code == 409
 
@@ -108,7 +107,7 @@ def test_escalation_is_recorded_distinctly_from_a_refusal(client, mandate):
 def test_a_resumed_payment_takes_the_same_settle_path(client, mandate):
     """A resume must not be a second implementation of the payment step."""
     approval_id = escalate(client, mandate)
-    client.post(f"/approvals/{approval_id}", json={"decision": "approve"})
+    approve(client, approval_id)
     paid = [e for e in client.get("/audit").json()["entries"]
             if e["decision"] == "allowed" and e["tool"] == "pay"]
     assert len(paid) == 1
@@ -161,8 +160,7 @@ def test_a_drafted_policy_is_inert(client, monkeypatch):
 def test_approving_activates_it(client, monkeypatch):
     _policy(monkeypatch)
     body = draft(client)
-    r = client.post(f"/approvals/{body['approval_id']}",
-                    json={"decision": "approve", "by": "somay"})
+    r = approve(client, body['approval_id'], by="somay")
     assert r.json()["kind"] == "policy"
     assert r.json()["status"] == "approved"
 

@@ -19,7 +19,7 @@ failure being guarded against is precisely a clean record over a wrong transfer.
 import pytest
 from fastapi.testclient import TestClient
 
-from tests._operator import OPERATOR_HEADERS
+from tests._operator import OPERATOR_HEADERS, approve
 
 from pocketchange import gateway
 from pocketchange.audit import Decision
@@ -106,8 +106,7 @@ def test_an_approved_repurchase_charges_exactly_once(client, mandate):
     pending = pay(client, mandate["token"], 300 * RUPEE,
                   repurchase=True).json()["detail"]
 
-    done = client.post(f"/approvals/{pending['approval_id']}",
-                       json={"decision": "approve", "by": "somay"})
+    done = approve(client, pending['approval_id'], by="somay")
 
     assert done.status_code == 200
     assert committed(client, mandate["mandate_id"]) == 600 * RUPEE
@@ -163,8 +162,7 @@ def test_an_approved_repeat_is_not_recorded_as_a_monitor_escalation(client, mand
     pay(client, mandate["token"], 300 * RUPEE)
     pending = pay(client, mandate["token"], 300 * RUPEE,
                   repurchase=True).json()["detail"]
-    client.post(f"/approvals/{pending['approval_id']}",
-                json={"decision": "approve", "by": "somay"})
+    approve(client, pending['approval_id'], by="somay")
 
     paid = [e for e in gateway.state.audit.entries()
             if e.tool == "pay" and e.decision is Decision.ALLOWED][-1]
@@ -182,8 +180,7 @@ def test_the_occurrence_number_comes_from_us_and_not_from_the_caller(client, man
 
     first = pay(client, mandate["token"], 300 * RUPEE,
                 repurchase=True).json()["detail"]
-    client.post(f"/approvals/{first['approval_id']}",
-                json={"decision": "approve", "by": "somay"})
+    approve(client, first['approval_id'], by="somay")
     second = pay(client, mandate["token"], 300 * RUPEE,
                  repurchase=True).json()["detail"]
 

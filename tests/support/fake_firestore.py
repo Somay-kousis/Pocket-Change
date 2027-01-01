@@ -135,6 +135,9 @@ class Client:
     def collection(self, name: str) -> Collection:
         return Collection(self, name)
 
+    def get_all(self, refs):
+        return [ref.get() for ref in refs]
+
     def transaction(self) -> Transaction:
         return Transaction(self)
 

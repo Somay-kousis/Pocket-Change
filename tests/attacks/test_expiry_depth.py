@@ -10,6 +10,7 @@ import pytest
 
 from pocketchange import token
 from pocketchange.policy import Grant
+from tests._operator import approve
 from tests.attacks.conftest import LIMIT_NO_REVOCATION
 
 
@@ -138,7 +139,7 @@ def test_expired_escalation_cannot_be_settled(gw):
     gw.let_expire(approval)
     gw.operator.get("/approvals")
     snap = gw.snapshot()
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval)
     gw.blocked(r, 409, snap, audit=False)
     assert gw.state.ledger.state(m["mandate_id"]).reserved_paise == 0
 

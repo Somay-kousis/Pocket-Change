@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._operator import approve
+
 from pocketchange import gateway, token
 from pocketchange.monitor import Verdict
 
@@ -152,7 +154,7 @@ def test_same_cart_after_the_window_with_new_wording(gw):
 def test_reused_occurrence_number_after_the_window(gw):
     m, _ = _first(gw)
     approval = gw.pay(m["token"], 6_000, CART, repurchase=True).json()["detail"]["approval_id"]
-    gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    approve(gw.operator, approval)
     _forget_window(gw)
     snap = gw.snapshot()
     r = gw.pay(m["token"], 6_000, CART, repurchase=True)
@@ -183,15 +185,15 @@ def test_repurchase_flag_alone_does_not_charge(gw):
 
 
 @pytest.mark.agent
-def test_denied_escalation_then_resend_escalates_again(gw):
+def test_denied_escalation_then_resend_is_refused(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"], amount=6_000, cart=CART)
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
     gw.monitor(Verdict.ESCALATE, "still odd")
     snap = gw.snapshot()
-    r = gw.pay(m["token"], 6_000, CART)
-    assert r.status_code == 202
-    gw.unmoved(snap, reserved=False)
+    # It used to be put to the person again, as often as the agent liked. A no
+    # stands now: see tests/test_refusals_stand.py.
+    gw.blocked(gw.pay(m["token"], 6_000, CART), 403, snap, audit="pay")
 
 
 # --- the replay endpoint, from the network -------------------------------------

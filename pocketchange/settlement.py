@@ -99,6 +99,7 @@ class Payment:
     amount_paise: int
     context: str
     counterparty: str = ""
+    actor: str = "gateway"          # whose token this is paid under
     detail: dict[str, Any] = field(default_factory=dict)
     started_at: str = ""
     looked: int = 0                 # times the sweep went looking for the order
@@ -276,7 +277,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
     }
     try:
         result["audit_seq"] = books.audit.append(
-            mandate_id=payment.mandate_id, actor="gateway", tool="pay",
+            mandate_id=payment.mandate_id, actor=payment.actor, tool="pay",
             decision=Decision.ALLOWED, reason="paid", context=payment.context,
             amount_paise=payment.amount_paise,
             detail={"order_id": order_id, "remaining": remaining, **payment.detail, **extra},
@@ -321,7 +322,7 @@ def _leave_open(books: Books, payment: Payment, reason: str) -> tuple[str, int |
 def _note(books: Books, payment: Payment, decision: Decision, reason: str) -> int | None:
     try:
         return books.audit.append(
-            mandate_id=payment.mandate_id, actor="gateway", tool="pay", decision=decision,
+            mandate_id=payment.mandate_id, actor=payment.actor, tool="pay", decision=decision,
             reason=reason, context=payment.context, amount_paise=payment.amount_paise,
             detail={"receipt": receipt_for(payment.idempotency_key)}).seq
     except AuditUnavailable:

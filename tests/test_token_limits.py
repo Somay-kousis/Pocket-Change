@@ -7,12 +7,11 @@ ordinary tokens whenever the machine was busy, and the payment was refused.
 
 from __future__ import annotations
 
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from biscuit_auth import BlockBuilder, KeyPair
+from biscuit_auth import AuthorizerBuilder, BlockBuilder, KeyPair
 
 from pocketchange import identity, token
 from pocketchange.policy import Operation
@@ -25,34 +24,29 @@ def root():
                       expires=datetime.now(timezone.utc) + timedelta(hours=1))
 
 
-def test_a_busy_machine_does_not_refuse_a_valid_payment(root):
-    """Sixteen threads checking while others hog the processor. About one check
-    in two thousand failed here before."""
-    refused, busy = [], threading.Event()
+def test_every_check_is_given_enough_time(root, monkeypatch):
+    """Under load, 13 of 24,000 checks of a valid token were refused. Waiting for
+    that to happen again would make a slow test that usually passes, so this
+    looks at the limit each check is really run with."""
+    given = []
 
-    def hog():
-        while not busy.is_set():
-            sum(i * i for i in range(2_000))
+    class Watched:
+        def __init__(self, *args):
+            self.builder = AuthorizerBuilder(*args)
 
-    def check():
-        for _ in range(250):
-            try:
-                token.verify(root, Operation("pay", 5_000))
-            except token.Denied as exc:
-                refused.append(str(exc))
+        def limits(self):
+            return self.builder.limits()
 
-    hogs = [threading.Thread(target=hog, daemon=True) for _ in range(3)]
-    checkers = [threading.Thread(target=check) for _ in range(16)]
-    for t in hogs + checkers:
-        t.start()
-    for t in checkers:
-        t.join()
-    busy.set()
-    assert refused == []
+        def set_limits(self, limits):
+            self.builder.set_limits(limits)
 
+        def build(self, tok):
+            given.append(self.builder.limits().max_time)
+            return self.builder.build(tok)
 
-def test_the_bound_is_ours_and_not_the_library_default():
-    assert token.MAX_CHECK_TIME >= timedelta(milliseconds=100)
+    monkeypatch.setattr(token, "AuthorizerBuilder", Watched)
+    token.verify(root, Operation("pay", 5_000))
+    assert given == [token.MAX_CHECK_TIME] and given[0] >= timedelta(milliseconds=100)
 
 
 def test_a_token_built_to_be_expensive_is_refused_quickly(root):
@@ -65,4 +59,4 @@ def test_a_token_built_to_be_expensive_is_refused_quickly(root):
     started = time.perf_counter()
     with pytest.raises(token.Denied):
         token.verify(hostile, Operation("pay", 100))
-    assert time.perf_counter() - started < 5
+    assert time.perf_counter() - started < 0.25

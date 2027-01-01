@@ -499,6 +499,9 @@ class ToolSurface:
             "budget_paise": subtotal,
             "context": context,
             "to": f"aip:web:pocketchange.dev/payer/{seller_id}",
+            # Signed into the token. Without it "cannot pay anyone else" was only
+            # true of a payer that did as it was told.
+            "payees": [seller_id],
             "depth": 1,
             # Short life: an unused sub-mandate should expire rather than linger.
             "ttl_seconds": 600,
@@ -543,6 +546,7 @@ class ToolSurface:
                 "amount_paise": subtotal,
                 "cart": {line.sku: line.quantity for line in lines},
                 "context": reason,
+                "counterparty": seller_id,
                 "divergence": self.guard.get("divergence"),
             },
             tool=f"checkout:{seller_id}",

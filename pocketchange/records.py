@@ -23,7 +23,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence
 
 if TYPE_CHECKING:
     from .ledger import Ledger
@@ -46,6 +46,8 @@ class Records(Protocol):
     durable: bool
 
     def get(self, kind: str, key: str) -> Value | None: ...
+    def get_all(self, kind: str, keys: Sequence[str]) -> dict[str, Value]:
+        """Those of these keys that exist, in one trip to the store."""
     def update(self, kind: str, key: str, change: Change) -> Value | None:
         """Atomically replace a record with change(current). None deletes it."""
     def all(self, kind: str) -> list[tuple[str, Value]]:
@@ -87,6 +89,11 @@ class MemoryRecords:
             raw = self._rows.get(kind, {}).get(key)
         return json.loads(raw) if raw is not None else None
 
+    def get_all(self, kind: str, keys: Sequence[str]) -> dict[str, Value]:
+        with self._lock:
+            rows = self._rows.get(kind, {})
+            return {key: json.loads(rows[key]) for key in keys if key in rows}
+
     def update(self, kind: str, key: str, change: Change) -> Value | None:
         with self._lock:
             value = change(self.get(kind, key))
@@ -118,6 +125,16 @@ class SqliteRecords:
         except sqlite3.Error as exc:
             raise StoreUnavailable(str(exc)) from exc
         return json.loads(rows[0][0]) if rows else None
+
+    def get_all(self, kind: str, keys: Sequence[str]) -> dict[str, Value]:
+        marks = ", ".join("?" * len(keys))
+        try:
+            rows = self._db.read(
+                f"SELECT key, value FROM records WHERE kind = ? AND key IN ({marks})",
+                (kind, *keys))
+        except sqlite3.Error as exc:
+            raise StoreUnavailable(str(exc)) from exc
+        return {key: json.loads(raw) for key, raw in rows}
 
     def update(self, kind: str, key: str, change: Change) -> Value | None:
         try:
@@ -174,6 +191,13 @@ class FirestoreRecords:
         except Exception as exc:  # noqa: BLE001 - the client raises many types
             raise StoreUnavailable(type(exc).__name__) from exc
         return json.loads(row["value"]) if row else None
+
+    def get_all(self, kind: str, keys: Sequence[str]) -> dict[str, Value]:
+        try:
+            found = [d.to_dict() for d in self._db.get_all([self._ref(kind, k) for k in keys])]
+        except Exception as exc:  # noqa: BLE001
+            raise StoreUnavailable(type(exc).__name__) from exc
+        return {row["key"]: json.loads(row["value"]) for row in found if row}
 
     def update(self, kind: str, key: str, change: Change) -> Value | None:
         ref = self._ref(kind, key)

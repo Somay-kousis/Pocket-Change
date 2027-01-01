@@ -40,6 +40,7 @@ ACCESS: dict[tuple[str, str], str] = {
     ("POST", "/pay"): HOLDER,
     ("POST", "/payout"): HOLDER,
     ("POST", "/delegate"): HOLDER,
+    ("POST", "/revoke"): HOLDER,         # or the operator
 
     ("POST", "/mandates"): OPERATOR,
     ("POST", "/approvals/{approval_id}"): OPERATOR,
@@ -47,6 +48,11 @@ ACCESS: dict[tuple[str, str], str] = {
     ("POST", "/agents/{name}/withdraw"): OPERATOR,
     ("GET", "/unsettled"): OPERATOR,
     ("POST", "/unsettled"): OPERATOR,
+    # Not the console's, even on a demo. Anyone could draw payments nobody made
+    # into the run somebody is watching, or queue a policy that the approval card
+    # then called "your instruction".
+    ("POST", "/events"): OPERATOR,
+    ("POST", "/standing"): OPERATOR,
 
     ("GET", "/audit"): CONSOLE,
     ("GET", "/audit/verify"): CONSOLE,
@@ -59,10 +65,8 @@ ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/standing"): CONSOLE,
     ("GET", "/events"): CONSOLE,
     ("GET", "/stream"): CONSOLE,
-    ("POST", "/events"): CONSOLE,
     ("POST", "/intake"): CONSOLE,
     ("POST", "/runs"): CONSOLE,
-    ("POST", "/standing"): CONSOLE,
     ("POST", "/replay/{audit_seq}"): CONSOLE,
 }
 
@@ -75,6 +79,41 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 COOKIE = "pc_session"
 # A shared secret somebody typed is the likeliest thing to be guessed here.
 MIN_CREDENTIAL_CHARS = 16
+
+
+SHARED_OPERATOR = "operator"
+
+
+def operators(shared_token: str, named: str) -> dict[str, str]:
+    """Name -> SHA-256 of that person's token.
+
+    `named` is POCKETCHANGE_OPERATORS: "asha:<64 hex>, ravi:<64 hex>". Only hashes
+    are configured, so reading the configuration does not make anyone an operator.
+    `shared_token` is the single POCKETCHANGE_OPERATOR_TOKEN, which still works and
+    still cannot say who used it.
+    """
+    found = {}
+    if len(shared_token) >= MIN_CREDENTIAL_CHARS:
+        found[SHARED_OPERATOR] = hash_credential(shared_token)
+    for entry in named.split(","):
+        name, _, digest = entry.strip().partition(":")
+        digest = digest.strip().lower()
+        if name and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            found[name.strip()] = digest
+    return found
+
+
+def hash_credential(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def whose(token: str, known: dict[str, str]) -> str | None:
+    """Compared against every entry, so the time taken does not say which matched."""
+    offered, match = hash_credential(token), None
+    for name, digest in known.items():
+        if hmac.compare_digest(offered, digest):
+            match = name
+    return match
 
 
 class Sessions:
@@ -95,18 +134,22 @@ class Sessions:
     def __init__(self, records: Records | None = None) -> None:
         self._records = records if records is not None else MemoryRecords()
 
-    def open(self, credential: str) -> str:
+    def open(self, operator: str, secret: str) -> str:
         session = secrets.token_urlsafe(32)
         until = datetime.now(timezone.utc) + self.LIFETIME
-        put(self._records, self.KIND, _name(session),
-            {"until": until.isoformat(), "proof": _proof(session, credential)})
+        put(self._records, self.KIND, _name(session), {
+            "operator": operator, "until": until.isoformat(), "proof": _proof(session, secret)})
         return session
 
-    def holds(self, session: str, credential: str) -> bool:
+    def holds(self, session: str, operators: dict[str, str]) -> str | None:
+        """Whose session this is, if they are still an operator with that secret."""
         row = self._records.get(self.KIND, _name(session))
-        return (row is not None
-                and datetime.fromisoformat(row["until"]) > datetime.now(timezone.utc)
-                and hmac.compare_digest(row["proof"], _proof(session, credential)))
+        if row is None or datetime.fromisoformat(row["until"]) <= datetime.now(timezone.utc):
+            return None
+        secret = operators.get(row["operator"])
+        if secret is None or not hmac.compare_digest(row["proof"], _proof(session, secret)):
+            return None
+        return row["operator"]
 
     def end(self, session: str) -> None:
         delete(self._records, self.KIND, _name(session))

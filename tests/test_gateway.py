@@ -8,7 +8,7 @@ testable without a payment account.
 import pytest
 from fastapi.testclient import TestClient
 
-from tests._operator import OPERATOR_HEADERS
+from tests._operator import OPERATOR_HEADERS, approve
 
 from pocketchange import gateway
 from pocketchange.audit import Decision
@@ -783,7 +783,7 @@ def test_an_escalated_payment_still_records_when_a_human_releases_it(client, man
     assert held.orders == 0 and held.escalated == 1     # held, not yet paid
 
     gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
-    ok = client.post(f"/approvals/{approval_id}", json={"decision": "approve", "by": "human"})
+    ok = approve(client, approval_id, by="human")
     assert ok.status_code == 200
     row = gateway.state.counterparties.lookup("vector-distribution")
     assert row.orders == 1

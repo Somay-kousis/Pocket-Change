@@ -18,6 +18,7 @@ from pocketchange.audit import Decision
 from pocketchange.ledger import LedgerUnavailable
 from pocketchange.monitor import Verdict
 from pocketchange.razorpay_client import FakeRail, PaymentError, PaymentUnknown
+from tests._operator import approve
 from tests.attacks.conftest import Gateway
 
 CART = {"TNR-LSR-1": 1}
@@ -286,7 +287,7 @@ def test_a_hold_that_waits_for_a_person_is_left_alone(gw, monkeypatch):
 def test_an_approved_payment_whose_answer_is_lost_is_found_the_same_way(gw):
     m = start(gw, "lost")
     approval = gw.escalate(m["token"], amount=6_000, cart=CART)
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval)
     assert r.status_code == 504 and r.json()["detail"]["status"] == "unsettled"
     gw.monitor(Verdict.ALLOW)
     again = gw.pay(m["token"], 6_000, CART)

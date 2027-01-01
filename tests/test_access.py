@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pocketchange import access, gateway
-from tests._operator import OPERATOR_HEADERS, OPERATOR_TOKEN
+from tests._operator import OPERATOR_HEADERS, OPERATOR_TOKEN, approve
 from tests.attacks.conftest import Gateway
 
 
@@ -164,11 +164,12 @@ def test_a_session_alone_cannot_make_a_change(gw, stranger):
     approval = gw.escalate(m["token"])
     sign_in(stranger)
     snap = gw.snapshot()
-    r = stranger.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(stranger, approval)
     assert r.status_code == 401
     gw.unmoved(snap)
-    r = stranger.post(f"/approvals/{approval}", json={"decision": "approve"},
-                      headers={"X-Console": "1"})
+    shown, = stranger.get("/approvals").json()["pending"]
+    r = stranger.post(f"/approvals/{approval}", headers={"X-Console": "1"},
+                      json={"decision": "approve", "digest": shown["digest"]})
     assert r.status_code == 200
 
 

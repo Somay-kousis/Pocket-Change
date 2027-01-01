@@ -1,8 +1,13 @@
-"""Datalog policy templates: tool, budget, depth, time.
+"""What a token can say: tool, budget, payee, depth, time. And how it is read back.
 
-AIP calls this set the "Simple profile" - four check shapes covering every
+AIP calls this set the "Simple profile" - a few check shapes covering every
 constraint we need, kept deliberately narrow so verification stays fast and no
 token can smuggle in arbitrary logic.
+
+That last part has to be enforced, not assumed. Anyone holding a token can append
+a block to it, and the library accepts any Datalog that parses. So each line here
+is kept next to the pattern that reads it, and token.py refuses a block that is
+not made of exactly these lines before any of it is evaluated.
 
 Policies live apart from token.py because they are the part that changes most
 while tuning behaviour. The token machinery underneath should stay still.
@@ -10,6 +15,8 @@ while tuning behaviour. The token machinery underneath should stay still.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -19,6 +26,50 @@ RUPEE = 100  # paise
 # lose it: 0.1 + 0.2 is 0.30000000000000004, and a running total built on that
 # eventually lands on the wrong side of a budget comparison.
 
+# What a mandate is good for unless it says otherwise. Payout is not in here, so
+# no token this gateway signs can ever reach it.
+MANDATE_TOOLS = ("cart", "delegate", "pay", "search")
+MAX_PAYEES = 50
+
+
+def canonical_name(name: str) -> str:
+    """One supplier, one name, however the agent spells it.
+
+    The name comes from the agent. Case, spacing, full-width letters and
+    characters nobody can see do not make a different party, and used to be
+    enough to leave a bad record behind. Look-alikes from another alphabet still
+    are different: what stops those is a token that says who may be paid.
+    """
+    plain = unicodedata.normalize("NFKC", name)
+    visible = "".join(c for c in plain
+                      if c.isspace() or unicodedata.category(c) not in ("Cf", "Cc"))
+    return " ".join(visible.casefold().split())
+
+
+def _is_plain(text: str) -> bool:
+    """Nothing in it that could end a string early or start a new line.
+
+    The library prints strings without escaping them, and the printed block is
+    what we read.
+    """
+    return not any(c in '"\\' or ord(c) < 32 or ord(c) == 127 for c in text)
+
+
+def plain_text(text: str) -> str:
+    """Free text made safe to keep in a block. Readable, and one line."""
+    swapped = text.replace('"', "\u201d").replace("\\", "/")
+    return " ".join("".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in swapped).split())
+
+
+def plain_name(name: str) -> str:
+    """A name is refused, not repaired: changing it would name somebody else."""
+    if not name.strip() or not _is_plain(name):
+        raise ValueError(f"not a usable name: {name[:60]!r}")
+    return name
+
+
+_TOOL = re.compile(r"[a-z][a-z0-9._-]{0,31}")
+
 
 @dataclass(frozen=True)
 class Grant:
@@ -26,19 +77,42 @@ class Grant:
 
     Frozen because a grant is a statement about authority, not a workspace. If
     something wants different terms it makes a new Grant.
+
+    `payees` limits who may be paid. None means nobody said. `holder` is the
+    public key of whoever the token is for; with it set, holding the token is not
+    enough to use it (see proof.py).
     """
 
     tools: tuple[str, ...]
     budget_paise: int
     expires: datetime | None = None
+    payees: tuple[str, ...] | None = None
+    holder: bytes | None = None
 
     def __post_init__(self) -> None:
         if not self.tools:
             raise ValueError("a grant with no tools cannot authorise anything")
+        for tool in self.tools:
+            if not _TOOL.fullmatch(tool):
+                raise ValueError(f"not a tool name: {tool[:40]!r}")
         if self.budget_paise < 0:
             raise ValueError(f"negative budget: {self.budget_paise}")
         if self.expires is not None and self.expires.tzinfo is None:
             raise ValueError("expires must be timezone-aware; use timezone.utc")
+        if self.payees is not None:
+            object.__setattr__(self, "payees", payee_list(self.payees))
+        if self.holder is not None and len(self.holder) != 32:
+            raise ValueError("a holder is named by a 32 byte Ed25519 public key")
+
+
+def payee_list(names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """Payees as they are written in a token and compared at payment."""
+    found = tuple(dict.fromkeys(canonical_name(n) for n in names))
+    if not found or len(found) > MAX_PAYEES:
+        raise ValueError(f"between 1 and {MAX_PAYEES} payees, got {len(found)}")
+    for name in found:
+        plain_name(name)
+    return found
 
 
 @dataclass(frozen=True)
@@ -54,6 +128,9 @@ class Operation:
     amount_paise: int = 0
     depth: int = 0
     at: datetime | None = None
+    # Who is being paid. "" when nobody was named, which a token that limits its
+    # payees does not accept.
+    payee: str = ""
 
     def __post_init__(self) -> None:
         if self.amount_paise < 0:
@@ -62,31 +139,85 @@ class Operation:
             raise ValueError("at must be timezone-aware; use timezone.utc")
 
 
-# --- Datalog sources -------------------------------------------------------
+# --- the lines a token is made of --------------------------------------------
 #
 # These are templates with {named} placeholders, never f-strings. Biscuit fills
 # the placeholders as typed terms, so a value containing ";" or a counterfeit
 # check cannot break out of its slot and become executable policy. Same reasoning
 # as parameterised SQL: the boundary between data and code has to be structural.
 
-AUTHORITY = """
-    identity({identity});
-    max_depth({max_depth});
-    check if budget($b), $b <= {budget};
-    check if depth($d), $d <= {max_depth};
-    check if time($t), $t <= {expires};
-"""
+_TEXT = r'"([^"\\\x00-\x1f\x7f]*)"'
+_TEXTS = r'((?:"[^"\\\x00-\x1f\x7f]*"(?:, )?)+)'
 
-DELEGATION = """
-    delegate({delegate});
-    context({context});
-    check if tool($t), {tools}.contains($t);
-    check if budget($b), $b <= {budget};
-"""
+BUDGET = "check if budget($b), $b <= {budget};"
+TIME = "check if time($t), $t <= {expires};"
+TOOLS = "check if tool($t), {tools}.contains($t);"
+PAYEES = "check if payee($p), {payees}.contains($p);"
+HOLDER = "holder({holder});"
 
-DELEGATION_WITH_EXPIRY = DELEGATION + """
-    check if time($t), $t <= {expires};
-"""
+_BUDGET_READ = r"check if budget\(\$b\), \$b <= (?P<budget>\d{1,19});\n"
+_TIME_READ = r"check if time\(\$t\), \$t <= (?P<expires>[0-9TZ:.+-]{20,35});\n"
+_TOOLS_READ = rf"check if tool\(\$t\), \[(?P<tools>{_TEXTS})\]\.contains\(\$t\);\n"
+_PAYEES_READ = rf"check if payee\(\$p\), \[(?P<payees>{_TEXTS})\]\.contains\(\$p\);\n"
+_HOLDER_READ = r"holder\(hex:(?P<holder>[0-9a-f]{64})\);\n"
+
+
+def authority_source(*, tools: bool, payees: bool, holder: bool, purpose: bool,
+                     approve_above: bool) -> str:
+    """The first block, which only the gateway signs."""
+    return "\n".join(line for line, wanted in (
+        ("identity({identity});", True),
+        ("max_depth({max_depth});", True),
+        ("purpose({purpose});", purpose),
+        ("approve_above({approve_above});", approve_above),
+        (HOLDER, holder),
+        (BUDGET, True),
+        ("check if depth($d), $d <= {max_depth};", True),
+        (TIME, True),
+        (TOOLS, tools),
+        (PAYEES, payees),
+    ) if wanted)
+
+
+AUTHORITY_READ = re.compile(
+    rf"identity\({_TEXT.replace('(', '(?P<name>', 1)}\);\n"
+    r"max_depth\((?P<max_depth>\d+)\);\n"
+    r"(?:purpose\(hex:(?P<purpose>[0-9a-f]{64})\);\n)?"
+    r"(?:approve_above\((?P<approve_above>\d{1,19})\);\n)?"
+    rf"(?:{_HOLDER_READ})?"
+    rf"{_BUDGET_READ}"
+    r"check if depth\(\$d\), \$d <= \d+;\n"
+    rf"{_TIME_READ}"
+    rf"(?:{_TOOLS_READ})?"
+    rf"(?:{_PAYEES_READ})?")
+
+
+def delegation_source(grant: Grant) -> str:
+    """Every later block, whoever appends it."""
+    return "\n".join(line for line, wanted in (
+        ("delegate({delegate});", True),
+        ("context({context});", True),
+        (HOLDER, grant.holder is not None),
+        (TOOLS, True),
+        (BUDGET, True),
+        (PAYEES, grant.payees is not None),
+        (TIME, grant.expires is not None),
+    ) if wanted)
+
+
+DELEGATION_READ = re.compile(
+    rf"delegate\({_TEXT.replace('(', '(?P<name>', 1)}\);\n"
+    rf"context\({_TEXT.replace('(', '(?P<context>', 1)}\);\n"
+    rf"(?:{_HOLDER_READ})?"
+    rf"{_TOOLS_READ}"
+    rf"{_BUDGET_READ}"
+    rf"(?:{_PAYEES_READ})?"
+    rf"(?:{_TIME_READ})?")
+
+
+def read_list(printed: str | None) -> tuple[str, ...] | None:
+    return tuple(re.findall(r'"([^"]*)"', printed)) if printed is not None else None
+
 
 # `allow if true` reads as "if every check in every block passed, permit it".
 # A Biscuit with no matching allow policy is refused, which is what makes the
@@ -97,5 +228,6 @@ AUTHORIZER = """
     budget({amount});
     depth({depth});
     time({at});
+    payee({payee});
     allow if true;
 """

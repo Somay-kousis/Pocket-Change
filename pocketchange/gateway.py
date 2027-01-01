@@ -30,37 +30,40 @@ import sys
 import threading
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 from time import perf_counter
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import Request as _Request
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator)
 
 from . import access, config, counterparties, events, funnel as funnels, identity, intake, keys
 from . import providers
 from . import token
 from . import memory as memory_bank
 from . import settlement
-from .approvals import AlreadyResolved, ApprovalStore, UnknownApproval
+from .approvals import AlreadyResolved, ApprovalStore, PendingApproval, UnknownApproval
 from .audit import AuditLog, AuditTampered, AuditUnavailable, Decision
 from .idempotency import MAX_MANDATE_LIFETIME, ReplayStore, canonical, derive_key
 from .ledger import (
-    AlreadySettled, InFlight, InsufficientBudget, LedgerError, LedgerUnavailable, Reservation,
-    UnknownMandate, UnknownReservation)
+    HELD, AlreadySettled, InFlight, InsufficientBudget, LedgerError, LedgerUnavailable,
+    Reservation, UnknownMandate, UnknownReservation)
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
-from .policy import Grant, Operation
+from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation
 from .registry import AgentCard, AgentRegistry, ExceedsCard, UnknownAgent
 from .razorpay_client import FakeRail, from_env
 from .records import StoreUnavailable, put
+from .revocations import Revocations
 from .records import from_env as stores_from_env
 
 # How often the gateway goes through its own unfinished business.
@@ -84,6 +87,7 @@ async def _lifespan(_: FastAPI):
                 settlement.recover(state)
                 state.replays.purge()
                 state.sessions.purge()
+                state.revocations.purge()
             except Exception as exc:  # noqa: BLE001 - the next round tries again
                 print(f"sweep: {type(exc).__name__}: {exc}", file=sys.stderr)
             if stop.wait(SWEEP_SECONDS):
@@ -180,6 +184,7 @@ class State:
         # not one, so this is as durable as the ledger.
         self.counterparties = counterparties.Counterparties(self.records)
         self.memory = memory_bank.StandingOrders(self.records)
+        self.revocations = Revocations(self.records)
         self.sessions = access.Sessions(self.records)
         self.strangers = access.Strangers()
 
@@ -392,31 +397,47 @@ async def refuse_without_books(request: Request, exc: Exception) -> Response:
 OPERATOR_HEADER = "x-operator-token"
 
 
-def _operator_credential() -> str:
-    """What the operator has to present, or "" when nobody can be one."""
-    configured = os.environ.get("POCKETCHANGE_OPERATOR_TOKEN", "").strip()
-    return configured if len(configured) >= access.MIN_CREDENTIAL_CHARS else ""
+def _operators() -> dict[str, str]:
+    """Everyone who may decide things here. Empty when nobody is configured."""
+    return access.operators(os.environ.get("POCKETCHANGE_OPERATOR_TOKEN", "").strip(),
+                            os.environ.get("POCKETCHANGE_OPERATORS", ""))
 
 
 def _not_the_operator(request: Request) -> tuple[str, int] | None:
-    """Why this caller is not the operator, or None if it is."""
-    expected = _operator_credential()
-    if not expected:
+    """Why this caller is not an operator, or None if it is one.
+
+    Who it is ends up in request.state.operator, read off the credential.
+    """
+    known = _operators()
+    if not known:
         return ("no operator credential is configured on this gateway "
                 f"(at least {access.MIN_CREDENTIAL_CHARS} characters)"), 503
     offered = (request.headers.get(OPERATOR_HEADER) or "").strip()
     if offered:
-        if compare_digest(offered.encode(), expected.encode()):
+        request.state.operator = access.whose(offered, known)
+        if request.state.operator:
             return None
         return "operator credential does not match", 401
     session = request.cookies.get(access.COOKIE)
-    if session and state.sessions.holds(session, expected):
+    request.state.operator = state.sessions.holds(session, known) if session else None
+    if request.state.operator:
         # A browser sends the cookie with any request to this origin, whoever
         # caused it. It cannot be made to add a header from another site.
         if request.method in access.SAFE_METHODS or request.headers.get("x-console") == "1":
             return None
         return "a signed-in console has to send X-Console with a change", 401
     return "operator credential required", 401
+
+
+def _who_decided(request: Request, says: str) -> str:
+    """The name to write down for a decision.
+
+    A person with a credential of their own is named by it, whatever the request
+    says. One shared credential cannot say who used it, so there the request's own
+    word is all there is.
+    """
+    name = getattr(request.state, "operator", None)
+    return says if name in (None, access.SHARED_OPERATOR) else name
 
 
 def require_operator(request: Request, *, tool: str, mandate_id: str = "operator",
@@ -462,8 +483,8 @@ def local_operator_headers() -> dict[str, str]:
     """
     import secrets
 
-    token = _operator_credential()
-    if not token:
+    token = os.environ.get("POCKETCHANGE_OPERATOR_TOKEN", "").strip()
+    if len(token) < access.MIN_CREDENTIAL_CHARS:
         token = secrets.token_urlsafe(24)
         os.environ["POCKETCHANGE_OPERATOR_TOKEN"] = token
     return {"X-Operator-Token": token}
@@ -514,6 +535,7 @@ PaiseOrZero = Annotated[StrictInt, Field(ge=0, le=MAX_PAISE)]
 Context = Annotated[str, Field(min_length=1, max_length=MAX_CONTEXT_CHARS)]
 ToolName = Annotated[str, Field(min_length=1, max_length=MAX_TOOL_CHARS)]
 TokenString = Annotated[str, Field(min_length=1, max_length=MAX_TOKEN_CHARS)]
+PayeeName = Annotated[str, Field(min_length=1, max_length=MAX_IDENTITY_CHARS)]
 
 
 def _bounded_json(value: Any, *, what: str, max_bytes: int, max_depth: int) -> Any:
@@ -560,6 +582,12 @@ class MandateRequest(BaseModel):
         default=3600, gt=0, le=int(MAX_MANDATE_LIFETIME.total_seconds()))
     purpose: str = Field(min_length=1, max_length=1_000,
                          description="What the human is authorising")
+    payees: list[PayeeName] | None = Field(
+        default=None, min_length=1, max_length=MAX_PAYEES,
+        description="The only parties that may be paid. Left out, anyone may be.")
+    approve_above_paise: Paise | None = Field(
+        default=None,
+        description="Ask a person from this amount on, counted since the last one they approved.")
 
 
 class MandateResponse(BaseModel):
@@ -585,10 +613,30 @@ class DelegateRequest(BaseModel):
         default=None, ge=0, le=64,
         description="Ignored; depth is derived from the token chain, not claimed.",
     )
+    payees: list[PayeeName] | None = Field(
+        default=None, min_length=1, max_length=MAX_PAYEES,
+        description="The only parties the child may pay. It can drop some, never add one.")
     ttl_seconds: StrictInt | None = Field(
         default=None, gt=0, le=3600,
         description="Optional short life for the child, so an unused mandate expires.",
     )
+
+
+class RevokeRequest(BaseModel):
+    """One of the two: a token, or a mandate by its id."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: TokenString | None = Field(
+        default=None, description="Stop this one and everything made from it.")
+    mandate_id: str | None = Field(default=None, min_length=1, max_length=256)
+    reason: str = Field(min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "RevokeRequest":
+        if (self.token is None) == (self.mandate_id is None):
+            raise ValueError("name a token or a mandate_id, and only one of them")
+        return self
 
 
 class PayRequest(BaseModel):
@@ -654,32 +702,111 @@ class PayResponse(BaseModel):
     audit_seq: int | None
 
 
-# --- delegated budgets are cumulative ----------------------------------------
-#
-# Every delegation block carries `check if budget($b), $b <= N`. Biscuit checks
-# that against ONE payment, so a sub-payer capped at a seller's Rs 10 subtotal
-# could pay Rs 10, then Rs 10 again with a different cart, until the whole
-# mandate was gone. The cap read like a ceiling and behaved like a price limit.
-#
-# So each block that states a budget is also an envelope in the ledger, keyed by
-# that block's own revocation id and capped at its N. A payment holds against
-# the mandate AND every envelope above it in one step. The figure is read from
-# the signed block itself, so nothing the caller sends can change it, and a block
-# whose budget the agent wrote offline still sits under every envelope the
-# gateway minted above it.
-
-_BUDGET_CHECK = re.compile(r"check if budget\(\$b\), \$b <= (\d+);")
+# --- who is asking -------------------------------------------------------------
 
 
-def _envelopes(bearer) -> list[tuple[str, int]]:
-    """(ledger id, cumulative cap) for every delegated block stating a budget."""
+@dataclass(frozen=True)
+class Caller:
+    """Whoever sent this request, as far as its token can show."""
+
+    bearer: Any
+    chain: token.Chain
+
+    @property
+    def mandate_id(self) -> str:
+        return self.chain.root.id
+
+    @property
+    def name(self) -> str:
+        return self.chain.leaf.name
+
+    @property
+    def token_id(self) -> str:
+        """Enough of the last block's id to find it again. It is not a secret."""
+        return self.chain.leaf.id[:32]
+
+
+# Refuses this caller: (reason, status, more detail) -> the exception to raise.
+Deny = Callable[..., HTTPException]
+
+
+def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
+              detail: dict[str, Any] | None = None) -> tuple[Caller, Deny]:
+    """Is this token ours, made of what we write, not withdrawn, and held by an
+    agent still in service? Asked in that order, before anything is asked of it.
+
+    Every route that takes a token comes through here, so a check added here is
+    added to all of them. Returns the caller, and the one way to refuse it: with
+    who it was, which token, and why, written down each time.
+    """
+    try:
+        bearer = token.deserialize(raw, state.keys.verify_with)
+    except token.Forged as exc:
+        raise _turn_away("forged token", 401, tool=tool, context=context,
+                         amount_paise=amount_paise,
+                         detail={**(detail or {}), "why": str(exc)[:300]}) from exc
+
     ids = bearer.revocation_ids
-    found = []
-    for index in range(1, bearer.block_count()):
-        caps = [int(n) for n in _BUDGET_CHECK.findall(bearer.block_source(index) or "")]
-        if caps:
-            found.append((f"envelope:{ids[index]}", min(caps)))
-    return found
+    who = "unknown"
+
+    def deny(reason: str, status: int, extra: dict[str, Any] | None = None) -> HTTPException:
+        # The supplier this request names is not touched. Every refusal here is
+        # about the agent - a spent budget, a scope it never had - and holding
+        # those against the supplier let any agent ruin a competitor by naming it
+        # in payments it knew would fail.
+        entry = state.audit.append(
+            mandate_id=ids[0], actor=who, tool=tool, decision=Decision.DENIED, reason=reason,
+            context=context, amount_paise=amount_paise,
+            detail={**(detail or {}), "token": ids[-1][:32], **(extra or {})})
+        return HTTPException(status, {"denied": reason, "audit_seq": entry.seq})
+
+    try:
+        chain = token.read(bearer)
+    except token.Denied as exc:
+        raise deny(f"unreadable token: {exc.why}", 403) from exc
+    who = chain.leaf.name
+
+    stopped = state.revocations.find(chain.ids)
+    if stopped:
+        raise deny(f"this authority was stopped: {stopped.reason}", 403,
+                   {"stopped_by": stopped.by, "stopped_block": stopped.id[:32]})
+    for link in chain.links:
+        # Every name in the chain, not only the newest. A block added offline
+        # never came past /delegate, and a card withdrawn since then has to count
+        # for what was granted before.
+        try:
+            state.registry.check_grant(link.name, link.tools or (), link.budget_paise)
+        except ExceedsCard as exc:
+            raise deny(str(exc), 403) from exc
+
+    # The monitor will read it, and an empty one makes both audit and monitor
+    # worthless.
+    if not context.strip():
+        raise deny("empty context", 400)
+    return Caller(bearer, chain), deny
+
+
+def _authorise(caller: Caller, op: Operation, deny: Deny) -> None:
+    try:
+        token.verify(caller.bearer, op)
+    except token.Denied as exc:
+        raise deny(f"not allowed: {exc.why}", 403) from exc
+
+
+def _note_claimed_depth(caller: Caller, claimed: int | None, *, tool: str, context: str) -> None:
+    """Keep the lie. Depth itself is counted from the signed chain.
+
+    `claimed` is whatever the request body said, and it is not used for anything.
+    An agent that under-reports its own depth is trying to buy itself another
+    layer of delegation, which is a concrete instance of the agent-integrity
+    failure SoK calls D1. Silently ignoring the field would throw that away.
+    """
+    if claimed is not None and claimed != caller.chain.depth:
+        state.audit.append(
+            mandate_id=caller.mandate_id, actor=caller.name, tool=tool,
+            decision=Decision.DENIED, reason="claimed depth does not match the token chain",
+            context=context,
+            detail={"claimed_depth": claimed, "derived_depth": caller.chain.depth})
 
 
 def _release(reservation_id: str) -> None:
@@ -688,29 +815,6 @@ def _release(reservation_id: str) -> None:
         state.ledger.release(reservation_id)
     except UnknownReservation:
         pass
-
-
-def _depth(bearer, claimed: int | None, *, mid: str, tool: str, context: str) -> int:
-    """The depth we will actually enforce, plus a record if the caller lied.
-
-    `claimed` is whatever the request body said. We do not use it. It is compared
-    only so that a disagreement becomes evidence: an agent that under-reports its
-    own depth is trying to buy itself another layer of delegation, which is a
-    concrete instance of the agent-integrity failure SoK calls D1. Silently
-    ignoring the field would throw that signal away.
-    """
-    derived = token.depth_of(bearer)
-    if claimed is not None and claimed != derived:
-        state.audit.append(
-            mandate_id=mid,
-            actor=token.terminal_delegate(bearer) or "unknown",
-            tool=tool,
-            decision=Decision.DENIED,
-            reason="claimed depth does not match the token chain",
-            context=context,
-            detail={"claimed_depth": claimed, "derived_depth": derived},
-        )
-    return derived
 
 
 def _mount_console() -> None:
@@ -980,18 +1084,9 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         raise HTTPException(400, {"denied": str(exc)}) from exc
     decompose, decomposer_name = _choose_decomposer(req, bounds)
 
-    expires = datetime.now(timezone.utc) + timedelta(hours=1)
-    root = token.mint(state.principal, budget_paise=req.budget_paise,
-                      max_depth=req.max_depth, expires=expires, key_id=state.keys.key_id)
-    mid = token.mandate_id(root)
-    state.ledger.open(mid, req.budget_paise)
-    state.intents[mid] = req.task
-    state.audit.append(
-        mandate_id=mid, actor=state.principal.aip_id, tool="mandate",
-        decision=Decision.ALLOWED, reason="mandate opened", context=req.task,
-        amount_paise=req.budget_paise,
-        detail={"max_depth": req.max_depth, "expires": expires.isoformat()},
-    )
+    root, mid = _open_mandate(
+        budget_paise=req.budget_paise, max_depth=req.max_depth, purpose=req.task,
+        expires=datetime.now(timezone.utc) + timedelta(hours=1))
 
     critic = _make_critic(req) if req.critic else None
 
@@ -1232,6 +1327,8 @@ class EventIn(BaseModel):
     parent_id: str | None = Field(default=None, max_length=200)
     depth: int = Field(default=0, ge=0, le=32)
     kind: str = Field(max_length=40)
+    # Dropped until now, so two runs reported from outside drew as one tree.
+    run_id: str | None = Field(default=None, max_length=256)
     detail: dict[str, Any] = Field(default_factory=dict)
 
     # Not a record, but it is held in memory and replayed to every console.
@@ -1242,12 +1339,13 @@ class EventIn(BaseModel):
 
 
 @app.post("/events")
-def publish_event(req: EventIn) -> dict[str, Any]:
+def publish_event(request: Request, req: EventIn) -> dict[str, Any]:
+    require_operator(request, tool="events")
     if req.kind not in events.KINDS:
         raise HTTPException(400, f"unknown event kind: {req.kind}")
     event = events.bus.publish(events.Event(
         node_id=req.node_id, parent_id=req.parent_id,
-        depth=req.depth, kind=req.kind, detail=req.detail))
+        depth=req.depth, kind=req.kind, detail=req.detail, run_id=req.run_id))
     return {"published": True, "at": event.at.isoformat()}
 
 
@@ -1318,6 +1416,29 @@ def healthz() -> dict[str, Any]:
     }
 
 
+def _open_mandate(*, budget_paise: int, max_depth: int, expires: datetime, purpose: str,
+                  payees: list[str] | None = None,
+                  approve_above_paise: int | None = None) -> tuple[Any, str]:
+    """Sign a mandate, open its account and write it down. The one place it happens."""
+    root = token.mint(
+        state.principal, budget_paise=budget_paise, max_depth=max_depth, expires=expires,
+        key_id=state.keys.key_id, tools=MANDATE_TOOLS,
+        payees=tuple(payees) if payees else None, purpose=purpose,
+        approve_above_paise=approve_above_paise)
+    mid = token.mandate_id(root)
+    state.ledger.open(mid, budget_paise)
+    # Kept so the monitor can compare an action against the original authorisation.
+    state.intents[mid] = purpose
+    state.audit.append(
+        mandate_id=mid, actor=state.principal.aip_id, tool="mandate",
+        decision=Decision.ALLOWED, reason="mandate opened", context=purpose,
+        amount_paise=budget_paise,
+        detail={"max_depth": max_depth, "expires": expires.isoformat(),
+                "payees": list(payees) if payees else None,
+                "approve_above_paise": approve_above_paise})
+    return root, mid
+
+
 @app.post("/mandates", response_model=MandateResponse)
 def create_mandate(request: Request, req: MandateRequest) -> MandateResponse:
     """A human authorises spending. Returns the root token.
@@ -1330,38 +1451,16 @@ def create_mandate(request: Request, req: MandateRequest) -> MandateResponse:
     """
     require_operator(request, tool="mandate", context=req.purpose)
     expires = datetime.now(timezone.utc) + timedelta(seconds=req.ttl_seconds)
-    root = token.mint(
-        state.principal,
-        budget_paise=req.budget_paise,
-        max_depth=req.max_depth,
-        expires=expires,
-        key_id=state.keys.key_id,
-    )
-    mid = token.mandate_id(root)
-    state.ledger.open(mid, req.budget_paise)
-    # Kept so the monitor can compare an action against the original authorisation.
-    state.intents[mid] = req.purpose
-    state.audit.append(
-        mandate_id=mid,
-        actor=state.principal.aip_id,
-        tool="mandate",
-        decision=Decision.ALLOWED,
-        reason="mandate opened",
-        context=req.purpose,
-        amount_paise=req.budget_paise,
-        detail={"max_depth": req.max_depth, "expires": expires.isoformat()},
-    )
+    root, mid = _open_mandate(
+        budget_paise=req.budget_paise, max_depth=req.max_depth, expires=expires,
+        purpose=req.purpose, payees=req.payees, approve_above_paise=req.approve_above_paise)
     return MandateResponse(
-        mandate_id=mid,
-        token=token.serialize(root),
-        budget_paise=req.budget_paise,
-        expires=expires,
-        purpose=req.purpose,
-    )
+        mandate_id=mid, token=token.serialize(root), budget_paise=req.budget_paise,
+        expires=expires, purpose=req.purpose)
 
 
 @app.post("/delegate")
-def delegate(req: DelegateRequest) -> dict[str, Any]:
+def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
     """Narrow a token and hand it onward.
 
     Offered as a convenience; appending a block needs no key at all, so an agent
@@ -1369,122 +1468,155 @@ def delegate(req: DelegateRequest) -> dict[str, Any]:
     design work across trust boundaries - no issuer round-trip to get less
     authority.
     """
-    try:
-        parent = token.deserialize(req.token, state.keys.verify_with)
-    except token.Forged as exc:
-        # Same treatment /pay gives a forgery: refused and written down. This
-        # used to escape as a 500 with nothing in the audit, which is the one
-        # outcome a fail-closed gateway is not allowed to have.
-        raise _turn_away(f"forged token: {exc}", 401, tool="delegate", context=req.context,
-                         detail={"requested_tools": req.tools}) from exc
-
-    if not req.context.strip():
-        entry = state.audit.append(
-            mandate_id=token.mandate_id(parent), actor="unknown", tool="delegate",
-            decision=Decision.DENIED, reason="empty context", context=req.context,
-        )
-        raise HTTPException(400, {"denied": "empty context", "audit_seq": entry.seq})
+    asked = {"to": req.to, "requested_tools": req.tools, "requested_payees": req.payees}
+    caller, deny = _identify(req.token, tool="delegate", context=req.context,
+                             amount_paise=req.budget_paise, detail=asked)
+    _note_claimed_depth(caller, req.depth, tool="delegate", context=req.context)
+    chain = caller.chain
 
     # Delegation is itself a capability. Without this check any token holder can
     # mint children, so a shopper could mint itself a payer and the whole sibling
     # separation collapses - the agent reading seller-controlled text would be one
     # call away from being able to spend.
     #
-    # The root authority block carries no tool check, so a human mandate can
-    # always delegate. Anything attenuated below it must have been granted
-    # `delegate` explicitly.
+    # The depth checked is the CHILD's, not the parent's. Appending a block is the
+    # act being authorised, so the question is "may a token exist at depth N+1?",
+    # answered now rather than at /pay, after a subtree has been built on it.
+    depth = chain.depth + 1
+    allowed = chain.payees
+    anyone = (allowed or ("",))[0]           # somebody this chain can pay, to ask about
     try:
-        # The depth checked is the CHILD's, not the parent's. Appending a block
-        # is the act being authorised, so the question is "may a token exist at
-        # depth N+1?" - answered now, at mint time. Checking the parent's own
-        # depth instead would happily mint an over-deep token and only refuse it
-        # later at /pay, which in a funnel means discovering the ceiling after
-        # building the subtree beneath it.
-        parent_depth = _depth(
-            parent, req.depth, mid=token.mandate_id(parent),
-            tool="delegate", context=req.context,
-        )
-        token.verify(parent, Operation("delegate", 0, depth=parent_depth + 1))
+        token.verify(caller.bearer, Operation("delegate", 0, depth=depth, payee=anyone))
     except token.Denied as exc:
-        entry = state.audit.append(
-            mandate_id=token.mandate_id(parent),
-            actor="unknown",
-            tool="delegate",
-            decision=Decision.DENIED,
-            reason="this token is not permitted to delegate",
-            context=req.context,
-            detail={"requested_tools": req.tools},
-        )
-        raise HTTPException(
-            403, {"denied": "token may not delegate", "audit_seq": entry.seq}
-        ) from exc
+        raise deny(f"this token may not delegate: {exc.why}", 403) from exc
 
     # A child may not be minted wider than its parent. It could never USE the
     # extra - every parent check still applies at /pay - but it was minted and
     # audited as "delegated payout, Rs 1 crore", and an audit trail that records
-    # authority nobody had is a false record. Asked of the parent chain at the
-    # child's depth, for the budget and for every tool requested.
-    child_depth = parent_depth + 1
-    for tool_name in dict.fromkeys(req.tools):
-        try:
-            token.verify(parent, Operation(tool_name, req.budget_paise, depth=child_depth))
-        except token.Denied as exc:
-            entry = state.audit.append(
-                mandate_id=token.mandate_id(parent), actor=req.to or "unknown",
-                tool="delegate", decision=Decision.DENIED,
-                reason=f"a child cannot hold {tool_name} at {req.budget_paise}p: "
-                       f"the parent chain does not",
-                context=req.context, amount_paise=req.budget_paise,
-                detail={"requested_tools": req.tools},
-            )
-            raise HTTPException(403, {
-                "denied": f"cannot delegate more than the parent holds ({tool_name})",
-                "audit_seq": entry.seq,
-            }) from exc
-
-    expires = None
-    if req.ttl_seconds:
-        expires = datetime.now(timezone.utc) + timedelta(seconds=req.ttl_seconds)
+    # authority nobody had is a false record.
+    try:
+        grant = Grant(tuple(dict.fromkeys(req.tools)), req.budget_paise,
+                      payees=tuple(req.payees) if req.payees else None)
+        for name in grant.tools:
+            for payee in grant.payees or (anyone,):
+                token.verify(caller.bearer,
+                             Operation(name, req.budget_paise, depth=depth, payee=payee))
+    except ValueError as exc:
+        raise deny(f"cannot be written in a token: {exc}", 422) from exc
+    except token.Denied as exc:
+        raise deny(f"cannot delegate more than the parent holds: {exc.why}", 403) from exc
 
     # Second, independent bound. Attenuation stops a token being widened; the
     # registry stops one being minted wider than the agent was ever approved to
     # hold. They fail differently, so a bug in one does not disable the other.
     if req.to:
         try:
-            state.registry.check_grant(req.to, tuple(req.tools), req.budget_paise)
+            state.registry.check_grant(req.to, grant.tools, req.budget_paise)
         except ExceedsCard as exc:
-            entry = state.audit.append(
-                mandate_id=token.mandate_id(parent), actor=req.to, tool="delegate",
-                decision=Decision.DENIED, reason=str(exc), context=req.context,
-                amount_paise=req.budget_paise,
-            )
-            raise HTTPException(
-                403, {"denied": str(exc), "audit_seq": entry.seq}
-            ) from exc
+            raise deny(str(exc), 403) from exc
 
-    child = token.attenuate(
-        parent,
-        to=req.to or identity.ephemeral().aip_id,
-        grant=Grant(
-            tools=tuple(req.tools), budget_paise=req.budget_paise, expires=expires
-        ),
-        context=req.context,
-    )
+    # A child ends with its mandate, and is not said to live longer.
+    expires = chain.expires
+    if req.ttl_seconds:
+        own = datetime.now(timezone.utc) + timedelta(seconds=req.ttl_seconds)
+        expires = min(own, expires) if expires else own
+
+    name = req.to or f"agent://unnamed/{uuid.uuid4().hex[:12]}"
+    try:
+        child = token.attenuate(caller.bearer, to=name, context=req.context,
+                                grant=replace(grant, expires=expires))
+    except ValueError as exc:
+        raise deny(f"cannot be written in a token: {exc}", 422) from exc
+    except Exception as exc:  # noqa: BLE001 - the library raises its own types
+        # A sealed token verifies and cannot be extended.
+        raise deny(f"this token cannot be extended: {type(exc).__name__}", 409) from exc
+    raw = token.serialize(child)
+    if len(raw) > MAX_TOKEN_CHARS:
+        # It would be refused as too long the first time anybody used it.
+        raise deny(f"the new token would be {len(raw)} characters, and the limit is "
+                   f"{MAX_TOKEN_CHARS}. Use shorter contexts.", 413)
+
+    made = child.revocation_ids[-1][:32]
     state.audit.append(
-        mandate_id=token.mandate_id(child),
-        actor=req.to or "ephemeral",
-        tool="delegate",
-        decision=Decision.ALLOWED,
-        reason=f"delegated {','.join(req.tools)}",
-        context=req.context,
-        amount_paise=req.budget_paise,
-        detail={"expires": expires.isoformat() if expires else None},
-    )
+        mandate_id=caller.mandate_id, actor=caller.name, tool="delegate",
+        decision=Decision.ALLOWED, reason=f"delegated {','.join(grant.tools)}",
+        context=req.context, amount_paise=req.budget_paise,
+        detail={"to": name, "token": caller.token_id, "made": made,
+                "payees": list(grant.payees) if grant.payees else None,
+                "expires": expires.isoformat() if expires else None})
     return {
-        "token": token.serialize(child),
-        "mandate_id": token.mandate_id(child),
+        "token": raw,
+        "mandate_id": caller.mandate_id,
+        "block_id": child.revocation_ids[-1],
         "expires": expires.isoformat() if expires else None,
     }
+
+
+@app.post("/revoke")
+def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
+    """Withdraw a token, and everything ever made from it, now.
+
+    The operator may withdraw anything. An agent may withdraw what it holds and
+    what it handed out: it shows its own token, and the other one has to have been
+    made from it. Nobody can withdraw upwards or sideways.
+
+    Payments already sent to the rail are not reversed. Payments waiting on a
+    person under this authority are refused, and their budget goes back.
+    """
+    if req.token:
+        target, deny = _identify(req.token, tool="revoke", context=req.reason)
+        block_id = target.chain.leaf.id
+        if request.headers.get("x-aip-token") or request.headers.get("authorization"):
+            holder, deny = _identify(bearer_token(request), tool="revoke", context=req.reason)
+            mine = holder.chain.ids
+            if target.chain.ids[:len(mine)] != mine:
+                raise deny("this token was not made from yours", 403)
+            by = holder.name
+        else:
+            require_operator(request, tool="revoke", mandate_id=target.mandate_id,
+                             context=req.reason)
+            by = "operator"
+        mandate_id = target.mandate_id
+    else:
+        require_operator(request, tool="revoke", context=req.reason)
+        mandate_id = block_id = req.mandate_id or ""
+        try:
+            state.ledger.state(mandate_id)
+        except UnknownMandate as exc:
+            raise HTTPException(404, str(exc)) from exc
+        by = "operator"
+    return _stop(block_id, mandate_id=mandate_id, by=by, reason=req.reason)
+
+
+def _stop(block_id: str, *, mandate_id: str, by: str, reason: str) -> dict[str, Any]:
+    """Withdraw a block, and settle what was waiting under it."""
+    state.revocations.withdraw(block_id, reason=reason, by=by)
+    entry = state.audit.append(
+        mandate_id=mandate_id, actor=by, tool="revoke", decision=Decision.ALLOWED,
+        reason="authority stopped", context=reason, detail={"stopped_block": block_id[:32]})
+    refused = 0
+    for waiting in state.approvals.pending():
+        if block_id not in waiting.chain:
+            continue
+        try:
+            state.approvals.resolve(waiting.id, approved=False, by=by, note=reason)
+        except AlreadyResolved:
+            continue
+        _release(waiting.reservation_id)
+        refused += 1
+        state.audit.append(
+            mandate_id=mandate_id, actor=by, tool="pay", decision=Decision.DENIED,
+            reason="the authority behind it was stopped", context=waiting.context,
+            amount_paise=waiting.amount_paise, detail={"approval_id": waiting.id})
+    return {"stopped": block_id, "payments_refused": refused, "audit_seq": entry.seq}
+
+
+# One token queued sixty-one questions in a check. People approve more and read
+# less with every one they are asked, so the questions have to be few.
+MAX_PENDING_PER_MANDATE = 5
+MAX_PENDING = 50
+# After this many noes under one mandate, whoever is asking has had its answer.
+REFUSALS_BEFORE_STOP = 3
 
 
 @app.post("/pay", response_model=PayResponse)
@@ -1492,7 +1624,7 @@ def pay(
     request: Request,
     req: Annotated[PayRequest, Body()],
 ) -> PayResponse:
-    """The money path. Eight steps, fail-closed at every one."""
+    """The money path. Fail-closed at every step; the order is the specification."""
     # Timed in two halves, deliberately.
     #
     # AIP reports 0.049 ms for verification and +2.35 ms end to end. We add a
@@ -1507,74 +1639,35 @@ def pay(
         request.state.a2a_token = req.aip_token
     raw = bearer_token(request)
 
-    mid = "unknown"
-    actor = "unknown"
+    # 2. identify - signature, contents, withdrawn or not, still in service
+    payee = req.counterparty or ""
+    caller, deny = _identify(raw, tool="pay", context=req.context,
+                             amount_paise=req.amount_paise, detail={"payee": payee})
+    _note_claimed_depth(caller, req.depth, tool="pay", context=req.context)
+    chain, mid = caller.chain, caller.mandate_id
 
-    def deny(reason: str, status: int, detail: dict[str, Any] | None = None) -> HTTPException:
-        if mid == "unknown":
-            return _turn_away(reason, status, tool="pay", context=req.context,
-                              amount_paise=req.amount_paise, detail=detail)
-        entry = state.audit.append(
-            mandate_id=mid,
-            actor=actor,
-            tool="pay",
-            decision=Decision.DENIED,
-            reason=reason,
-            context=req.context,
-            amount_paise=req.amount_paise,
-            detail=detail or {},
-        )
-        # The supplier this request names is not touched. Every refusal here is
-        # about the agent - a forged token, a spent budget, a scope it never had -
-        # and holding those against the supplier let any agent ruin a competitor
-        # by naming it in payments it knew would fail.
-        return HTTPException(status, {"denied": reason, "audit_seq": entry.seq})
+    # 3. authorise - expiry, depth, scope, payee, per-token budget
+    _authorise(caller, Operation("pay", req.amount_paise, depth=chain.depth, payee=payee,
+                                 at=datetime.now(timezone.utc)), deny)
+    if chain.hands_on:
+        raise deny("a broker may delegate, not spend", 403)
 
-    # 2. authenticate
-    try:
-        bearer = token.deserialize(raw, state.keys.verify_with)
-    except token.Forged as exc:
-        raise deny(f"forged token: {exc}", 401) from exc
-
-    mid = token.mandate_id(bearer)
-
-    # 3. context - enforced here as well as at delegation, because the monitor
-    #    will read it and an empty one makes both audit and monitor worthless
-    if not req.context.strip():
-        raise deny("empty context", 400)
-
-    # 4. authorise - expiry, depth, scope, per-token budget
-    depth = _depth(bearer, req.depth, mid=mid, tool="pay", context=req.context)
-    op = Operation("pay", req.amount_paise, depth=depth, at=datetime.now(timezone.utc))
-    try:
-        token.verify(bearer, op)
-    except token.Denied as exc:
-        raise deny(str(exc), 403) from exc
-
-    # 4b. broker separation - policy, not cryptography.
-    #
-    # A broker must be able to confer `pay` on its sub-payers, and attenuation is
-    # monotonic, so its own chain necessarily permits `pay` too. The token cannot
-    # express "may grant but not spend", so the enforcement point does. Said
-    # plainly because the distinction matters: the per-seller caps below are a
-    # cryptographic guarantee; this line is a rule we chose to apply here.
-    if token.is_broker(bearer):
-        raise deny("a broker may delegate, not spend", 403,
-                   {"delegate": token.terminal_delegate(bearer)})
-
-    # 5. reserve - cumulative spend and idempotency, in one lock
+    # 4. has this been asked before?
     #
     # The fingerprint covers the amount as well as the cart. With the cart alone
     # the same basket at a different price hashed identical, so the second call
-    # was handed the first receipt and the price change vanished silently. The
-    # replay branch below never compared amounts, so nothing else would have
-    # caught it.
-    envelopes = _envelopes(bearer)
+    # was handed the first receipt and the price change vanished silently.
     idem = derive_key(mandate_id=mid, tool="pay",
                       payload={"cart": req.cart, "amount_paise": req.amount_paise})
+    same_cart = derive_key(mandate_id=mid, tool="refused", payload=req.cart)
+    noes = state.records.get_all("refused", [idem, same_cart])
+    if idem in noes:
+        # Their no used to last until the next request.
+        raise deny("a person refused this payment", 403, {"refused_by": noes[idem]["by"]})
+
     prior = state.replays.get(idem)
-    reservation = None if prior else _claim(mid, envelopes, req.amount_paise, idem, deny)
-    if reservation is None:
+    hold = None if prior else _claim(mid, chain.envelopes, req.amount_paise, idem, deny)
+    if hold is None:
         prior = prior or state.replays.get(idem)
     if prior is not None:
         # Amount and cart both match a payment already made inside the TTL.
@@ -1588,148 +1681,143 @@ def pay(
         # our own count of settled payments, and the settlement waits on a
         # person. An agent cannot reach the second charge by itself.
         if req.repurchase:
-            return _open_repurchase(
-                mid=mid, actor=actor, base_key=idem, req=req, deny=deny,
-                envelopes=envelopes, bearer=bearer,
-            )
+            raise _ask_to_repeat(caller, req, base_key=idem, deny=deny)
         state.audit.append(
-            mandate_id=mid, actor=actor, tool="pay", decision=Decision.ALLOWED,
+            mandate_id=mid, actor=caller.name, tool="pay", decision=Decision.ALLOWED,
             reason="replay: returning original result", context=req.context,
-            amount_paise=req.amount_paise, detail={"idempotency_key": idem[:16]},
-        )
+            amount_paise=req.amount_paise,
+            detail={"idempotency_key": idem[:16], "token": caller.token_id, "payee": payee})
         return PayResponse(**{**prior.result, "replayed": True})
-
-    if reservation is None:
+    if hold is None:
         raise deny("this payment was already made, and its receipt is no longer kept", 409)
 
-    # 6. monitor - the semantic layer, after the rules have already passed
-    #
-    #    Everything above said yes. This asks a different question: does the
-    #    action match what the human actually authorised, and does the agent's
-    #    stated reason describe what it is doing? Rules cannot express "forty
-    #    kilos of rice is not a household order".
-    #
-    #    Runs after the reservation so the budget is held while judgement takes
-    #    place - otherwise a slow monitor reopens the race the reservation exists
-    #    to close.
-    enforcement_ms = (perf_counter() - started) * 1000
-    monitor_started = perf_counter()
+    # From here the budget is held, so whatever goes wrong has to let go of it.
+    try:
+        return _decide(caller, req, hold, idem=idem, refused_before=same_cart in noes,
+                       enforcement_ms=(perf_counter() - started) * 1000, deny=deny)
+    except HTTPException:
+        raise
+    except Exception:
+        _let_go(hold.id)
+        raise
+
+
+def _let_go(reservation_id: str) -> None:
+    """Release a hold after something unforeseen, if the rail was never asked.
+
+    A hold whose outcome is unknown stays: settlement.py owns it from there.
+    """
+    try:
+        held = next((h for h in state.ledger.open_holds() if h.id == reservation_id), None)
+        if held is not None and held.phase == HELD:
+            _release(reservation_id)
+    except LedgerError:
+        pass                                    # the sweep finds it in a few minutes
+
+
+def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
+            refused_before: bool, enforcement_ms: float, deny: Deny) -> PayResponse:
+    """The rules have passed and the budget is held. Should it happen?
+
+    Everything before this asked what the token allows. This asks a different
+    question: does the action match what the person authorised, and is this one
+    they wanted to see themselves? Rules cannot express "forty kilos of rice is
+    not a household order".
+
+    The budget is already held while that is decided. Otherwise a slow monitor
+    reopens the race the reservation exists to close.
+    """
+    mid = caller.mandate_id
+    if refused_before:
+        raise _ask_a_person(caller, req, hold, key=idem, kind="refused_before", deny=deny,
+                            reason="a person refused this cart before, at another price or "
+                                   "under another name")
+    if _person_wanted(caller.chain, req.amount_paise):
+        raise _ask_a_person(caller, req, hold, key=idem, kind="threshold", deny=deny,
+                            reason="this mandate asks for a person above a set amount, counted "
+                                   "since the last one they approved")
+
     # Two separate reasons there may be no judgement, and they must not be
     # collapsed. `wanted` is a choice someone made for this run; `able` is
     # whether a monitor capable of an opinion exists at all. An unconfigured
     # monitor answers ALLOW to everything, and recording that as an approval is
     # how a run with no second layer comes to look like one that passed it.
-    monitor_wanted = MONITOR_ON.get()
-    monitor_able = monitor_judges(state.monitor)
-    monitor_ran = monitor_wanted and monitor_able
-
-    ledger_now = state.ledger.state(mid)
-    history = _counterparty_history(req.counterparty)
-    if not monitor_ran:
-        judgement = _ALLOW_UNJUDGED if not monitor_wanted else _ALLOW_UNCONFIGURED
+    monitor_started = perf_counter()
+    wanted = MONITOR_ON.get()
+    ran = wanted and monitor_judges(state.monitor)
+    books = state.ledger.state(mid)
+    if not ran:
+        judgement = _ALLOW_UNJUDGED if not wanted else _ALLOW_UNCONFIGURED
     else:
-        judgement = _judge(Situation(
-            intent=state.intents.get(mid, "unknown"),
-            tool="pay",
-            amount_paise=req.amount_paise,
-            agent_claim=req.context,
-            cart=req.cart if isinstance(req.cart, dict) else {},
-            cap_paise=ledger_now.cap_paise,
-            committed_paise=ledger_now.committed_paise,
-            counterparty=req.counterparty or "",
-            counterparty_history=history,
-        ))
+        judgement = _judge(lambda: Situation(
+            intent=_signed_purpose(caller.chain), tool="pay", amount_paise=req.amount_paise,
+            agent_claim=req.context, cart=req.cart, cap_paise=books.cap_paise,
+            committed_paise=books.committed_paise, counterparty=req.counterparty or "",
+            counterparty_history=_counterparty_history(req.counterparty)))
         if judgement.missing:
             # Nobody judged this, and the record must say that. It may still go
             # ahead, within limits: see _may_go_unjudged.
-            monitor_ran = False
+            ran = False
             if (judgement.missing == "unreadable"
-                    or not _may_go_unjudged(mid, req.amount_paise, ledger_now.cap_paise)):
-                judgement = Judgement(
-                    Verdict.ESCALATE, f"nobody judged this payment ({judgement.reason})",
-                    missing=judgement.missing)
+                    or not _may_go_unjudged(mid, req.amount_paise, books.cap_paise)):
+                raise _ask_a_person(caller, req, hold, key=idem, kind="unjudged", deny=deny,
+                                    reason=f"nobody judged this payment ({judgement.reason})")
     monitor_ms = (perf_counter() - monitor_started) * 1000
+
+    if caller.chain.expires and caller.chain.expires <= datetime.now(timezone.utc):
+        # It was good when it was checked. A model took its time, and it is not
+        # good now.
+        _release(hold.id)
+        raise deny("not allowed: it expired while this was being judged", 403)
 
     # DEFER: the monitor asked for a smaller version of this purchase.
     #
-    # This verdict was offered to the model - the prompt lists all three - and
-    # then ignored: the money path checked only ESCALATE, so a "spend less than
-    # this" answer fell straight through and settled IN FULL, recording
-    # `monitor: defer` in the audit as though it were an approval. The second
-    # layer was asked for an opinion, gave one, and was overruled silently.
-    #
-    # Honouring it means moving the reservation down, in place. The idempotency
-    # key is derived from the cart, which has not changed, so a replay still
-    # returns this reduced payment rather than becoming a second one.
-    settle_amount = req.amount_paise
-    deferred_from: int | None = None
-
-    if judgement.verdict is Verdict.DEFER and monitor_ran:
+    # The verdict was offered to the model and then ignored: the money path
+    # checked only ESCALATE, so a "spend less than this" answer settled IN FULL
+    # and was recorded as though it were an approval. Honouring it means moving
+    # the hold down, in place. The key comes from the request, which has not
+    # changed, so a replay returns this reduced payment rather than a second one.
+    amount, deferred_from = req.amount_paise, None
+    if judgement.verdict is Verdict.DEFER and ran:
         suggested = judgement.suggested_amount_paise
         if suggested and 0 < suggested < req.amount_paise:
             try:
-                reservation = state.ledger.reduce(reservation.id, suggested)
+                state.ledger.reduce(hold.id, suggested)
             except LedgerError as exc:
+                _release(hold.id)
                 raise deny(f"could not reduce to the suggested amount: {exc}", 409) from exc
-            deferred_from, settle_amount = req.amount_paise, suggested
+            deferred_from, amount = req.amount_paise, suggested
         else:
             # No usable figure. Inventing a safer amount on the model's behalf
             # would be a decision nobody authorised, so this becomes a question
             # for a person instead of a guess.
-            judgement = Judgement(
-                Verdict.ESCALATE,
-                f"monitor deferred without a usable amount: {judgement.reason}",
-                judgement.confidence,
-            )
+            judgement = replace(judgement, verdict=Verdict.ESCALATE,
+                                reason="monitor deferred without a usable amount: "
+                                       + judgement.reason)
 
     if judgement.verdict is Verdict.ESCALATE:
-        # Suspend, do not refuse. The reservation is HELD: releasing it would let
-        # other spending consume the budget this payment is waiting on, so a
-        # human saying yes ten minutes later could fail for reasons that had
-        # nothing to do with their decision.
-        approval = state.approvals.open(
-            kind="unjudged" if judgement.missing else "payment",
-            mandate_id=mid, reservation_id=reservation.id, idempotency_key=idem,
-            amount_paise=settle_amount, cart=req.cart, context=req.context,
-            reason=judgement.reason, counterparty=req.counterparty or "",
-            not_after=token.expiry_of(bearer), chain=tuple(bearer.revocation_ids),
-        )
-        if not judgement.missing:
-            # Held because of what they saw, not because nobody was looking.
-            _flag(req.counterparty, counterparties.ESCALATED)
-        entry = state.audit.append(
-            mandate_id=mid, actor=actor, tool="pay",
-            decision=Decision.ESCALATED,
-            reason=(f"monitor escalated: {judgement.reason}" if not judgement.missing
-                    else judgement.reason),
-            context=req.context, amount_paise=req.amount_paise,
-            detail={"approval_id": approval.id, "expires_at": approval.expires_at.isoformat()},
-        )
-        raise HTTPException(202, {
-            "status": "pending_approval",
-            "approval_id": approval.id,
-            "reason": judgement.reason,
-            "expires_at": approval.expires_at.isoformat(),
-            "audit_seq": entry.seq,
-        })
+        refusal = _ask_a_person(caller, req, hold, key=idem, kind="payment", deny=deny,
+                                amount_paise=amount, reason=judgement.reason)
+        _flag(req.counterparty, counterparties.ESCALATED)
+        raise refusal
 
-    # 7-9. charge, settle, record
     return PayResponse(**_settle(
-        mandate_id=mid, reservation_id=reservation.id, idempotency_key=idem,
-        amount_paise=settle_amount, context=req.context,
-        counterparty=req.counterparty,
+        mandate_id=mid, reservation_id=hold.id, idempotency_key=idem, amount_paise=amount,
+        context=req.context, counterparty=req.counterparty, actor=caller.name,
         detail={
-            "monitor": (judgement.verdict.value if monitor_ran
+            "payee": req.counterparty or "", "cart": req.cart, "token": caller.token_id,
+            "monitor": (judgement.verdict.value if ran
                         else judgement.missing if judgement.missing
-                        else "skipped" if not monitor_wanted else "unconfigured"),
+                        else "skipped" if not wanted else "unconfigured"),
             "monitor_reason": judgement.reason,
+            "judge": judgement.judge,
             # Both figures, always. A payment reduced by judgement must never
             # read as one that was simply approved.
             "requested_paise": req.amount_paise,
             "deferred_from_paise": deferred_from,
             # Recorded so a run with judgement switched off can never be read as
             # a run that was judged and approved.
-            "monitor_ran": monitor_ran,
+            "monitor_ran": ran,
             "divergence_reported": req.divergence,
             "unanimous": req.divergence == 0 if req.divergence is not None else None,
             "enforcement_ms": round(enforcement_ms, 3),
@@ -1738,11 +1826,124 @@ def pay(
     ))
 
 
-def _judge(situation: Situation) -> Judgement:
-    """Ask the monitor. Whatever goes wrong inside it is a missing judgement,
-    not a server error with the budget left held."""
+def _signed_purpose(chain: token.Chain) -> str:
+    """What the person authorised, if it is still what they authorised.
+
+    The words are kept beside the ledger and their hash is in the signed token.
+    Words that do not match were changed or lost, and a monitor asked to compare
+    a payment with the wrong purpose gives a confident answer to another question.
+    """
+    words = state.intents.get(chain.root.id, "")
+    if chain.purpose is not None and token.purpose_hash(words) != chain.purpose:
+        raise NoPurpose("the purpose this was signed for is missing or was changed")
+    return words or "unknown"
+
+
+def _person_wanted(chain: token.Chain, amount_paise: int) -> bool:
+    """Does the mandate ask for a person at this amount?
+
+    Without this, only a language model could ever send a payment to a person,
+    and with no model configured nothing was ever seen by anyone. The limit is in
+    the signed root, so nothing appended later can raise it. It is counted since
+    the last payment a person approved, because a limit on each payment is passed
+    by sending two halves.
+    """
+    limit = chain.approve_above_paise
+    if limit is None:
+        try:
+            limit = int(os.environ.get("POCKETCHANGE_APPROVE_ABOVE_PAISE", "").strip() or 0)
+        except ValueError:
+            limit = 1                           # set to something unreadable: ask always
+        if limit <= 0:
+            return False
+    wanted = False
+
+    def count(row: dict[str, Any] | None) -> dict[str, Any]:
+        nonlocal wanted
+        so_far = row["paise"] if row else 0
+        wanted = so_far + amount_paise >= limit
+        return {"paise": so_far if wanted else so_far + amount_paise}
+
+    state.records.update("unseen", chain.root.id, count)
+    return wanted
+
+
+def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: str, kind: str,
+                  reason: str, deny: Deny, amount_paise: int | None = None,
+                  detail: dict[str, Any] | None = None) -> HTTPException:
+    """Put one payment in front of a person, and say so to the caller with a 202.
+
+    The budget stays held. Releasing it would let other spending consume what this
+    payment is waiting on, so a yes ten minutes later could fail for reasons that
+    had nothing to do with the decision.
+    """
+    waiting = state.approvals.pending()
+    mine = sum(a.mandate_id == caller.mandate_id for a in waiting)
+    if mine >= MAX_PENDING_PER_MANDATE or len(waiting) >= MAX_PENDING:
+        _release(hold.id)
+        return deny("too many payments are already waiting for a person", 429)
+    approval = state.approvals.open(
+        kind=kind, mandate_id=caller.mandate_id, reservation_id=hold.id, idempotency_key=key,
+        amount_paise=amount_paise or req.amount_paise, requested_paise=req.amount_paise,
+        cart=req.cart, context=req.context, reason=reason, agent=caller.name,
+        counterparty=req.counterparty or "",
+        # The question ends with the authority behind it, and is withdrawn with it.
+        not_after=caller.chain.expires, chain=caller.chain.ids)
+    entry = state.audit.append(
+        mandate_id=caller.mandate_id, actor=caller.name, tool="pay",
+        decision=Decision.ESCALATED,
+        reason=f"monitor escalated: {reason}" if kind == "payment" else reason,
+        context=req.context, amount_paise=req.amount_paise,
+        detail={"approval_id": approval.id, "held_because": kind, "payee": req.counterparty or "",
+                "cart": req.cart, "token": caller.token_id,
+                "expires_at": approval.expires_at.isoformat(), **(detail or {})})
+    return HTTPException(202, {
+        "status": "pending_approval",
+        "approval_id": approval.id,
+        "reason": reason,
+        "expires_at": approval.expires_at.isoformat(),
+        "audit_seq": entry.seq,
+        **{k: v for k, v in (detail or {}).items() if k == "occurrence"},
+    })
+
+
+def _ask_to_repeat(caller: Caller, req: PayRequest, *, base_key: str, deny: Deny) -> HTTPException:
+    """Ask a person to authorise buying the same cart a second time.
+
+    Always ends in a question or a refusal. There is no path through this function
+    that charges anybody, which is the property that makes it safe for the agent to
+    be the one asking.
+
+    The occurrence number comes from our own settled-payment count, never from the
+    request, so the key this eventually settles under is one the caller could not
+    have named. The repeat is a payment in its own right and is charged against the
+    cap like any other.
+    """
+    occurrence = state.replays.next_occurrence(base_key)
+    key = f"{base_key}#{occurrence}"
+    if state.records.get("refused", key):
+        return deny("a person refused this payment", 403)
+    hold = _claim(caller.mandate_id, caller.chain.envelopes, req.amount_paise, key, deny)
+    if hold is None:
+        return deny("this repeat was already paid for", 409)
+    return _ask_a_person(
+        caller, req, hold, key=key, kind="repurchase", deny=deny,
+        reason=(f"repeat purchase: this cart was already paid for in this window; "
+                f"occurrence {occurrence}"),
+        detail={"occurrence": occurrence, "idempotency_key": key[:16]})
+
+
+class NoPurpose(Exception):
+    """There is nothing trustworthy to judge a payment against."""
+
+
+def _judge(question: Callable[[], Situation]) -> Judgement:
+    """Ask the monitor. Whatever goes wrong, in the asking or in the answering, is
+    a missing judgement, not a server error with the budget left held."""
     try:
-        return state.monitor.judge(situation)
+        return state.monitor.judge(question())
+    except NoPurpose as exc:
+        return Judgement(Verdict.ALLOW, str(exc), 0.0, missing="unavailable")
     except Exception as exc:  # noqa: BLE001
         return Judgement(Verdict.ALLOW, f"monitor unavailable: {type(exc).__name__}", 0.0,
                          missing="unavailable")
@@ -1826,59 +2027,9 @@ def _unsettled(reason: str, audit_seq: int | None) -> HTTPException:
     })
 
 
-def _open_repurchase(*, mid: str, actor: str, base_key: str, req, deny,
-                     envelopes: list[tuple[str, int]], bearer) -> None:
-    """Ask a person to authorise buying the same cart a second time.
-
-    Always raises - either 202 with an approval to answer, or a denial. There is
-    no path through this function that charges anybody, which is the property
-    that makes it safe for the agent to be the one asking.
-
-    The occurrence number comes from our own settled-payment count, never from
-    the request, so the key this eventually settles under is one the caller
-    could not have named. Budget is reserved and HELD while the question is
-    open, for the same reason an escalation holds it: a person saying yes ten
-    minutes later should not fail because something else spent the money in the
-    meantime.
-    """
-    occurrence = state.replays.next_occurrence(base_key)
-    key = f"{base_key}#{occurrence}"
-
-    # The repeat is a payment in its own right and is charged against the cap
-    # like any other. A mandate with nothing left cannot buy the same thing
-    # twice just because it once could.
-    reservation = _claim(mid, envelopes, req.amount_paise, key, deny)
-    if reservation is None:
-        raise deny("this repeat was already paid for", 409)
-
-    reason = (f"repeat purchase: this cart was already paid for in this window; "
-              f"occurrence {occurrence}")
-    approval = state.approvals.open(
-        mandate_id=mid, kind="repurchase", reservation_id=reservation.id,
-        idempotency_key=key, amount_paise=req.amount_paise, cart=req.cart,
-        context=req.context, reason=reason, counterparty=req.counterparty or "",
-        not_after=token.expiry_of(bearer), chain=tuple(bearer.revocation_ids),
-    )
-    entry = state.audit.append(
-        mandate_id=mid, actor=actor, tool="pay", decision=Decision.ESCALATED,
-        reason=reason, context=req.context, amount_paise=req.amount_paise,
-        detail={"approval_id": approval.id, "occurrence": occurrence,
-                "idempotency_key": key[:16],
-                "expires_at": approval.expires_at.isoformat()},
-    )
-    raise HTTPException(202, {
-        "status": "pending_approval",
-        "approval_id": approval.id,
-        "reason": reason,
-        "occurrence": occurrence,
-        "expires_at": approval.expires_at.isoformat(),
-        "audit_seq": entry.seq,
-    })
-
-
 def _settle(
     *, mandate_id: str, reservation_id: str, idempotency_key: str, amount_paise: int,
-    context: str, detail: dict[str, Any], counterparty: str | None = None,
+    context: str, detail: dict[str, Any], counterparty: str | None = None, actor: str = "",
 ) -> dict[str, Any]:
     """Charge, settle and record. Shared by /pay and an approved escalation.
 
@@ -1891,7 +2042,7 @@ def _settle(
         return settlement.charge(state, settlement.Payment(
             mandate_id=mandate_id, reservation_id=reservation_id,
             idempotency_key=idempotency_key, amount_paise=amount_paise, context=context,
-            counterparty=counterparty or "", detail=detail))
+            counterparty=counterparty or "", actor=actor or "unknown", detail=detail))
     except settlement.Refused as exc:
         raise HTTPException(502, {"denied": exc.reason, "audit_seq": exc.audit_seq}) from exc
     except settlement.Unsettled as exc:
@@ -1928,35 +2079,13 @@ def payout(request: Request, req: Annotated[PayoutRequest, Body()]) -> dict[str,
     """
     if req.aip_token:
         request.state.a2a_token = req.aip_token
-    raw = bearer_token(request)
-
-    mid = "unknown"
-
-    def deny(reason: str, status: int) -> HTTPException:
-        if mid == "unknown":
-            return _turn_away(reason, status, tool="payout", context=req.context,
-                              amount_paise=req.amount_paise, detail={"account": req.account})
-        entry = state.audit.append(
-            mandate_id=mid, actor="unknown", tool="payout",
-            decision=Decision.DENIED, reason=reason, context=req.context,
-            amount_paise=req.amount_paise, detail={"account": req.account},
-        )
-        return HTTPException(status, {"denied": reason, "audit_seq": entry.seq})
-
+    caller, deny = _identify(bearer_token(request), tool="payout", context=req.context,
+                             amount_paise=req.amount_paise, detail={"account": req.account})
+    _note_claimed_depth(caller, req.depth, tool="payout", context=req.context)
     try:
-        bearer = token.deserialize(raw, state.keys.verify_with)
-    except token.Forged as exc:
-        raise deny(f"forged token: {exc}", 401) from exc
-
-    mid = token.mandate_id(bearer)
-
-    if not req.context.strip():
-        raise deny("empty context", 400)
-
-    depth = _depth(bearer, req.depth, mid=mid, tool="payout", context=req.context)
-    op = Operation("payout", req.amount_paise, depth=depth, at=datetime.now(timezone.utc))
-    try:
-        token.verify(bearer, op)
+        token.verify(caller.bearer, Operation(
+            "payout", req.amount_paise, depth=caller.chain.depth,
+            payee=(caller.chain.payees or ("",))[0], at=datetime.now(timezone.utc)))
     except token.Denied as exc:
         raise deny("scope never granted: no block in this chain permits payout", 403) from exc
 
@@ -1970,6 +2099,9 @@ class ApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: str = Field(pattern="^(approve|deny)$")
+    digest: str | None = Field(
+        default=None, max_length=64,
+        description="What was decided on, from GET /approvals. A yes needs it.")
     by: str = Field(default="human", min_length=1, max_length=100)
     note: str = Field(default="", max_length=500)
 
@@ -2017,7 +2149,8 @@ def sign_in(request: Request) -> Response:
     here = request.url.hostname in ("localhost", "127.0.0.1", "::1", "testserver")
     response = JSONResponse({"signed_in": True, "needed": not DEMO_TOKEN})
     response.set_cookie(
-        access.COOKIE, state.sessions.open(_operator_credential()),
+        access.COOKIE,
+        state.sessions.open(request.state.operator, _operators()[request.state.operator]),
         max_age=int(access.Sessions.LIFETIME.total_seconds()), path="/",
         httponly=True, samesite="strict",
         # Plain http is for this machine only. Anywhere else the browser will not
@@ -2060,9 +2193,19 @@ def recheck_unsettled(request: Request) -> dict[str, int]:
 
 @app.get("/approvals")
 def list_approvals() -> dict[str, Any]:
-    """Payments waiting on a person."""
+    """What is waiting on a person, with what a person needs to decide it.
+
+    The amount, who is paid, what we know of them, what was authorised and what is
+    left come from us. The monitor's reason and the agent's claim are there too,
+    under their own names. The payee was missing altogether, and the console did
+    not show the cart, so the one thing to go on was the agent's own account.
+    """
     _sweep_expired()
-    return {"pending": [a.summary() for a in state.approvals.pending()]}
+    return {"pending": [
+        {**a.summary(), "payee_record": _counterparty_history(a.counterparty),
+         "purpose": state.intents.get(a.mandate_id, "") if a.kind != "policy" else "",
+         "mandate": _ledger_or_none(a.mandate_id) if a.kind != "policy" else None}
+        for a in state.approvals.pending()]}
 
 
 @app.post("/approvals/{approval_id}")
@@ -2088,9 +2231,21 @@ def decide_approval(request: Request, approval_id: str,
         raise HTTPException(404, str(exc)) from exc
 
     approved = req.decision == "approve"
+    by = _who_decided(request, req.by)
+    if approved and req.digest != approval.digest:
+        entry = state.audit.append(
+            mandate_id=approval.mandate_id, actor=by, tool="approve", decision=Decision.DENIED,
+            reason="the yes was not for what is waiting", context=approval.context,
+            amount_paise=approval.amount_paise,
+            detail={"approval_id": approval.id, "sent": (req.digest or "")[:64],
+                    "waiting": approval.digest})
+        raise HTTPException(409, {
+            "denied": "that is not what is waiting. Look at it again",
+            "hint": "send back the digest that GET /approvals shows for it",
+            "audit_seq": entry.seq})
     try:
         approval = state.approvals.resolve(
-            approval_id, approved=approved, by=req.by, note=req.note
+            approval_id, approved=approved, by=by, note=req.note
         )
     except AlreadyResolved as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -2099,14 +2254,14 @@ def decide_approval(request: Request, approval_id: str,
     # waits, so a denial simply leaves it inert - there is no budget to release.
     if approval.kind == "policy":
         entry = state.audit.append(
-            mandate_id=approval.mandate_id, actor=req.by, tool="standing",
+            mandate_id=approval.mandate_id, actor=by, tool="standing",
             decision=Decision.ALLOWED if approved else Decision.DENIED,
-            reason=f"policy {'approved' if approved else 'refused'} by {req.by}",
+            reason=f"policy {'approved' if approved else 'refused'} by {by}",
             context=approval.context, amount_paise=approval.amount_paise,
             detail={"approval_id": approval.id, "standing_order": approval.subject_id},
         )
         if approved:
-            state.memory.approve(approval.subject_id, by=req.by)
+            state.memory.approve(approval.subject_id, by=by)
         return {
             "approval_id": approval.id, "kind": "policy",
             "status": "approved" if approved else "denied",
@@ -2117,15 +2272,22 @@ def decide_approval(request: Request, approval_id: str,
         _release(approval.reservation_id)
         state.replays.forget(approval.idempotency_key)
         entry = state.audit.append(
-            mandate_id=approval.mandate_id, actor=req.by, tool="pay",
-            decision=Decision.DENIED, reason=f"refused by {req.by}: {req.note}"[:160],
+            mandate_id=approval.mandate_id, actor=by, tool="pay",
+            decision=Decision.DENIED, reason=f"refused by {by}: {req.note}"[:160],
             context=approval.context, amount_paise=approval.amount_paise,
             detail={"approval_id": approval.id},
         )
         # The strongest signal in the book: not a rule, not a model - a person
         # looked at this counterparty and said no.
         _flag(approval.counterparty, counterparties.VETOED)
-        return {"approval_id": approval.id, "status": "denied", "audit_seq": entry.seq}
+        return {"approval_id": approval.id, "status": "denied", "audit_seq": entry.seq,
+                "mandate_stopped": _remember_refusal(approval, by)}
+
+    stopped = state.revocations.find(approval.chain) if approval.chain else None
+    if stopped:
+        # Withdrawn in the same moment as the yes.
+        _release(approval.reservation_id)
+        raise HTTPException(409, {"denied": f"this authority was stopped: {stopped.reason}"})
 
     # Why this payment stopped, recorded as what it actually was. A repeat
     # purchase was held because it was a repeat, not because the monitor
@@ -2135,13 +2297,38 @@ def decide_approval(request: Request, approval_id: str,
     result = _settle(
         mandate_id=approval.mandate_id, reservation_id=approval.reservation_id,
         idempotency_key=approval.idempotency_key, amount_paise=approval.amount_paise,
-        context=approval.context, counterparty=approval.counterparty,
-        detail={"approval_id": approval.id, "approved_by": req.by,
+        context=approval.context, counterparty=approval.counterparty, actor=approval.agent,
+        detail={"approval_id": approval.id, "approved_by": by, "digest": approval.digest,
+                "payee": approval.counterparty, "cart": approval.cart,
+                "token": approval.chain[-1][:32] if approval.chain else "",
+                "requested_paise": approval.requested_paise or approval.amount_paise,
                 "held_by": held_by, "monitor_reason": approval.reason,
                 "monitor": {"escalate": "escalate", "unjudged": "unavailable"}.get(
                     held_by, "not-consulted")},
     )
+    # A person has now seen where this mandate stands. Counting starts again.
+    put(state.records, "unseen", approval.mandate_id, {"paise": 0})
     return {"approval_id": approval.id, "status": "approved", **result}
+
+
+def _remember_refusal(approval: PendingApproval, by: str) -> bool:
+    """Make a no last. Returns whether it was the one that stopped the mandate.
+
+    The exact payment is not asked about again under this mandate. The same cart
+    at another price goes back to a person whatever the monitor thinks. And an
+    agent that has been told no three times has its answer.
+    """
+    no = {"by": by, "at": datetime.now(timezone.utc).isoformat()}
+    put(state.records, "refused", approval.idempotency_key, no)
+    put(state.records, "refused", derive_key(
+        mandate_id=approval.mandate_id, tool="refused", payload=approval.cart), no)
+    count = state.records.update(
+        "refusals", approval.mandate_id, lambda row: {"n": (row["n"] if row else 0) + 1})
+    if count is None or count["n"] < REFUSALS_BEFORE_STOP:
+        return False
+    _stop(approval.mandate_id, mandate_id=approval.mandate_id, by="gateway",
+          reason=f"a person refused {count['n']} payments under it")
+    return True
 
 
 class PublishRequest(BaseModel):
@@ -2229,13 +2416,14 @@ class StandingRequest(BaseModel):
 
 
 @app.post("/standing")
-def register_standing_policy(req: StandingRequest) -> dict[str, Any]:
+def register_standing_policy(request: Request, req: StandingRequest) -> dict[str, Any]:
     """Draft a standing policy. It does nothing until a person approves it.
 
     A standing instruction turns one sentence into recurring authority, and does
     so in the one mode where nobody is watching. So it enters the same approvals
     queue a paused payment does, and waits.
     """
+    require_operator(request, tool="standing", context=req.instruction)
     from agent.nodes import establish
 
     try:
@@ -2494,6 +2682,8 @@ def incident(audit_seq: int) -> dict[str, Any]:
             "skipped": "monitoring was switched off for this run",
             "unconfigured": "no monitor existed; this was NOT reviewed",
             "unavailable": "a monitor was asked and gave no answer; it has NOT reviewed this",
+            "fallback": "only a stand-in model saw this, and nobody has measured it as a "
+                        "judge; treat it as NOT reviewed",
             "not-consulted": "held for another reason; no monitor judged it",
         }.get(verdict, "no verdict was recorded against this payment"),
     }

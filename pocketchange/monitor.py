@@ -40,7 +40,7 @@ import json
 import math
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Protocol
 
@@ -60,9 +60,12 @@ class Judgement:
     confidence: float = 0.0
     suggested_amount_paise: int | None = None
     # Why there is no judgement here, if there is none: "unavailable" when the
-    # monitor could not be reached, "unreadable" when its reply made no sense.
-    # Without this, both arrived as an ALLOW and were recorded as one.
+    # monitor could not be reached, "unreadable" when its reply made no sense,
+    # "fallback" when only a stand-in model saw it and had no objection. Without
+    # this, all of them arrived as an ALLOW and were recorded as one.
     missing: str = ""
+    # Which model said so. The stand-ins used to answer without a trace.
+    judge: str = ""
 
     @property
     def blocks(self) -> bool:
@@ -221,7 +224,7 @@ class GeminiMonitor:
                 # The timeout was stored and never passed on, so a model that
                 # hung would hold the payment, and its budget, for good.
                 "http_options": {"timeout": int(self.timeout * 1000)}})
-            return _parse(response.text)
+            return replace(_parse(response.text), judge=f"{_flavour}:{model}")
         except Exception as exc:  # noqa: BLE001
             # Before failing open, ask somewhere else.
             #
@@ -233,9 +236,17 @@ class GeminiMonitor:
             # provider is down.
             from . import providers
 
+            #
+            # A stand-in may stop a payment. It may not wave one through as if the
+            # monitor had: nobody has measured these models as judges, and whoever
+            # can use up the first model's quota gets to choose the second. Its
+            # "allow" counts as no judgement.
             try:
-                _, raw = providers.json_chat(prompt, max_tokens=400, timeout=20.0)
-                return _parse(raw)
+                name, raw = providers.json_chat(prompt, max_tokens=400, timeout=20.0)
+                second = _parse(raw)
+                if not second.missing:
+                    allowed = second.verdict is Verdict.ALLOW
+                    return replace(second, judge=name, missing="fallback" if allowed else "")
             except Exception:  # noqa: BLE001
                 pass
             # Fail OPEN, not closed - and this is a real trade-off, not an

@@ -1,4 +1,4 @@
-"""Capability tokens: mint, attenuate, verify.
+"""Capability tokens: mint, attenuate, read, verify.
 
 The spike (spike/biscuit_chain.py) proved this works. This is the same idea made
 reusable, plus the one thing the spike did not need: a stable identifier for the
@@ -9,28 +9,36 @@ Three properties everything else depends on:
   * A token is an append-only stack of blocks, each cryptographically chained.
   * Verification requires every check in every block to pass.
   * Therefore authority can be narrowed by any holder, and widened by none.
+
+And one it took a review to add. The signatures say who wrote a block and that it
+was not changed. They say nothing about what it contains, and any holder can
+append one. So a token is read, strictly, before it is evaluated: every block
+must be exactly what attenuate() writes, or nothing in it is believed or run.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from biscuit_auth import (
     AuthorizationError,
     AuthorizerBuilder,
-    KeyPair,
     Biscuit,
     BiscuitBuilder,
     BiscuitValidationError,
     BlockBuilder,
+    KeyPair,
     PrivateKey,
     PublicKey,
 )
 
+from . import policy
 from .identity import Identity
-from .policy import AUTHORITY, AUTHORIZER, DELEGATION, DELEGATION_WITH_EXPIRY, Grant, Operation
+from .policy import Grant, Operation, canonical_name
 
 
 class TokenError(Exception):
@@ -47,15 +55,41 @@ class Forged(TokenError):
 
 
 class Denied(TokenError):
-    """The token is genuine, but does not authorise this operation."""
+    """The token is genuine, but does not authorise this operation.
+
+    `why` is for people and is made only of our own words. The library's message
+    quotes the block that refused, and the agent wrote that.
+    """
+
+    def __init__(self, message: str, why: str = "") -> None:
+        super().__init__(message)
+        self.why = why or message
 
 
-# A holder can append any Datalog it likes, so working out the answer has to be
-# bounded. Biscuit's own bound is one millisecond of wall clock, which a real
-# token passes easily and a busy machine does not: valid payments were being
-# refused at random under load. This is a bound on hostile tokens again, and the
-# limits on facts and iterations stay as they were.
+_RULES = {
+    "budget": "it is over this token's budget",
+    "tool": "this token does not cover that",
+    "payee": "this token does not allow paying them",
+    "depth": "it has been handed on too many times",
+    "time": "it has expired",
+}
+_FAILED_CHECK = re.compile(r"in block n\D{0,2}\d+: check if (\w+)\(")
+
+
+def _why(exc: AuthorizationError) -> str:
+    failed = dict.fromkeys(_FAILED_CHECK.findall(str(exc)))
+    return "; ".join(_RULES[rule] for rule in failed if rule in _RULES) \
+        or "its checks could not be passed"
+
+
+# Working out an answer is bounded. Biscuit's own bound is one millisecond of
+# wall clock, which a real token passes easily and a busy machine does not:
+# valid payments were being refused at random under load. What bounds a hostile
+# token is that only the few check shapes in policy.py are ever evaluated.
 MAX_CHECK_TIME = timedelta(milliseconds=250)
+
+
+# --- writing -------------------------------------------------------------------
 
 
 def mint(
@@ -65,33 +99,57 @@ def mint(
     max_depth: int = 3,
     expires: datetime,
     key_id: int | None = None,
+    tools: tuple[str, ...] | None = None,
+    payees: tuple[str, ...] | None = None,
+    holder: bytes | None = None,
+    purpose: str | None = None,
+    approve_above_paise: int | None = None,
 ) -> Biscuit:
     """Create the root authority - the token the human principal signs.
 
     The checks written here are the outer limits. Nothing appended later can
-    loosen them, so this is the only place a ceiling can be set. `key_id` says
-    which root key signed it, so the key can be replaced while this lives.
+    loosen them, so this is the only place a ceiling can be set.
+
+    `key_id` says which root key signed it, so the key can be replaced while this
+    lives. `purpose` is kept as a hash: it ties the words the person used to the
+    authority they gave, without putting them in every request. From
+    `approve_above_paise` on, a person is asked whatever anything else says. Both
+    are in this block and read from nowhere else, so a holder cannot restate them.
     """
     if expires.tzinfo is None:
         raise ValueError("expires must be timezone-aware; use timezone.utc")
     if max_depth < 1:
         raise ValueError(f"max_depth must be at least 1, got {max_depth}")
+    # Validated the way a delegation is, so the two cannot disagree on a limit.
+    terms = Grant(tools or policy.MANDATE_TOOLS, budget_paise, payees=payees, holder=holder)
 
-    builder = BiscuitBuilder(
-        AUTHORITY,
-        {
-            "identity": identity.aip_id,
-            "max_depth": max_depth,
-            "budget": budget_paise,
-            "expires": expires,
-        },
-    )
+    params: dict[str, object] = {
+        "identity": policy.plain_name(identity.aip_id), "max_depth": max_depth,
+        "budget": budget_paise, "expires": expires}
+    if tools is not None:
+        params["tools"] = list(terms.tools)
+    if terms.payees is not None:
+        params["payees"] = list(terms.payees)
+    if holder is not None:
+        params["holder"] = holder
+    if purpose is not None:
+        params["purpose"] = purpose_hash(purpose)
+    if approve_above_paise is not None:
+        params["approve_above"] = approve_above_paise
+    builder = BiscuitBuilder(policy.authority_source(
+        tools=tools is not None, payees=payees is not None, holder=holder is not None,
+        purpose=purpose is not None, approve_above=approve_above_paise is not None), params)
     if key_id is not None:
         builder.set_root_key_id(key_id)
     return builder.build(identity.private_key)
 
 
-def attenuate(token: Biscuit, *, to: Identity | str, grant: Grant, context: str) -> Biscuit:
+def purpose_hash(purpose: str) -> bytes:
+    return hashlib.sha256(purpose.encode("utf-8", "surrogatepass")).digest()
+
+
+def attenuate(token: Biscuit, *, to: Identity | str, grant: Grant, context: str,
+              signer: KeyPair | None = None) -> Biscuit:
     """Hand narrower authority onward. Returns a new token; the original stands.
 
     `context` is AIP's mandatory non-empty field - the delegator states *why*.
@@ -99,23 +157,156 @@ def attenuate(token: Biscuit, *, to: Identity | str, grant: Grant, context: str)
     semantic monitor reads when deciding whether an action matches its stated
     reason. A blank one would make both worthless, so it is refused here rather
     than tolerated and ignored.
+
+    `signer` is the delegator's own key. It is needed when the token being
+    narrowed was made out to a holder, because only that holder may hand it on.
     """
-    if not context.strip():
+    reason = policy.plain_text(context)
+    if not reason:
         raise ValueError("AIP requires a non-empty context on every delegation block")
 
-    delegate_id = to.aip_id if isinstance(to, Identity) else to
     params: dict[str, object] = {
-        "delegate": delegate_id,
-        "context": context.strip(),
+        "delegate": policy.plain_name(to.aip_id if isinstance(to, Identity) else to),
+        "context": reason,
         "tools": list(grant.tools),
         "budget": grant.budget_paise,
     }
-    source = DELEGATION
     if grant.expires is not None:
-        source = DELEGATION_WITH_EXPIRY
         params["expires"] = grant.expires
+    if grant.payees is not None:
+        params["payees"] = list(grant.payees)
+    if grant.holder is not None:
+        params["holder"] = grant.holder
+    block = BlockBuilder(policy.delegation_source(grant), params)
+    if signer is None:
+        return token.append(block)
+    signed = token.third_party_request().create_block(signer.private_key, block)
+    return token.append_third_party(signer.public_key, signed)
 
-    return token.append(BlockBuilder(source, params))
+
+# --- reading -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Link:
+    """One block, as written. The first is the person's; each later one is a
+    delegation by whoever held the token before it."""
+
+    id: str                              # its revocation id, which nobody can choose
+    name: str
+    context: str
+    tools: tuple[str, ...] | None        # None: the block does not limit them
+    budget_paise: int
+    payees: tuple[str, ...] | None
+    expires: datetime | None
+    holder: bytes | None                 # the key this was made out to
+    signed_by: bytes | None              # the key that added it, if it was signed
+
+
+@dataclass(frozen=True)
+class Chain:
+    """A whole token, read."""
+
+    root: Link
+    links: tuple[Link, ...]
+    purpose: bytes | None = None
+    approve_above_paise: int | None = None
+
+    @property
+    def all(self) -> tuple[Link, ...]:
+        return (self.root, *self.links)
+
+    @property
+    def leaf(self) -> Link:
+        return self.all[-1]
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(link.id for link in self.all)
+
+    @property
+    def depth(self) -> int:
+        """How many delegations deep. Counted from signed blocks, never claimed."""
+        return len(self.links)
+
+    @property
+    def expires(self) -> datetime | None:
+        """When it stops working: the earliest of all, not the last one stated."""
+        return min((link.expires for link in self.all if link.expires), default=None)
+
+    @property
+    def payees(self) -> tuple[str, ...] | None:
+        """Who may be paid, after every block has had its say. None: anyone."""
+        lists = [link.payees for link in self.all if link.payees is not None]
+        if not lists:
+            return None
+        return tuple(name for name in lists[0] if all(name in other for other in lists[1:]))
+
+    @property
+    def envelopes(self) -> list[tuple[str, int]]:
+        """(ledger id, cap) for every delegated budget this token spends under.
+
+        Biscuit checks a budget against ONE payment, so a sub-payer capped at a
+        seller's Rs 10 subtotal could pay Rs 10, then Rs 10 again with another
+        cart, until the whole mandate was gone. Each block is therefore also an
+        account in the ledger, under an id nobody can choose, and a payment holds
+        against the mandate and every one of these at once.
+        """
+        return [(f"envelope:{link.id}", link.budget_paise) for link in self.links]
+
+    @property
+    def hands_on(self) -> bool:
+        """Was this given the right to delegate? Then it may not spend.
+
+        Attenuation is monotonic: whatever a child may do, its parent may too. So
+        a token that can hand out `pay` can always exercise it, and the chain has
+        no way to say "may grant X without being able to do X". The gateway says
+        it instead, from the signed list of tools. It used to go by a name with
+        /broker in it, and any other name was enough to get past.
+
+        It is a rule, not cryptography, and it has a limit worth knowing: whoever
+        may hand on `pay` can hand it to itself under another name. What it
+        cannot do is go past the budget it was given.
+        """
+        return bool(self.links) and "delegate" in (self.leaf.tools or ())
+
+
+def read(token: Biscuit) -> Chain:
+    """Every block, as its exact fields. Refuses a token holding anything else.
+
+    Nothing here evaluates the token. That is the point: it is decided whether
+    the blocks are ones we write before any of them is run.
+    """
+    ids = token.revocation_ids  # a property, not a method
+    blocks = []
+    for index in range(token.block_count()):
+        pattern = policy.DELEGATION_READ if index else policy.AUTHORITY_READ
+        found = pattern.fullmatch(token.block_source(index) or "")
+        if found is None:
+            raise Denied(f"block {index} is not one this gateway reads")
+        part = found.groupdict()
+        try:
+            expires = (datetime.fromisoformat(part["expires"].replace("Z", "+00:00"))
+                       if part["expires"] else None)
+        except ValueError:
+            raise Denied(f"block {index} has an expiry that is not a time") from None
+        key = token.block_external_key(index) if index else None
+        blocks.append((part, Link(
+            id=ids[index], name=part["name"], context=part.get("context") or "",
+            tools=policy.read_list(part["tools"]), budget_paise=int(part["budget"]),
+            payees=policy.read_list(part["payees"]), expires=expires,
+            holder=bytes.fromhex(part["holder"]) if part["holder"] else None,
+            signed_by=bytes(key.to_bytes()) if key is not None else None)))
+
+    first = blocks[0][0]
+    chain = Chain(
+        root=blocks[0][1], links=tuple(link for _, link in blocks[1:]),
+        purpose=bytes.fromhex(first["purpose"]) if first["purpose"] else None,
+        approve_above_paise=int(first["approve_above"]) if first["approve_above"] else None)
+    for index, link in enumerate(chain.links[:-1], start=1):
+        if "delegate" not in (link.tools or ()):
+            raise Denied(f"block {index + 1} was added by somebody who may not delegate")
+    return chain
 
 
 def verify(token: Biscuit, op: Operation) -> None:
@@ -125,11 +316,11 @@ def verify(token: Biscuit, op: Operation) -> None:
     return value that does not exist, so a denial cannot be silently treated as
     permission - it stops execution instead.
     """
+    read(token)
     at = op.at or datetime.now(timezone.utc)
-    builder = AuthorizerBuilder(
-        AUTHORIZER,
-        {"tool": op.tool, "amount": op.amount_paise, "depth": op.depth, "at": at},
-    )
+    builder = AuthorizerBuilder(policy.AUTHORIZER, {
+        "tool": op.tool, "amount": op.amount_paise, "depth": op.depth, "at": at,
+        "payee": canonical_name(op.payee)})
     limits = builder.limits()
     limits.max_time = MAX_CHECK_TIME
     builder.set_limits(limits)
@@ -138,7 +329,8 @@ def verify(token: Biscuit, op: Operation) -> None:
         # refusal too, and it used to surface as a server error.
         builder.build(token).authorize()
     except AuthorizationError as exc:
-        raise Denied(f"{op.tool} for {op.amount_paise}p at depth {op.depth}: {exc}") from exc
+        raise Denied(f"{op.tool} for {op.amount_paise}p at depth {op.depth}: {exc}",
+                     _why(exc)) from exc
 
 
 def serialize(token: Biscuit) -> str:
@@ -182,7 +374,7 @@ def mandate_id(token: Biscuit) -> str:
     it each branch would get its own fresh allowance and the cap would mean
     nothing.
     """
-    ids = token.revocation_ids  # a property, not a method
+    ids = token.revocation_ids
     if not ids:
         raise TokenError("token has no blocks")
     return ids[0]
@@ -194,76 +386,13 @@ def depth_of(token: Biscuit) -> int:
     Block 0 is the authority; every attenuation appends exactly one more. Blocks
     cannot be removed without breaking the signature chain, so this number is as
     trustworthy as the token itself.
-
-    That distinction is the whole point. The depth check in AUTHORITY reads a
-    `depth($d)` fact supplied by the authorizer, and until now the gateway took
-    that number from the request body - so the agent being depth-limited was the
-    one filling in its own depth. At two layers the budget checks masked it. In a
-    funnel that recurses eight deep, depth is a primary bound, and a bound the
-    caller supplies is not a bound at all.
     """
     return token.block_count() - 1
 
 
-_TIME_CHECK = re.compile(r"^check if time\(\$t\), \$t <= (\S+);$", re.MULTILINE)
-
-
-def expiry_of(token: Biscuit) -> datetime | None:
-    """When this token stops working, which is its earliest expiry, not its last.
-
-    The printed source of a block does not escape text, so a name or a reason
-    with a line break in it can look like a check. Taking the minimum makes that
-    harmless: a made-up line can end a token sooner, never later.
-    """
-    found = []
-    for index in range(token.block_count()):
-        for stamp in _TIME_CHECK.findall(token.block_source(index) or ""):
-            try:
-                found.append(datetime.fromisoformat(stamp.replace("Z", "+00:00")))
-            except ValueError:
-                continue
-    return min(found) if found else None
-
-
-BROKER_MARKER = "/broker"
-
-
-def terminal_delegate(token: Biscuit) -> str | None:
-    """Who the most recent block delegated to, if anyone.
-
-    Read from the block's own Datalog source, so it reflects what was actually
-    signed rather than what a caller claims.
-    """
-    count = token.block_count()
-    if count < 2:
-        return None
-    source = token.block_source(count - 1) or ""
-    for line in source.splitlines():
-        line = line.strip()
-        if line.startswith("delegate("):
-            return line[len('delegate("'):].rstrip(');').rstrip('"')
-    return None
-
-
 def is_broker(token: Biscuit) -> bool:
-    """Is this token held by a broker - something that may grant but not spend?
-
-    IMPORTANT, and worth being precise about because it is the one place this
-    system leans on policy rather than cryptography.
-
-    Attenuation is monotonic: every authority a child holds, its parent held. So
-    a token that can confer `pay` can also exercise `pay`. There is no way to
-    express "may grant X without being able to do X" in the chain itself - proved
-    directly: a broker scoped to ["delegate"] produces children that cannot pay,
-    and one scoped to ["delegate","pay"] can pay itself.
-
-    The bounded sub-mandates ARE cryptographic - a sub-payer capped at one
-    seller's subtotal cannot exceed it no matter what. The broker/payer
-    separation is NOT; it is enforced here, at the gateway, by identity. A
-    compromised gateway loses this property. A compromised agent does not.
-    """
-    delegate = terminal_delegate(token)
-    return bool(delegate and BROKER_MARKER in delegate)
+    """May this hand authority on, and therefore not spend it? See Chain.hands_on."""
+    return read(token).hands_on
 
 
 def root_key_from(private_key: PrivateKey) -> PublicKey:

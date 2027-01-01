@@ -45,6 +45,14 @@ def test_all_comes_back_in_key_order(records):
     assert [k for k, _ in records.all("audit")] == ["000001", "000002", "000003"]
 
 
+def test_several_at_once_returns_those_that_exist(records):
+    for key in ("a", "b/c"):
+        put(records, "revoked", key, {"k": key})
+    put(records, "other", "d", {"k": "d"})
+    assert records.get_all("revoked", ["a", "b/c", "d", "e"]) == {"a": {"k": "a"}, "b/c": {"k": "b/c"}}
+    assert records.get_all("revoked", []) == {}
+
+
 def test_update_sees_the_current_value_and_returning_none_deletes(records):
     assert records.update("n", "k", lambda v: {"n": (v or {"n": 0})["n"] + 1}) == {"n": 1}
     assert records.update("n", "k", lambda v: {"n": v["n"] + 1}) == {"n": 2}
