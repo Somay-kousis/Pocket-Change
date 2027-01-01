@@ -28,6 +28,7 @@ where 1.9.0 is greater than 1.10.0.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
@@ -110,6 +111,7 @@ class AgentRegistry:
 
     def __init__(self, records: Records | None = None) -> None:
         self._records = records if records is not None else MemoryRecords()
+        self._publishing = threading.Lock()
 
     def _all(self) -> list[AgentCard]:
         """Every card, in the order they were published."""
@@ -125,13 +127,18 @@ class AgentRegistry:
         """
         if one_spelling(card.identity) != card.identity or not card.identity.startswith("aip:"):
             raise ValueError("a card is for an agent, named aip:web:... or aip:key:...")
-        seq = 1 + max((row["seq"] for _, row in self._records.all(self.KIND)), default=0)
-        try:
-            create(self._records, self.KIND, card.ref, {**_as_row(card), "seq": seq})
-        except RecordExists as exc:
-            raise RegistryError(
-                f"{card.ref} is already published; publish a new version instead") from exc
+        with self._publishing:                   # two at once got the same number
+            seq = 1 + max((row["seq"] for _, row in self._records.all(self.KIND)), default=0)
+            try:
+                create(self._records, self.KIND, card.ref, {**_as_row(card), "seq": seq})
+            except RecordExists as exc:
+                raise RegistryError(
+                    f"{card.ref} is already published; publish a new version instead") from exc
         return card
+
+    def is_withdrawn(self, name: str) -> bool:
+        cards = [c for c in self._all() if c.name == name]
+        return bool(cards) and not any(c.approved for c in cards)
 
     def withdraw(self, name: str) -> list[AgentCard]:
         """Take an agent out of service. Every version of it, at once.

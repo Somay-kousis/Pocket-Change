@@ -91,7 +91,9 @@ test('with nobody signed in the recording is shown, called that, with its date',
   // Asking would be refused, and every refusal is one more line in the trail.
   assert.equal(page.asked('GET /audit').length, 0)
   assert.match(page.text('#trace-is'), /^recorded$/i)
-  assert.match(page.text('#trace-from'), /1 January 2027/)
+  // In UTC, or two readers of one page see two dates.
+  const day = new Date(recording.entries[0].at).toUTCString().slice(5, 16).replace(/^0/, '').split(' ')
+  has(page.text('#trace-from'), day[0], day[2], day[1])
   assert.equal(page.lines().length, recording.entries.length)
   for (const [i, entry] of recording.entries.entries()) {
     assert.ok(page.lines()[i].includes(entry.reason), entry.reason)

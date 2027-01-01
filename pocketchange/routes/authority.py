@@ -242,6 +242,7 @@ def freeze(request: Request, req: FreezeRequest) -> dict[str, Any]:
 @router.delete("/freeze")
 def thaw(request: Request) -> dict[str, Any]:
     require_operator(request, tool="freeze")
+    running.state.audit.check()                  # before, or it starts and nobody can see that
     if not running.state.revocations.thaw():
         return {"frozen": False, "audit_seq": None}
     entry = running.state.audit.append(
@@ -280,6 +281,8 @@ def publish_agent(request: Request, req: PublishRequest) -> dict[str, Any]:
     anyone could put an approved card in the catalogue.
     """
     require_operator(request, tool="registry", context=f"publish {req.name}@{req.version}")
+    running.state.audit.check()
+    was_withdrawn = running.state.registry.is_withdrawn(req.name)
     try:
         card = running.state.registry.publish(AgentCard(
             name=req.name, version=req.version, department=req.department,
@@ -292,6 +295,11 @@ def publish_agent(request: Request, req: PublishRequest) -> dict[str, Any]:
         raise HTTPException(422, {"denied": str(exc)}) from exc
     except RegistryError as exc:
         raise HTTPException(409, str(exc)) from exc
+    running.state.audit.append(
+        mandate_id="operator", actor=who_decided(request, "operator"), tool="registry",
+        decision=Decision.ALLOWED, amount_paise=card.max_budget_paise,
+        reason="an agent is in service again" if was_withdrawn else "a card was published",
+        context=card.ref, detail={"identity": card.identity, "tools": list(card.capabilities)})
     return card.summary()
 
 
@@ -342,6 +350,7 @@ def register_standing_policy(request: Request, req: StandingRequest) -> dict[str
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    running.state.audit.check()                  # or the draft is there and the caller told it is not
     running.state.memory.remember(order)
     approval = running.state.approvals.open(
         kind="policy", subject_id=order.id, mandate_id=order.id,
@@ -378,6 +387,7 @@ def stop_standing_policy(request: Request, order_id: str, req: StopPolicyRequest
     require_operator(request, tool="standing", mandate_id=order_id, context=req.reason)
     if order_id not in {o.id for o in policies(None, include_pending=False)}:
         raise HTTPException(404, {"denied": "no such policy is running"})
+    running.state.audit.check()
     running.state.memory.deactivate(order_id)
     entry = running.state.audit.append(
         mandate_id=order_id, actor=who_decided(request, "operator"), tool="standing",

@@ -34,7 +34,7 @@ Change = Callable[[Value | None], Value | None]
 
 
 class StoreUnavailable(Exception):
-    """The store did not answer. Nothing was written."""
+    """The store did not answer. A write may have arrived all the same."""
 
 
 class RecordExists(Exception):

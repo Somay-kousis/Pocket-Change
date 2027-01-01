@@ -406,11 +406,14 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
         "mandate_id": payment.mandate_id, "remaining_paise": remaining,
         "replayed": False, "audit_seq": None, "audit_head": None,
     }
-    # The entry may be there already, when it was the receipt that could not be written.
-    there = next((e.seq for e in books.audit.entries(payment.mandate_id)
-                  if e.reason == "paid" and e.detail.get("order_id") == order_id),
-                 None) if extra.get("recovered") or _took_long(payment) else None
     try:
+        there = None
+        if extra.get("recovered") or _took_long(payment):
+            # The entry may be there already, when it was the receipt that could not be
+            # written, or when the answer to the entry itself was lost.
+            books.audit.check()
+            there = next((e.seq for e in books.audit.entries(payment.mandate_id)
+                          if e.reason == "paid" and e.detail.get("order_id") == order_id), None)
         result["audit_seq"] = there if there is not None else books.audit.append(
             mandate_id=payment.mandate_id, actor=payment.actor, tool="pay",
             decision=Decision.ALLOWED, reason="paid", context=payment.context,

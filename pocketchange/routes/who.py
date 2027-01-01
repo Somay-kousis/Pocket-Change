@@ -244,7 +244,10 @@ def identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
     who, path = chain.leaf.name, chain.path
 
     stopped = running.state.revocations.find(chain.ids)
-    if stopped and not (stopped.id == EVERYTHING and tool == "revoke"):
+    # To stop something again is allowed, for when the first time broke half way. Not with a
+    # token that is itself stopped: there `asked` is the request it is being used for.
+    again = tool == "revoke" and (asked is None or bool(stopped and stopped.id == EVERYTHING))
+    if stopped and not again:
         raise deny(*because_stopped(stopped))
     for link in chain.links:
         # Every name in the chain, not only the newest. A block added offline
@@ -265,11 +268,15 @@ def identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
 
 def because_stopped(stopped: Withdrawal) -> tuple[str, int, dict[str, Any]]:
     """Why, as what, and the detail. Stopped for everybody is ours to lift, and
-    worth asking again about later. Withdrawn is for good."""
-    extra = {"stopped_by": stopped.by, "stopped_block": stopped.id[:32]}
+    worth asking again about later. Withdrawn is for good.
+
+    The reason somebody gave goes in the detail. An agent may stop what it handed out, and
+    its words used to stand in the next entry as if the gateway had said them."""
+    extra = {"stopped_by": stopped.by, "stopped_block": stopped.id[:32],
+             "stopped_because": stopped.reason}
     if stopped.id == EVERYTHING:
         return "everything is stopped on this gateway", 503, extra
-    return f"this authority was stopped: {stopped.reason}", 403, extra
+    return "this authority was stopped", 403, extra
 
 
 # How old a signed request may be, and how far ahead a clock may run.

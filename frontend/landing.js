@@ -48,7 +48,7 @@ export function start() {
 
 function recorded() {
   const day = new Date(recording.entries[0].at)
-    .toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
+    .toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
   draw(recording.entries, 'Recorded', 'One mandate from its signature to its end, recorded on '
     + `${day}. Orders were simulated.`)
 }

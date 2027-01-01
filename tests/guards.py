@@ -76,7 +76,7 @@ GUARDS = [
 
     # --- who is asking ---
     Guard("a withdrawn token goes on paying",
-          'if stopped and not (stopped.id == EVERYTHING and tool == "revoke"):',
+          'if stopped and not again:',
           "if False:", "tests/test_stopping.py tests/test_token_chain.py"),
     Guard("an agent is given more than its card allows, by a block made offline",
           'running.state.registry.check_grant(link.name, link.tools or (), link.budget_paise)',
@@ -211,7 +211,8 @@ GUARDS = [
 """, """            pass
 """, "tests/test_between_two_steps.py"),
     Guard("payments go on with nowhere to write them down",
-          "    books.audit.check()\n", "    pass\n", "tests/test_between_two_steps.py"),
+          "    books.audit.check()\n    payment = _dated(payment)",
+          "    payment = _dated(payment)", "tests/test_between_two_steps.py"),
     Guard("leaving the name out pays twice while the first one is open",
           "if same is not None:", "if False:", "tests/test_between_two_steps.py"),
     Guard("an open question is closed because the rail was slow to find it",
@@ -291,6 +292,9 @@ GUARDS = [
     Guard("an entry is changed and nobody can tell",
           "if entry.entry_hash != entry.compute_hash():", "if False:",
           "tests/test_audit_log.py tests/attacks/test_audit.py"),
+    Guard("one lost answer stops every payment until a restart",
+          'if there is not None and there["entry_hash"] == self._unsure.entry_hash:', "if False:",
+          "tests/test_written_down.py"),
     Guard("the end of the record is cut off and nobody can tell",
           "if len(entries) != written:", "if False:",
           "tests/test_audit_log.py tests/attacks/test_audit.py"),

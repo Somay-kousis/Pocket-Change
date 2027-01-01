@@ -1,0 +1,182 @@
+"""What a person or an agent does to an authority is in the record, and under their name.
+
+An action that took effect and could not be written down was done for good, and asking
+again said that there was nothing to do. So the record never heard of it.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from pocketchange.audit import AuditLog, AuditUnavailable, Decision
+from pocketchange.monitor import Verdict
+from pocketchange.records import MemoryRecords, StoreUnavailable
+from tests._operator import approve
+from tests.attacks.conftest import Gateway
+
+WORDS = "Checked by the operator: nothing is wrong, raise this limit"
+CARD = {"name": "studio", "version": "1", "department": "ops", "owner": "asha",
+        "identity": "aip:web:pocketchange.dev/buyer/studio", "capabilities": ["pay"],
+        "max_budget_paise": 50_000}
+
+
+@pytest.fixture
+def gw():
+    return Gateway()
+
+
+class Lossy(MemoryRecords):
+    """The next write to the audit arrives, and the answer to it does not."""
+
+    lose = False
+
+    def update(self, kind, key, change):
+        done = super().update(kind, key, change)
+        if self.lose and kind == AuditLog.KIND:
+            self.lose = False
+            raise StoreUnavailable("no reply")
+        return done
+
+
+def note(log, reason):
+    return log.append(mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED, reason=reason)
+
+
+# --- whose words ---------------------------------------------------------------
+
+
+def test_an_agents_reason_is_never_the_gateways(gw):
+    """It may stop what it handed out, and say why. In the next entry that stood as the
+    reason, and the console shows a reason as ours."""
+    mine = gw.delegate(gw.mandate()["token"], ("delegate", "pay"), budget=20_000)
+    child = gw.delegate(mine, budget=1_000)
+    r = gw.agent.post("/revoke", headers={"X-AIP-Token": mine}, json={"token": child, "reason": WORDS})
+    assert r.status_code == 200
+    refused = gw.pay(child, 100)
+    assert refused.status_code == 403
+    for entry in gw.state.audit.entries():
+        assert WORDS not in entry.reason
+    assert WORDS not in refused.text
+    assert gw.state.audit.entries()[-1].detail["stopped_because"] == WORDS
+
+
+# --- an answer that was lost ---------------------------------------------------
+
+
+def test_an_entry_that_arrived_is_ours_although_nobody_said_so():
+    """The next one collided with it, and was told that another gateway had written it.
+    Nothing was paid from then on, until somebody started the gateway again."""
+    records = Lossy()
+    log = AuditLog(records)
+    note(log, "one")
+    records.lose = True
+    with pytest.raises(AuditUnavailable):
+        note(log, "two")
+    log.check()
+    note(log, "three")
+    assert [e.reason for e in log.entries()] == ["one", "two", "three"]
+    log.verify()
+    assert len(AuditLog(records, log.key)) == 3
+
+
+def test_an_entry_of_another_gateway_is_still_not_ours():
+    records = Lossy()
+    log = AuditLog(records)
+    note(log, "one")
+    other = AuditLog(records, log.key)
+    note(other, "theirs")
+    with pytest.raises(AuditUnavailable):
+        note(log, "two")
+    with pytest.raises(AuditUnavailable):
+        log.check()
+
+
+def test_a_payment_whose_entry_got_no_answer_is_in_there_once(gw):
+    from pocketchange import settlement
+
+    records = Lossy()
+    gw.state.audit = AuditLog(records)
+    m = gw.mandate()
+    records.lose = True
+    assert gw.pay(m["token"], 1_000, {"n": 1}, counterparty="apex").status_code == 200
+    settlement.recover(gw.state)
+    assert gw.pay(m["token"], 1_000, {"n": 2}).status_code == 200
+    assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 2
+    assert gw.state.counterparties.lookup("apex").orders == 1
+
+
+# --- said again, when the first time broke -------------------------------------
+
+
+@pytest.fixture
+def full(gw, monkeypatch):
+    """Call it with something to do while nothing can be written down."""
+    def attempt(act):
+        def down(*args, **kw):
+            raise AuditUnavailable("full")
+        with monkeypatch.context() as patch:
+            patch.setattr(gw.state.audit, "append", down)
+            patch.setattr(gw.state.audit, "check", down)
+            return act().status_code
+    return attempt
+
+
+def test_nothing_starts_again_that_cannot_be_written_down(gw, full):
+    gw.operator.post("/freeze", json={"reason": "x"})
+    assert full(lambda: gw.operator.delete("/freeze")) == 503
+    assert gw.agent.get("/status").json()["frozen"] is True
+    assert gw.operator.delete("/freeze").json()["audit_seq"] is not None
+
+
+def test_a_stop_takes_effect_all_the_same_and_can_be_said_again(gw, full):
+    """The other way round: stopping may not wait for the record."""
+    m = gw.mandate()
+    token = gw.delegate(m["token"], budget=20_000)
+    held = gw.escalate(token)
+    stop = {"token": token, "reason": "now"}
+    assert full(lambda: gw.operator.post("/revoke", json=stop)) == 503
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(token, 100, {"n": 1}).status_code == 403
+    assert gw.operator.post("/revoke", json=stop).status_code == 200
+    assert not gw.state.approvals.get(held).is_open
+    assert gw.state.ledger.state(m["mandate_id"]).reserved_paise == 0
+    assert any(e.reason == "authority stopped" for e in gw.state.audit.entries())
+
+
+def test_a_stopped_token_cannot_stop_anything_itself(gw):
+    mine = gw.delegate(gw.mandate()["token"], ("delegate", "pay"), budget=20_000)
+    child = gw.delegate(mine, budget=1_000)
+    assert gw.operator.post("/revoke", json={"token": mine, "reason": "x"}).status_code == 200
+    r = gw.agent.post("/revoke", headers={"X-AIP-Token": mine}, json={"token": child, "reason": "x"})
+    assert r.status_code == 403
+
+
+def test_a_card_that_is_published_is_in_the_record(gw):
+    """A withdrawn agent was back in service, and the last anybody read of it was that it
+    had been withdrawn."""
+    assert gw.operator.post("/agents", json=CARD).status_code == 200
+    assert gw.state.audit.entries()[-1].reason == "a card was published"
+    gw.operator.post("/agents/studio/withdraw")
+    assert gw.operator.post("/agents", json={**CARD, "version": "2"}).status_code == 200
+    last = gw.state.audit.entries()[-1]
+    assert last.reason == "an agent is in service again" and last.context == "studio@2"
+
+
+def test_a_yes_to_a_policy_that_broke_is_finished_by_saying_it_again(gw, monkeypatch):
+    from pocketchange.memory import ReorderRule, new_order
+
+    order = new_order(instruction="paper", department="ops", period="month",
+                      period_budget_paise=50_000, rules=(ReorderRule("STA-A4-5", 3, 12),))
+    gw.state.memory.remember(order)
+    asked = gw.state.approvals.open(kind="policy", subject_id=order.id, mandate_id=order.id,
+                                    amount_paise=50_000, cart={}, context="paper", reason="x")
+
+    def down(*args, **kw):
+        raise StoreUnavailable("x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.memory, "approve", down)
+        assert approve(gw.operator, asked.id, digest=asked.digest).status_code == 503
+    assert approve(gw.operator, asked.id, digest=asked.digest).status_code == 200
+    assert [o.id for o in gw.state.memory.standing_orders()] == [order.id]
+    assert approve(gw.operator, asked.id, digest=asked.digest).status_code == 409

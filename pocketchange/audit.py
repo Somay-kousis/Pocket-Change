@@ -159,6 +159,7 @@ class AuditLog:
         for line in self.lines():
             self._tree.add(av.leaf_hash(line))
         self._note, self._failed = "", False
+        self._unsure: AuditEntry | None = None                  # see _take_back()
         self._looked, self._held = float("-inf"), True          # see intact()
         self.verify()
         if records is not None:
@@ -193,6 +194,7 @@ class AuditLog:
     ) -> AuditEntry:
         """Record one decision and link it to the chain."""
         with self._lock:
+            self._take_back()
             prev = self._entries[-1].entry_hash if self._entries else GENESIS
             draft = AuditEntry(
                 seq=len(self._entries),
@@ -220,12 +222,9 @@ class AuditLog:
                     raise AuditUnavailable(
                         f"entry {entry.seq} was written by another process") from exc
                 except StoreUnavailable as exc:
-                    self._failed = True
+                    self._failed, self._unsure = True, entry
                     raise AuditUnavailable(str(exc)) from exc
-            self._failed = False
-            self._entries.append(entry)
-            self._tree.add(av.leaf_hash(entry.line()))
-            self._note = ""
+            self._keep(entry)
             if self._records is not None:
                 # After the entry, never before it: a head over something that was
                 # not stored would be a false alarm at the next start.
@@ -238,6 +237,25 @@ class AuditLog:
             self.listener(entry)
         return entry
 
+    def _keep(self, entry: AuditEntry) -> None:
+        self._failed, self._unsure = False, None
+        self._entries.append(entry)
+        self._tree.add(av.leaf_hash(entry.line()))
+        self._note = ""
+
+    def _take_back(self) -> None:
+        """A write that failed may have arrived, and only its answer was lost. Then the entry
+        is ours, and taking it for another gateway's stopped everything until a restart."""
+        if self._unsure is None or self._records is None:
+            return
+        try:
+            there = self._records.get(self.KIND, f"{self._unsure.seq:012d}")
+        except StoreUnavailable as exc:
+            raise AuditUnavailable(str(exc)) from exc
+        if there is not None and there["entry_hash"] == self._unsure.entry_hash:
+            self._keep(self._unsure)
+        self._unsure = None
+
     def check(self) -> None:
         """Can the next entry be written? Raises AuditUnavailable if not.
 
@@ -247,6 +265,8 @@ class AuditLog:
         """
         if self._records is None:
             return
+        with self._lock:
+            self._take_back()
         if self._failed:
             self.append(mandate_id="gateway", actor="gateway", tool="audit",
                         decision=Decision.ALLOWED, reason="writing works again")

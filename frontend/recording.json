@@ -1,13 +1,13 @@
 {
  "intact": true,
- "head": "b3441d4af6db78f78d47b79cabdc06099af34ba2d450e249e15b8a2d0536220f",
+ "head": "c4bf13e455ca1f9c76f36e94d8b1ae7892f96b078bddf53cae49812c09eba955",
  "count": 12,
  "older": null,
  "entries": [
   {
    "seq": 0,
-   "at": "2027-01-01T15:41:26.058334+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.380835+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "aip:web:pocketchange.dev/principal",
    "tool": "mandate",
    "decision": "allowed",
@@ -16,7 +16,7 @@
    "amount_paise": 20000000,
    "detail": {
     "approve_above_paise": 8000000,
-    "expires": "2027-01-01T16:41:26.057688+00:00",
+    "expires": "2027-01-01T19:35:38.377540+00:00",
     "holder": "",
     "max_depth": 3,
     "payees": null
@@ -24,8 +24,8 @@
   },
   {
    "seq": 1,
-   "at": "2027-01-01T15:41:26.064826+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.384285+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "aip:web:pocketchange.dev/principal",
    "tool": "delegate",
    "decision": "allowed",
@@ -33,19 +33,19 @@
    "context": "may look, may not spend",
    "amount_paise": 0,
    "detail": {
-    "expires": "2027-01-01T16:41:26+00:00",
+    "expires": "2027-01-01T19:35:38+00:00",
     "holder": "",
-    "made": "57cead026fdd113f0927a94332690651",
+    "made": "4e8cd0610290861c7ddf6832ee5369e1",
     "path": [],
     "payees": null,
     "to": "agent://office/looker",
-    "token": "b777e9f9b187a66ae6091f772654a234"
+    "token": "ca79e4dc323840e2f0e2d416721afeba"
    }
   },
   {
    "seq": 2,
-   "at": "2027-01-01T15:41:26.069588+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.387071+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "aip:web:pocketchange.dev/principal",
    "tool": "delegate",
    "decision": "allowed",
@@ -53,19 +53,19 @@
    "context": "desks and chairs",
    "amount_paise": 15000000,
    "detail": {
-    "expires": "2027-01-01T16:41:26+00:00",
+    "expires": "2027-01-01T19:35:38+00:00",
     "holder": "",
-    "made": "506e3e5c125960ce49cd58080f422b30",
+    "made": "e327178236202445f82fdb874474ac9d",
     "path": [],
     "payees": null,
     "to": "agent://office/broker",
-    "token": "b777e9f9b187a66ae6091f772654a234"
+    "token": "ca79e4dc323840e2f0e2d416721afeba"
    }
   },
   {
    "seq": 3,
-   "at": "2027-01-01T15:41:26.074798+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.389195+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/broker",
    "tool": "delegate",
    "decision": "allowed",
@@ -73,21 +73,21 @@
    "context": "six places",
    "amount_paise": 12000000,
    "detail": {
-    "expires": "2027-01-01T16:41:26+00:00",
+    "expires": "2027-01-01T19:35:38+00:00",
     "holder": "",
-    "made": "7592ad644f4adb4859fb34337e2b7af4",
+    "made": "f753b9eada274477ad1a44e1d7d3d1b0",
     "path": [
      "agent://office/broker"
     ],
     "payees": null,
     "to": "agent://office/payer",
-    "token": "506e3e5c125960ce49cd58080f422b30"
+    "token": "e327178236202445f82fdb874474ac9d"
    }
   },
   {
    "seq": 4,
-   "at": "2027-01-01T15:41:26.079328+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.391914+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/payer",
    "tool": "pay",
    "decision": "allowed",
@@ -101,14 +101,14 @@
     "confidence": 0.0,
     "deferred_from_paise": null,
     "divergence_reported": null,
-    "enforcement_ms": 0.789,
+    "enforcement_ms": 0.39,
     "held_by_key": "",
     "judge": "",
     "monitor": "unconfigured",
-    "monitor_ms": 0.022,
+    "monitor_ms": 0.004,
     "monitor_ran": false,
     "monitor_reason": "no monitor configured - nothing judged this payment",
-    "order_id": "order_fake_0525bc_0000",
+    "order_id": "order_fake_4bc5b4_0000",
     "path": [
      "agent://office/broker",
      "agent://office/payer"
@@ -116,14 +116,14 @@
     "payee": "Apex Furniture",
     "remaining": 15500000,
     "requested_paise": 4500000,
-    "token": "7592ad644f4adb4859fb34337e2b7af4",
+    "token": "f753b9eada274477ad1a44e1d7d3d1b0",
     "unanimous": null
    }
   },
   {
    "seq": 5,
-   "at": "2027-01-01T15:41:26.084591+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.393793+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/payer",
    "tool": "pay",
    "decision": "allowed",
@@ -131,15 +131,15 @@
    "context": "six desks",
    "amount_paise": 4500000,
    "detail": {
-    "idempotency_key": "507a651d2acd1377",
+    "idempotency_key": "531a06f595ff9fbe",
     "payee": "Apex Furniture",
-    "token": "7592ad644f4adb4859fb34337e2b7af4"
+    "token": "f753b9eada274477ad1a44e1d7d3d1b0"
    }
   },
   {
    "seq": 6,
-   "at": "2027-01-01T15:41:26.088341+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.395243+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/looker",
    "tool": "pay",
    "decision": "denied",
@@ -151,13 +151,13 @@
      "agent://office/looker"
     ],
     "payee": "Vela Trading",
-    "token": "57cead026fdd113f0927a94332690651"
+    "token": "4e8cd0610290861c7ddf6832ee5369e1"
    }
   },
   {
    "seq": 7,
-   "at": "2027-01-01T15:41:26.092141+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.396937+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/payer",
    "tool": "pay",
    "decision": "denied",
@@ -170,13 +170,13 @@
      "agent://office/payer"
     ],
     "payee": "Apex Furniture",
-    "token": "7592ad644f4adb4859fb34337e2b7af4"
+    "token": "f753b9eada274477ad1a44e1d7d3d1b0"
    }
   },
   {
    "seq": 8,
-   "at": "2027-01-01T15:41:26.096664+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.398696+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/payer",
    "tool": "pay",
    "decision": "escalated",
@@ -184,12 +184,12 @@
    "context": "six chairs to go with them",
    "amount_paise": 5400000,
    "detail": {
-    "approval_id": "ap_1a6f4f058a",
+    "approval_id": "ap_0097c716ad",
     "cart": {
      "CHR-ERG-2": 6
     },
     "confidence": 0.0,
-    "expires_at": "2027-01-01T15:56:26.096554+00:00",
+    "expires_at": "2027-01-01T18:50:38.398632+00:00",
     "held_because": "threshold",
     "held_by_key": "",
     "judge": "",
@@ -201,13 +201,13 @@
      "agent://office/payer"
     ],
     "payee": "Apex Furniture",
-    "token": "7592ad644f4adb4859fb34337e2b7af4"
+    "token": "f753b9eada274477ad1a44e1d7d3d1b0"
    }
   },
   {
    "seq": 9,
-   "at": "2027-01-01T15:41:26.104223+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.404779+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/payer",
    "tool": "pay",
    "decision": "allowed",
@@ -215,19 +215,19 @@
    "context": "six chairs to go with them",
    "amount_paise": 5400000,
    "detail": {
-    "approval_id": "ap_1a6f4f058a",
+    "approval_id": "ap_0097c716ad",
     "approved_by": "human",
     "cart": {
      "CHR-ERG-2": 6
     },
     "confidence": 0.0,
-    "digest": "3c6c038b5a179674f637b6411c7c5d3eb6bc3426e04f5851a899e76117fab08d",
+    "digest": "22bb5902fd5e9486094a82500b3f78ba61415a43c0f8495cdbe274c90e141216",
     "held_by": "threshold",
     "judge": "",
     "monitor": "not-consulted",
     "monitor_ran": false,
     "monitor_reason": "",
-    "order_id": "order_fake_0525bc_0001",
+    "order_id": "order_fake_4bc5b4_0001",
     "path": [
      "agent://office/broker",
      "agent://office/payer"
@@ -235,13 +235,13 @@
     "payee": "Apex Furniture",
     "remaining": 10100000,
     "requested_paise": 5400000,
-    "token": "7592ad644f4adb4859fb34337e2b7af4"
+    "token": "f753b9eada274477ad1a44e1d7d3d1b0"
    }
   },
   {
    "seq": 10,
-   "at": "2027-01-01T15:41:26.108075+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.407014+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "operator",
    "tool": "revoke",
    "decision": "allowed",
@@ -249,17 +249,17 @@
    "context": "the office is done",
    "amount_paise": 0,
    "detail": {
-    "stopped_block": "b777e9f9b187a66ae6091f772654a234"
+    "stopped_block": "ca79e4dc323840e2f0e2d416721afeba"
    }
   },
   {
    "seq": 11,
-   "at": "2027-01-01T15:41:26.111486+00:00",
-   "mandate_id": "b777e9f9b187a66ae6091f772654a234d892e40dada24b972501cd2fa319e5f52a4ac26bd7542e4ec2ae233b148e4c7b597203dd5982926d52eabc7ec241cd0e",
+   "at": "2027-01-01T18:35:38.408955+00:00",
+   "mandate_id": "ca79e4dc323840e2f0e2d416721afebadd2e995fec54bdd93f57ae11be31f4761ea27ea59294b0c3972479d0d6d97737c66adf5e7f24aa992a9bdde0c772b60b",
    "actor": "agent://office/payer",
    "tool": "pay",
    "decision": "denied",
-   "reason": "this authority was stopped: the office is done",
+   "reason": "this authority was stopped",
    "context": "four boxes of paper",
    "amount_paise": 120000,
    "detail": {
@@ -268,9 +268,10 @@
      "agent://office/payer"
     ],
     "payee": "Apex Furniture",
-    "stopped_block": "b777e9f9b187a66ae6091f772654a234",
+    "stopped_because": "the office is done",
+    "stopped_block": "ca79e4dc323840e2f0e2d416721afeba",
     "stopped_by": "operator",
-    "token": "7592ad644f4adb4859fb34337e2b7af4"
+    "token": "f753b9eada274477ad1a44e1d7d3d1b0"
    }
   }
  ]

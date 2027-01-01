@@ -78,8 +78,8 @@ never the token.
   ran out, it writes that down, and from then on the old one refuses everything that has to
   be written down. That ends when the new one takes over, which is the script's next step.
 - **If everything is refused and it does not end**, with "the gateway cannot reach its own
-  records" and `AuditUnavailable`, the script stopped between the two. Nothing was lost. Run
-  it again, or start what is there again:
+  records" and `AuditUnavailable`, another gateway has written to the same store: most likely
+  the script stopped between the two. Nothing was lost. Run it again, or start what is there again:
 
   ```bash
   gcloud run services update pocket-change --region=asia-south1 --scaling=0

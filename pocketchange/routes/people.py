@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import access, counterparties, running, settlement
-from ..approvals import AlreadyResolved, PendingApproval, UnknownApproval
+from ..approvals import AlreadyResolved, ApprovalStatus, PendingApproval, UnknownApproval
 from ..audit import Decision
 from ..records import StoreUnavailable, put
 from ..registry import ExceedsCard
@@ -242,9 +242,15 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
                         "denied": f"{other.id} already covers {', '.join(both)}",
                         "hint": "refuse this one, and draft it again for what is left"})
         try:
-            approval = running.state.approvals.resolve(approval.id, approved=approved, by=by, note=note)
+            approval = running.state.approvals.resolve(
+                approval.id, approved=approved, by=by, note=note)
         except AlreadyResolved as exc:
-            raise HTTPException(409, str(exc)) from exc
+            # A yes that broke before the policy was running is finished by saying it again.
+            half = approved and approval.status is ApprovalStatus.APPROVED and any(
+                o.id == approval.subject_id and not o.approved
+                for o in running.state.memory.standing_orders(include_pending=True))
+            if not half:
+                raise HTTPException(409, str(exc)) from exc
         entry = running.state.audit.append(
             mandate_id=approval.mandate_id, actor=by, tool="standing",
             decision=Decision.ALLOWED if approved else Decision.DENIED,
