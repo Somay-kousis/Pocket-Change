@@ -104,6 +104,11 @@ def signed(raw: str, my_key: KeyPair, *, root: Root, tool: str, body: dict[str, 
         my_key.public_key, request_block(bound, my_key, tool=tool, body=body, at=at)))
 
 
+def mandate_of(raw: str, root: Root) -> str:
+    """Which mandate a token is of. The same for everything ever made from it."""
+    return token.mandate_id(token.deserialize(raw, root))
+
+
 def delegate(raw: str, *, root: Root, to: str, tools: tuple[str, ...], budget_paise: int,
              context: str, my_key: KeyPair | None = None, holder: bytes | None = None,
              payees: tuple[str, ...] | None = None, expires: datetime | None = None) -> str:
