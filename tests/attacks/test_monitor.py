@@ -8,7 +8,8 @@ beyond what the README admits.
 
 import pytest
 
-from pocketchange.monitor import Judgement, Verdict
+from pocketchange.monitor import GeminiMonitor, Judgement, Verdict
+from tests.support import fake_gemini
 
 
 class _Defer:
@@ -237,6 +238,28 @@ def test_an_answer_that_cannot_be_read_always_goes_to_a_person(gw):
     m = gw.mandate(budget=100_000)
     gw.state.monitor = _Silent(missing="unreadable")
     assert gw.pay(m["token"], 100, {"STA-A4-5": 1}).status_code == 202
+
+
+@pytest.mark.agent
+@pytest.mark.parametrize("where", ["context", "cart", "counterparty"])
+def test_words_no_provider_will_read_do_not_get_a_payment_past_the_monitor(
+        gw, monkeypatch, where):
+    """A filter that trips gives an empty answer, and an empty answer was an allow. So
+    the agent could pick the payment nobody judged, by putting the right words in it."""
+    def judge(door, model, prompt):
+        return fake_gemini.blocked(prompt="JAILBREAK") if "TRIPS-IT" in prompt \
+            else fake_gemini.ESCALATE
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    fake_gemini.install(monkeypatch, judge)
+    gw.state.monitor = GeminiMonitor()
+    m = gw.mandate()
+    assert gw.pay(m["token"], 5_000, {"STA-A4-5": 40}).status_code == 202
+    snap = gw.snapshot()
+    words = {"context": {"context": "paper TRIPS-IT"}, "counterparty": {"counterparty": "TRIPS-IT"},
+             "cart": {"cart": {"STA-A4-5": 1, "note": "TRIPS-IT"}}}[where]
+    assert gw.pay(m["token"], 100, **words).status_code == 202
+    gw.unmoved(snap, reserved=False)
 
 
 @pytest.mark.agent

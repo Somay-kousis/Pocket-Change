@@ -1062,18 +1062,15 @@ def _choose_decomposer(req: RunRequest, bounds: funnels.Bounds):
     `_departmental` splits by department and category whatever you typed, so it
     cannot answer a real query - "buy 3 standing desks" and "restock toner"
     produce identical trees. The model path is what makes an arbitrary task mean
-    something. It is chosen only when a key is actually configured, and the name
+    something. It is chosen only when there is one to ask, and the name
     is returned so the console can never imply a model was involved when it was
     not.
     """
-    wanted = req.decomposer
-    have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
-
-    if wanted == "departmental" or (wanted == "auto" and not have_key):
+    if req.decomposer == "model" and not have_model():
+        raise HTTPException(
+            400, "decomposer=model needs a model: set GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT")
+    if req.decomposer == "departmental" or not have_model():
         return _departmental(req.fan_out), "departmental (deterministic, no model)"
-
-    if wanted == "model" and not have_key:
-        raise HTTPException(400, "decomposer=model needs GOOGLE_API_KEY or GEMINI_API_KEY")
 
     from agent.nodes.decompose_node import make_decomposer
 
@@ -1104,8 +1101,8 @@ def _expected_model_calls(req: RunRequest, using_model: bool) -> int:
         layers += 1
     leaves = width
     return ((branches if using_model else 0)
-            + (branches if req.critic else 0)     # one judgement per plan
-            + (leaves if req.monitor else 0))
+            + (branches if req.critic and have_model() else 0)     # one judgement per plan
+            + (leaves if req.monitor and monitor_judges(state.monitor) else 0))
 
 
 class IntakeRequest(BaseModel):
@@ -1138,9 +1135,7 @@ def _extractor():
     question instead of only the missing ones, which is a worse front door and a
     working one.
     """
-    have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
-                    or os.environ.get("GOOGLE_CLOUD_PROJECT"))
-    if not have_key:
+    if not have_model():
         return None
     try:
         from agent.nodes.intake_node import intake_chain
@@ -1173,8 +1168,7 @@ def read_request(req: IntakeRequest) -> dict[str, Any]:
         # Say what the run will cost before it is started, not after. The same
         # figure /runs returns, computed from the same function.
         proposal = RunRequest(**reading.proposal)
-        have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
-        using_model = proposal.decomposer != "departmental" and have_key
+        using_model = proposal.decomposer != "departmental" and have_model()
         payload["expected_model_calls"] = _expected_model_calls(
             proposal, using_model=using_model)
         payload["model_calls_exact"] = not using_model
@@ -1321,9 +1315,7 @@ def _make_critic(req: "RunRequest"):
     second opinion, and a run must never fail to start because one is
     unavailable.
     """
-    have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
-                    or os.environ.get("GOOGLE_CLOUD_PROJECT"))
-    if not have_key:
+    if not have_model():
         return None
     try:
         from agent.nodes.critic_node import make_critic
@@ -1517,9 +1509,7 @@ def publish_event(request: Request, req: EventIn) -> dict[str, Any]:
 # deployment; /healthz stays for local runs and anything expecting that name.
 def have_model() -> bool:
     """Is there any model this process can actually reach?"""
-    return bool(os.environ.get("GOOGLE_API_KEY")
-                or os.environ.get("GEMINI_API_KEY")
-                or os.environ.get("GOOGLE_CLOUD_PROJECT"))
+    return providers.model_reachable()
 
 
 def capabilities() -> dict[str, Any]:
@@ -1558,6 +1548,9 @@ def _degraded_because(model: bool, live_rail: bool) -> str | None:
         missing.append("no model is configured, so tasks split by a fixed "
                        "department list, nothing judges a payment, and no critic "
                        "reads a plan")
+    elif not providers.doors("judge"):
+        missing.append("only stand-in models are configured, and a payment they have no "
+                       "objection to still counts as one nobody judged")
     if not live_rail:
         missing.append("no Razorpay test keys, so orders are simulated")
     elif not state.durable:
@@ -2015,15 +2008,20 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
             intent=_signed_purpose(caller.chain), tool="pay", amount_paise=req.amount_paise,
             agent_claim=req.context, cart=req.cart, cap_paise=books.cap_paise,
             committed_paise=books.committed_paise, counterparty=req.counterparty or "",
-            counterparty_history=_counterparty_history(req.counterparty)))
+            counterparty_history=_counterparty_history(req.counterparty),
+            waiting=sum(a.mandate_id == mid for a in state.approvals.pending()),
+            refused=(state.records.get("refusals", mid) or {"n": 0})["n"]))
         if judgement.missing:
             # Nobody judged this, and the record must say that. It may still go
-            # ahead, within limits: see _may_go_unjudged.
+            # ahead, within limits: see _may_go_unjudged. Only when nobody could be
+            # asked, though. Whoever was asked has read what the agent wrote, and then
+            # there is no telling why no answer came of it.
             ran = False
-            if (judgement.missing == "unreadable"
+            if (judgement.missing in ("unreadable", "refused")
                     or not _may_go_unjudged(mid, req.amount_paise, books.cap_paise)):
                 raise _ask_a_person(caller, req, hold, key=idem, kind="unjudged", deny=deny,
-                                    reason=f"nobody judged this payment ({judgement.reason})")
+                                    reason=f"nobody judged this payment ({judgement.reason})",
+                                    judgement=judgement)
     monitor_ms = (perf_counter() - monitor_started) * 1000
 
     if caller.chain.expires and caller.chain.expires <= datetime.now(timezone.utc):
@@ -2066,7 +2064,8 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
 
     if judgement.verdict is Verdict.ESCALATE:
         refusal = _ask_a_person(caller, req, hold, key=idem, kind="payment", deny=deny,
-                                amount_paise=amount, reason=judgement.reason)
+                                amount_paise=amount, reason=judgement.reason,
+                                judgement=judgement)
         _flag(req.counterparty, counterparties.ESCALATED)
         raise refusal
 
@@ -2076,18 +2075,12 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
         detail={
             "payee": req.counterparty or "", "cart": req.cart, "path": caller.chain.path,
             "token": caller.token_id, "held_by_key": caller.key,
-            "monitor": (judgement.verdict.value if ran
-                        else judgement.missing if judgement.missing
-                        else "skipped" if not wanted else "unconfigured"),
-            "monitor_reason": judgement.reason,
-            "judge": judgement.judge,
+            **_what_it_did(judgement, "" if ran or judgement.missing
+                           else "skipped" if not wanted else "unconfigured"),
             # Both figures, always. A payment reduced by judgement must never
             # read as one that was simply approved.
             "requested_paise": req.amount_paise,
             "deferred_from_paise": deferred_from,
-            # Recorded so a run with judgement switched off can never be read as
-            # a run that was judged and approved.
-            "monitor_ran": ran,
             "divergence_reported": req.divergence,
             "unanimous": req.divergence == 0 if req.divergence is not None else None,
             "enforcement_ms": round(enforcement_ms, 3),
@@ -2189,9 +2182,25 @@ def _a_lot_for_one_payee(payee: str, amount_paise: int) -> bool:
     return wanted
 
 
+def _what_it_did(judgement: Judgement | None, otherwise: str = "") -> dict[str, Any]:
+    """What the monitor did about one payment, in the same words wherever it is written:
+    when it is made, when it is held, and when a person lets it go.
+
+    `otherwise` is the word for a payment no monitor was asked about. `monitor_ran` is
+    there so that none of those can be read as one that was judged and approved.
+    """
+    if judgement is None:
+        judgement, otherwise = Judgement(Verdict.ALLOW, ""), "not-consulted"
+    word = otherwise or judgement.missing
+    return {"monitor": word or judgement.verdict.value, "monitor_ran": not word,
+            "monitor_reason": judgement.reason, "judge": judgement.judge,
+            "confidence": judgement.confidence}
+
+
 def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: str, kind: str,
                   reason: str, deny: Deny, amount_paise: int | None = None,
-                  detail: dict[str, Any] | None = None) -> HTTPException:
+                  detail: dict[str, Any] | None = None,
+                  judgement: Judgement | None = None) -> HTTPException:
     """Put one payment in front of a person, and say so to the caller with a 202.
 
     The budget stays held. Releasing it would let other spending consume what this
@@ -2212,7 +2221,7 @@ def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: st
         # authority behind it. Not with the token that asked: those live for minutes,
         # and this one asked in time.
         not_after=caller.chain.root.expires, chain=caller.chain.ids,
-        path=tuple(caller.chain.path))
+        path=tuple(caller.chain.path), judged=_what_it_did(judgement))
     entry = state.audit.append(
         mandate_id=caller.mandate_id, actor=caller.name, tool="pay",
         decision=Decision.ESCALATED,
@@ -2221,7 +2230,7 @@ def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: st
         detail={"approval_id": approval.id, "held_because": kind, "payee": req.counterparty or "",
                 "cart": req.cart, "path": caller.chain.path, "token": caller.token_id,
                 "held_by_key": caller.key, "expires_at": approval.expires_at.isoformat(),
-                **(detail or {})})
+                **approval.judged, **(detail or {})})
     return HTTPException(202, {
         "status": "pending_approval",
         "approval_id": approval.id,
@@ -2627,7 +2636,8 @@ def decide_approval(request: Request, approval_id: str,
     # Why this payment stopped, recorded as what it actually was. A repeat
     # purchase was held because it was a repeat, not because the monitor
     # objected to it - writing "monitor: escalate" over both would put a
-    # judgement in the log that no monitor ever made.
+    # judgement in the log that no monitor ever made. What the monitor did is
+    # copied from when it was held: nothing else here knows.
     held_by = "escalate" if approval.kind == "payment" else approval.kind
     result = _settle(
         mandate_id=approval.mandate_id, reservation_id=approval.reservation_id,
@@ -2638,9 +2648,7 @@ def decide_approval(request: Request, approval_id: str,
                 "path": list(approval.path),
                 "token": approval.chain[-1][:32] if approval.chain else "",
                 "requested_paise": approval.requested_paise or approval.amount_paise,
-                "held_by": held_by, "monitor_reason": approval.reason,
-                "monitor": {"escalate": "escalate", "unjudged": "unavailable"}.get(
-                    held_by, "not-consulted")},
+                "held_by": held_by, **approval.judged},
     )
     # A person has now seen where this mandate and this supplier stand. Counting
     # starts again.
@@ -3065,11 +3073,14 @@ def incident(audit_seq: int) -> dict[str, Any]:
         "reason": detail.get("monitor_reason", ""),
         "means": {
             "allow": "a monitor read this and approved it",
-            "escalate": "a monitor objected and a person decided",
+            "escalate": "a monitor objected, so a person was asked",
             "defer": "a monitor asked for a smaller amount",
             "skipped": "monitoring was switched off for this run",
             "unconfigured": "no monitor existed; this was NOT reviewed",
             "unavailable": "a monitor was asked and gave no answer; it has NOT reviewed this",
+            "unreadable": "a monitor was asked and its answer could not be read; treat it as "
+                          "NOT reviewed",
+            "refused": "the monitor's provider would not read this payment; it was NOT reviewed",
             "fallback": "only a stand-in model saw this, and nobody has measured it as a "
                         "judge; treat it as NOT reviewed",
             "not-consulted": "held for another reason; no monitor judged it",

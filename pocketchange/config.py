@@ -1,4 +1,4 @@
-"""Environment loading and credential normalisation.
+"""Environment loading, credential names, and which models are asked for.
 
 Google hands out API keys under two different names depending on where you got
 them. AI Studio calls it GEMINI_API_KEY; Google Cloud calls it GOOGLE_API_KEY.
@@ -32,33 +32,41 @@ def load(env_file: Path | None = None) -> dict[str, bool]:
     # model invocation. A test that believes it is offline and is not is worse
     # than no isolation at all: it is slow, it spends quota, and it passes for
     # reasons nobody intended.
-    if os.getenv("POCKETCHANGE_NO_DOTENV"):
-        return _status()
-
-    path = env_file or ENV_FILE
-    if path.exists():
-        try:
-            from dotenv import load_dotenv
-
-            load_dotenv(path)
-        except ImportError:
-            _load_manually(path)
-
-    gemini = os.getenv("GEMINI_API_KEY", "").strip()
-    if gemini:
-        # ADK and google-genai both look for GOOGLE_API_KEY first, so mirror the
-        # working key into it rather than teaching every call site about both.
-        os.environ["GOOGLE_API_KEY"] = gemini
-
+    if not os.getenv("POCKETCHANGE_NO_DOTENV"):
+        _read(env_file or ENV_FILE)
+    key = gemini_key()
+    if key:
+        # ADK looks for GOOGLE_API_KEY and nothing else. Whether the key came from
+        # a file is not the point: the image has no file, and its key used to
+        # stay under the one name nobody read.
+        os.environ["GOOGLE_API_KEY"] = key
     return _status()
+
+
+def gemini_key() -> str:
+    """The key for Gemini, under whichever of its two names it was given. "" if
+    there is none."""
+    return (os.getenv("GEMINI_API_KEY", "").strip()
+            or os.getenv("GOOGLE_API_KEY", "").strip())
 
 
 def _status() -> dict[str, bool]:
     return {
-        "gemini": bool(os.getenv("GOOGLE_API_KEY")),
+        "gemini": bool(gemini_key()),
         "razorpay": bool(os.getenv("RAZORPAY_KEY_ID") and os.getenv("RAZORPAY_KEY_SECRET")),
         "langfuse": bool(os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")),
     }
+
+
+def _read(path: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(path)
+    except ImportError:
+        _load_manually(path)
 
 
 def _load_manually(path: Path) -> None:
@@ -77,29 +85,51 @@ def report() -> str:
     return "  ".join(f"{k}:{'yes' if v else 'NO'}" for k, v in status.items())
 
 
-# Gemini 3.5+ is an ATA requirement, so every candidate here clears that bar.
-# Ordered by preference: the flash tier for the buyer's reasoning, lite as the
-# fallback. Google returns 503 on a model that exists but is at capacity, which
-# is transient and worth stepping past rather than crashing on.
-# Lite first, deliberately. On the free tier gemini-3.5-flash carries a *daily*
-# cap of 20 generate_content requests, and one multi-agent errand spends more than
-# that on its own - three agents, up to three rounds, several turns each. The lite
-# tier's limits are far higher. Retry logic cannot rescue a daily quota, so the
-# ordering has to.
-BUYER_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.7-flash")
+# --- which models -------------------------------------------------------------
+#
+# Read on 1 January 2027, from Google's own pages:
+#   docs.cloud.google.com/gemini/platform/models/model-versions, and each model's
+#   own page for the regions it is served from
+#   ai.google.dev/gemini-api/docs/deprecations, now aistudio.google.com/docs/deprecations
+#
+#                           ends on Google Cloud         ends with an API key
+#   gemini-3.8-flash        not before 2 Sep 2027        no date given
+#   gemini-3.5-flash-lite   not before 21 Jul 2027       no date given
+#   gemini-3.5-flash        not before 19 May 2027       gone, 3.6-flash answers for it
+#   gemini-3.1-flash-lite   not before 7 May 2027        7 May 2027
+#   gemini-helium           no date given                no date given
+#   gemini-3.7-flash        28 Jan 2027                  gone, 3.8-flash answers for it
+#   gemini-3.6-flash        28 Jan 2027                  no date given
+#
+# "work" splits a task, reads a request and plans. "judge" is the monitor and the
+# critic. One lite model does all the work, whichever way it is reached, and is never
+# asked to judge: a second opinion from whoever gave the first one is not one. That
+# has to hold over both tables, because a question that fails at one door goes on to
+# the other.
 
-# The monitor is meant to be the cheap trusted model of the AI-control pattern,
-# so lite is the right default rather than a compromise.
-MONITOR_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+# Of the first four, only these two are served from asia-south1, which is where
+# providers.py looks unless it is told otherwise. To have 3.8-flash judge there, set
+# POCKETCHANGE_VERTEX_JUDGE_MODEL and, with it, POCKETCHANGE_VERTEX_LOCATION=global.
+CLOUD_MODELS = {"work": "gemini-3.5-flash-lite", "judge": "gemini-3.5-flash"}
+
+# Best first. On the free tier gemini-3.5-flash had 20 requests a day when this
+# project ran into it, and lite far more, with each model counted by itself. So a
+# judge that has used up its own has another one to ask.
+KEY_MODELS = {
+    "work": ("gemini-3.5-flash-lite",),
+    "judge": ("gemini-3.8-flash", "gemini-3.1-flash-lite"),
+}
+_CHOSEN_BY = {"work": "POCKETCHANGE_MODEL", "judge": "POCKETCHANGE_MONITOR_MODEL"}
 
 # Quotas are enforced PER MODEL, so parallel agents sharing one model name share
 # one bucket and burst straight through it. RabbitHole spreads across alternating
 # endpoints and five providers for exactly this reason; with a single provider the
-# equivalent lever is distinct model names, one per parallel node.
+# equivalent lever is distinct model names, one per parallel node. A "-latest" name
+# is not one of those: it is another way to write a model that is here already.
 SHOPPER_MODELS = (
     "gemini-3.5-flash-lite",
-    "gemini-flash-lite-latest",
     "gemini-3.1-flash-lite",
+    "gemini-helium",
 )
 
 
@@ -115,43 +145,14 @@ def spread_models(count: int) -> tuple[str, ...]:
     return tuple(pool[i % len(pool)] for i in range(count))
 
 
-_RESOLVED: dict[tuple, str] = {}
+def models(tier: str) -> tuple[str, ...]:
+    """What to ask for with an API key, in order. A name somebody chose is the only one.
 
-
-def resolve_model(candidates: tuple[str, ...], *, override_env: str | None = None) -> str:
-    """First candidate that actually answers, or the last one as a fallback.
-
-    Probes with a one-token request. An explicit override skips probing entirely -
-    if someone names a model, they get that model rather than a silent substitution.
+    Nobody is asked anything here, and nothing is remembered. Each name used to be sent
+    a question of its own while the gateway was starting, to see which one answered. An
+    API that hung kept the gateway from starting, and one bad moment picked the model
+    for as long as the process lived. Now every question starts at the first name and
+    goes on to the next when the call fails.
     """
-    if override_env:
-        chosen = os.getenv(override_env, "").strip()
-        if chosen:
-            return chosen
-
-    # Probing costs a real generate_content call, and on a 15-per-minute free tier
-    # those are the same calls the agents need. Resolve once per process.
-    cached = _RESOLVED.get(candidates)
-    if cached:
-        return cached
-
-    load()
-    if not os.getenv("GOOGLE_API_KEY"):
-        return candidates[-1]
-
-    try:
-        from google import genai
-
-        client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
-    except Exception:  # noqa: BLE001
-        return candidates[-1]
-
-    for name in candidates:
-        try:
-            client.models.generate_content(model=name, contents="ok")
-            _RESOLVED[candidates] = name
-            return name
-        except Exception:  # noqa: BLE001
-            continue
-    _RESOLVED[candidates] = candidates[-1]
-    return candidates[-1]
+    chosen = os.getenv(_CHOSEN_BY[tier], "").strip()
+    return (chosen,) if chosen else KEY_MODELS[tier]
