@@ -46,10 +46,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
-from biscuit_auth import Biscuit
+from biscuit_auth import Biscuit, KeyPair
 
-from . import events, token as tokens
-from .policy import Grant
+from . import events, holder, token as tokens
+from .policy import Grant, Operation
 
 # --- sourcing: how a task finds what it is buying ---------------------------
 #
@@ -217,6 +217,10 @@ class TaskNode:
     token: Biscuit
     sourcing: str = CATALOGUE
     supplier: str | None = None
+    # The key this node's token is made out to. Made for this node, used to sign
+    # its one payment or its children's blocks, and gone with the run. The root
+    # has none: it is the person's mandate, and it never pays.
+    key: KeyPair | None = None
     children: list["TaskNode"] = field(default_factory=list)
     # A zero-budget looker attached to a node that sources from the open web.
     # Kept apart from `children` deliberately: a helper is not a sub-task, and
@@ -229,6 +233,27 @@ class TaskNode:
     is_helper: bool = False
     refusal: str | None = None
     result: Any = None
+
+    def signed(self, tool: str, body: dict[str, Any]) -> str:
+        """Its token, made good for exactly this request, to send along with it."""
+        if self.key is None:
+            return tokens.serialize(self.token)
+        return tokens.serialize(self.token.append_third_party(
+            self.key.public_key, holder.request_block(self.token, self.key, tool=tool, body=body)))
+
+    def may(self, op: Operation) -> None:
+        """Ask this node's token about one operation, as its own agent would.
+
+        Raises what the gateway would raise. Without the signature everything is
+        refused, and a check that a leaf cannot delegate would pass for the wrong
+        reason.
+        """
+        if self.key is None:
+            tokens.verify(self.token, op)
+            return
+        block = holder.request_block(self.token, self.key, tool=op.tool, body={})
+        tokens.verify(self.token.append_third_party(self.key.public_key, block), op,
+                      asked=holder.digest(op.tool, {}))
 
     @property
     def is_leaf(self) -> bool:
@@ -448,18 +473,21 @@ class Funnel:
             # rather than quietly paying while holding `search`, which surfaces a
             # badly-set floor instead of hiding it.
             authority = "broker/" if splittable else ""
+            key = KeyPair()
             child_token = tokens.attenuate(
                 node.token,
                 to=f"agent://pocketchange/{authority}{child_id}",
                 # A leaf that is for one supplier can pay that one and no other.
                 grant=Grant(tools=tools, budget_paise=sub.budget_paise, expires=expires,
-                            payees=(supplier,) if supplier and not splittable else None),
+                            payees=(supplier,) if supplier and not splittable else None,
+                            holder=holder.public(key)),
                 context=f"sub-task of {node.id}: {sub.description}",
+                signer=node.key,
             )
             child = TaskNode(
                 id=child_id, parent_id=node.id, depth=child_depth,
                 description=sub.description, budget_paise=sub.budget_paise,
-                token=child_token, sourcing=sourcing, supplier=supplier,
+                token=child_token, sourcing=sourcing, supplier=supplier, key=key,
             )
             children.append(child)
             self._nodes += 1
@@ -499,17 +527,20 @@ class Funnel:
         expires = datetime.now(timezone.utc) + timedelta(
             seconds=max(60, self.ttl_seconds // (2 ** (node.depth + 1))))
         sibling_id = f"{node.id}~search"
+        key = KeyPair()
         child_token = tokens.attenuate(
             branch.token,
             to=f"agent://pocketchange/{sibling_id}",
-            grant=Grant(tools=("search",), budget_paise=0, expires=expires),
+            grant=Grant(tools=("search",), budget_paise=0, expires=expires,
+                        holder=holder.public(key)),
             context=f"sourcing for {node.id}: may look, may not spend",
+            signer=branch.key,
         )
         child = TaskNode(
             id=sibling_id, parent_id=branch.id, depth=node.depth,
             description=f"find the best source for: {node.description}",
             budget_paise=0, token=child_token, sourcing=node.sourcing,
-            is_helper=True,
+            is_helper=True, key=key,
         )
         self._nodes += 1
         # Flagged explicitly rather than left to be inferred from the id. A
@@ -540,19 +571,22 @@ class Funnel:
         thing that carries it out is a leaf by definition.
         """
         child_id = f"{node.id}.1"
+        key = KeyPair()
         expires = datetime.now(timezone.utc) + timedelta(
             seconds=max(60, self.ttl_seconds // 2))
         child_token = tokens.attenuate(
             node.token,
             to=f"agent://pocketchange/{child_id}",
             grant=Grant(tools=("pay",), budget_paise=node.budget_paise, expires=expires,
-                        payees=(node.supplier,) if node.supplier else None),
+                        payees=(node.supplier,) if node.supplier else None,
+                        holder=holder.public(key)),
             context=f"sole payer for {node.id}: the task did not divide",
+            signer=node.key,
         )
         child = TaskNode(
             id=child_id, parent_id=node.id, depth=node.depth + 1,
             description=node.description, budget_paise=node.budget_paise,
-            token=child_token, sourcing=node.sourcing, supplier=node.supplier,
+            token=child_token, sourcing=node.sourcing, supplier=node.supplier, key=key,
         )
         node.children = [child]
         self._nodes += 1

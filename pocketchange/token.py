@@ -72,8 +72,10 @@ _RULES = {
     "payee": "this token does not allow paying them",
     "depth": "it has been handed on too many times",
     "time": "it has expired",
+    "proven": "it is made out to a key, and that key did not sign this",
+    "request_sha256": "it was signed for another request",
 }
-_FAILED_CHECK = re.compile(r"in block n\D{0,2}\d+: check if (\w+)\(")
+_FAILED_CHECK = re.compile(r"in block n\D{0,2}\d+: check if (\w+)\(", re.ASCII)
 
 
 def _why(exc: AuthorizationError) -> str:
@@ -131,7 +133,7 @@ def mint(
     if terms.payees is not None:
         params["payees"] = list(terms.payees)
     if holder is not None:
-        params["holder"] = holder
+        params["holder"], params["place"] = holder, 0
     if purpose is not None:
         params["purpose"] = purpose_hash(purpose)
     if approve_above_paise is not None:
@@ -176,7 +178,7 @@ def attenuate(token: Biscuit, *, to: Identity | str, grant: Grant, context: str,
     if grant.payees is not None:
         params["payees"] = list(grant.payees)
     if grant.holder is not None:
-        params["holder"] = grant.holder
+        params["holder"], params["place"] = grant.holder, token.block_count()
     block = BlockBuilder(policy.delegation_source(grant), params)
     if signer is None:
         return token.append(block)
@@ -204,6 +206,16 @@ class Link:
 
 
 @dataclass(frozen=True)
+class Request:
+    """The last block of a token that is being used: one request, signed."""
+
+    digest: bytes
+    signed_at: datetime
+    once: str                            # what "once" is counted by
+    signed_by: bytes
+
+
+@dataclass(frozen=True)
 class Chain:
     """A whole token, read."""
 
@@ -211,6 +223,7 @@ class Chain:
     links: tuple[Link, ...]
     purpose: bytes | None = None
     approve_above_paise: int | None = None
+    request: Request | None = None
 
     @property
     def all(self) -> tuple[Link, ...]:
@@ -228,6 +241,19 @@ class Chain:
     def depth(self) -> int:
         """How many delegations deep. Counted from signed blocks, never claimed."""
         return len(self.links)
+
+    @property
+    def proven(self) -> list[tuple[int, bytes]]:
+        """(place, key) for every block whose successor was signed by that key."""
+        signers = [link.signed_by for link in self.links]
+        if self.request:
+            signers.append(self.request.signed_by)
+        return [(place, key) for place, key in enumerate(signers) if key]
+
+    @property
+    def held_by_key(self) -> bool:
+        """Did whoever sent this show the key the token is made out to?"""
+        return bool(self.request and self.leaf.holder == self.request.signed_by)
 
     @property
     def expires(self) -> datetime | None:
@@ -271,25 +297,53 @@ class Chain:
         return bool(self.links) and "delegate" in (self.leaf.tools or ())
 
 
+# An Ed25519 signature, in hex. The other kind the library reads has two valid
+# forms, so a block signed with it could be given a second id by anybody, and an
+# id is what a budget and a withdrawal are kept under.
+ID_HEX = 128
+
+
+def _time(printed: str, index: int) -> datetime:
+    try:
+        return datetime.fromisoformat(printed.replace("Z", "+00:00"))
+    except ValueError:
+        raise Denied(f"block {index} holds a time that is not one") from None
+
+
 def read(token: Biscuit) -> Chain:
     """Every block, as its exact fields. Refuses a token holding anything else.
 
     Nothing here evaluates the token. That is the point: it is decided whether
     the blocks are ones we write before any of them is run.
+
+    The library does not print a block's `trusting` clause, so that is the one
+    thing that cannot be seen here. It only widens which earlier facts the block's
+    own checks may use, and no block can hold a fact our checks ask about.
     """
     ids = token.revocation_ids  # a property, not a method
+    if any(len(block_id) != ID_HEX for block_id in ids):
+        raise Denied("a block is signed with a kind of key this gateway does not take")
+    count, request = token.block_count(), None
+    if count > 1:
+        last = policy.REQUEST_READ.fullmatch(token.block_source(count - 1) or "")
+        key = token.block_external_key(count - 1)
+        if last:
+            if key is None:
+                raise Denied("a request that nobody signed")
+            count -= 1
+            request = Request(digest=bytes.fromhex(last["digest"]), once=last["once"],
+                              signed_at=_time(last["signed_at"], count),
+                              signed_by=bytes(key.to_bytes()))
     blocks = []
-    for index in range(token.block_count()):
+    for index in range(count):
         pattern = policy.DELEGATION_READ if index else policy.AUTHORITY_READ
         found = pattern.fullmatch(token.block_source(index) or "")
         if found is None:
             raise Denied(f"block {index} is not one this gateway reads")
         part = found.groupdict()
-        try:
-            expires = (datetime.fromisoformat(part["expires"].replace("Z", "+00:00"))
-                       if part["expires"] else None)
-        except ValueError:
-            raise Denied(f"block {index} has an expiry that is not a time") from None
+        expires = _time(part["expires"], index) if part["expires"] else None
+        if part["holder"] and int(part["place"]) != index:
+            raise Denied(f"block {index} names a holder for another place in the chain")
         key = token.block_external_key(index) if index else None
         blocks.append((part, Link(
             id=ids[index], name=part["name"], context=part.get("context") or "",
@@ -302,25 +356,42 @@ def read(token: Biscuit) -> Chain:
     chain = Chain(
         root=blocks[0][1], links=tuple(link for _, link in blocks[1:]),
         purpose=bytes.fromhex(first["purpose"]) if first["purpose"] else None,
-        approve_above_paise=int(first["approve_above"]) if first["approve_above"] else None)
+        approve_above_paise=int(first["approve_above"]) if first["approve_above"] else None,
+        request=request)
     for index, link in enumerate(chain.links[:-1], start=1):
         if "delegate" not in (link.tools or ()):
             raise Denied(f"block {index + 1} was added by somebody who may not delegate")
+    # What is made out to a key can only be added to by that key. The checks in
+    # the blocks say so too. Here it gets said in words.
+    signers = dict(chain.proven)
+    for place, link in enumerate(chain.all):
+        last = place == len(chain.links)
+        if link.holder and signers.get(place) != link.holder and not (last and not request):
+            raise Denied(f"block {place + 1} was not added by the key block {place} is made out to")
     return chain
 
 
-def verify(token: Biscuit, op: Operation) -> None:
+def verify(token: Biscuit, op: Operation, *, asked: bytes | None = None) -> None:
     """Check one operation against the whole chain. Returns quietly, or raises.
 
     No boolean is returned, deliberately. A caller cannot forget to check a
     return value that does not exist, so a denial cannot be silently treated as
     permission - it stops execution instead.
+
+    `asked` is the digest of the request being answered, worked out by us. A token
+    that carries a signed request is good for that one and nothing else.
     """
-    read(token)
-    at = op.at or datetime.now(timezone.utc)
-    builder = AuthorizerBuilder(policy.AUTHORIZER, {
-        "tool": op.tool, "amount": op.amount_paise, "depth": op.depth, "at": at,
-        "payee": canonical_name(op.payee)})
+    chain = read(token)
+    source, facts = policy.AUTHORIZER, {
+        "tool": op.tool, "amount": op.amount_paise, "depth": op.depth,
+        "at": op.at or datetime.now(timezone.utc), "payee": canonical_name(op.payee)}
+    for place, key in chain.proven:
+        source += f"proven({place}, {{key{place}}});\n"
+        facts[f"key{place}"] = key
+    if asked is not None:
+        source += "request_sha256({asked});\n"
+        facts["asked"] = asked
+    builder = AuthorizerBuilder(source, facts)
     limits = builder.limits()
     limits.max_time = MAX_CHECK_TIME
     builder.set_limits(limits)

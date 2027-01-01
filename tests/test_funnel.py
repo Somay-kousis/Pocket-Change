@@ -91,7 +91,7 @@ def test_a_leaf_cannot_delegate():
     result = f.run(even_split(2), noop_execute)
     leaf = result.leaves[0]
     with pytest.raises(tokens.Denied):
-        tokens.verify(leaf.token, Operation("delegate", 0, depth=leaf.depth))
+        leaf.may(Operation("delegate", 0, depth=leaf.depth))
 
 
 # --- it stops ---------------------------------------------------------------
@@ -349,10 +349,10 @@ def test_the_mandate_itself_never_pays():
     assert payer.depth == 1
     assert payer.budget_paise == 10_000 * RUPEE
 
-    tokens.verify(payer.token, Operation("pay", 1, depth=payer.depth))
+    payer.may(Operation("pay", 1, depth=payer.depth))
     for forbidden in ("delegate", "search"):
         with pytest.raises(tokens.Denied):
-            tokens.verify(payer.token, Operation(forbidden, 0, depth=payer.depth))
+            payer.may(Operation(forbidden, 0, depth=payer.depth))
 
     assert result.root.state == funnel.DECOMPOSED
     assert result.committed_paise() == 10_000 * RUPEE

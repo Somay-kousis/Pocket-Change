@@ -45,7 +45,8 @@ from starlette.requests import Request as _Request
 from pydantic import (
     BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator)
 
-from . import access, config, counterparties, events, funnel as funnels, identity, intake, keys
+from . import access, config, counterparties, events, funnel as funnels, holder, identity, intake
+from . import keys
 from . import providers
 from . import token
 from . import memory as memory_bank
@@ -62,7 +63,7 @@ from .monitor import judges as monitor_judges
 from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation
 from .registry import AgentCard, AgentRegistry, ExceedsCard, UnknownAgent
 from .razorpay_client import FakeRail, from_env
-from .records import StoreUnavailable, put
+from .records import RecordExists, StoreUnavailable, create, delete, put
 from .revocations import Revocations
 from .records import from_env as stores_from_env
 
@@ -88,6 +89,7 @@ async def _lifespan(_: FastAPI):
                 state.replays.purge()
                 state.sessions.purge()
                 state.revocations.purge()
+                _forget_old_signatures()
             except Exception as exc:  # noqa: BLE001 - the next round tries again
                 print(f"sweep: {type(exc).__name__}: {exc}", file=sys.stderr)
             if stop.wait(SWEEP_SECONDS):
@@ -249,9 +251,9 @@ RUN_DEADLINE_SECONDS = 180.0
 
 MONITOR_ON = contextvars.ContextVar("pocketchange_monitor_on", default=True)
 
-# audit seq -> (token, the exact request, what it produced). Server-side only:
-# these hold live tokens, which is precisely why they never travel to a browser.
-_REPLAYABLE: dict[int, tuple[str, "PayRequest", dict[str, Any]]] = {}
+# audit seq -> (the leaf that paid, what it produced). Server-side only: these
+# hold live tokens and keys, which is precisely why they never travel to a browser.
+_REPLAYABLE: dict[int, tuple["_Leaf", dict[str, Any]]] = {}
 MAX_REPLAYABLE = 256
 
 state = State()
@@ -536,6 +538,7 @@ Context = Annotated[str, Field(min_length=1, max_length=MAX_CONTEXT_CHARS)]
 ToolName = Annotated[str, Field(min_length=1, max_length=MAX_TOOL_CHARS)]
 TokenString = Annotated[str, Field(min_length=1, max_length=MAX_TOKEN_CHARS)]
 PayeeName = Annotated[str, Field(min_length=1, max_length=MAX_IDENTITY_CHARS)]
+PublicKeyHex = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 def _bounded_json(value: Any, *, what: str, max_bytes: int, max_depth: int) -> Any:
@@ -588,6 +591,9 @@ class MandateRequest(BaseModel):
     approve_above_paise: Paise | None = Field(
         default=None,
         description="Ask a person from this amount on, counted since the last one they approved.")
+    holder: PublicKeyHex | None = Field(
+        default=None, description="Make it out to this Ed25519 public key. Each use must then "
+                                  "be signed by it, so a copy of the token is no use.")
 
 
 class MandateResponse(BaseModel):
@@ -616,6 +622,8 @@ class DelegateRequest(BaseModel):
     payees: list[PayeeName] | None = Field(
         default=None, min_length=1, max_length=MAX_PAYEES,
         description="The only parties the child may pay. It can drop some, never add one.")
+    holder: PublicKeyHex | None = Field(
+        default=None, description="Make the child out to this Ed25519 public key.")
     ttl_seconds: StrictInt | None = Field(
         default=None, gt=0, le=3600,
         description="Optional short life for the child, so an unused mandate expires.",
@@ -711,6 +719,8 @@ class Caller:
 
     bearer: Any
     chain: token.Chain
+    # Digest of the request its key signed, once we have checked it is this one.
+    asked: bytes | None = None
 
     @property
     def mandate_id(self) -> str:
@@ -725,15 +735,24 @@ class Caller:
         """Enough of the last block's id to find it again. It is not a secret."""
         return self.chain.leaf.id[:32]
 
+    @property
+    def key(self) -> str:
+        """The key that was shown to hold this token, or "" if none was."""
+        return self.chain.leaf.holder.hex()[:16] if self.chain.held_by_key else ""
+
 
 # Refuses this caller: (reason, status, more detail) -> the exception to raise.
 Deny = Callable[..., HTTPException]
 
 
 def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
-              detail: dict[str, Any] | None = None) -> tuple[Caller, Deny]:
+              detail: dict[str, Any] | None = None,
+              asked: dict[str, Any] | None = None) -> tuple[Caller, Deny]:
     """Is this token ours, made of what we write, not withdrawn, and held by an
     agent still in service? Asked in that order, before anything is asked of it.
+
+    `asked` is the request, for a route where the token is being used. Left out,
+    the token is only being looked at, and no proof of who holds it is needed.
 
     Every route that takes a token comes through here, so a check added here is
     added to all of them. Returns the caller, and the one way to refuse it: with
@@ -783,12 +802,70 @@ def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
     # worthless.
     if not context.strip():
         raise deny("empty context", 400)
-    return Caller(bearer, chain), deny
+    digest = _check_signature(chain, tool, asked, deny) if asked is not None else None
+    return Caller(bearer, chain, digest), deny
+
+
+# How old a signed request may be, and how far ahead a clock may run.
+SIGNED_WITHIN = timedelta(seconds=120)
+CLOCK_AHEAD = timedelta(seconds=30)
+
+
+def _keys_required() -> bool:
+    return os.environ.get("POCKETCHANGE_REQUIRE_HOLDER", "").strip() == "1"
+
+
+def _check_signature(chain: token.Chain, tool: str, asked: dict[str, Any],
+                     deny: Deny) -> bytes | None:
+    """Was this request signed by the key the token is made out to, just now, and
+    for the first time? See holder.py for the other half.
+
+    A token made out to nobody is taken as it is: whoever has it can use it. Set
+    POCKETCHANGE_REQUIRE_HOLDER=1 to take no such tokens.
+    """
+    request = chain.request
+    if request is None:
+        if chain.leaf.holder:
+            raise deny("this token is made out to a key, and the request is not signed", 401)
+        if _keys_required():
+            raise deny("this gateway only takes tokens made out to a key", 401)
+        return None
+    if _keys_required() and not chain.held_by_key:
+        raise deny("this gateway only takes tokens made out to a key", 401)
+    try:
+        digest = holder.digest(tool, asked)
+    except ValueError as exc:
+        raise deny(f"cannot be checked against a signature: {exc}", 422) from exc
+    if digest != request.digest:
+        raise deny("the token was signed for another request", 401)
+    now = datetime.now(timezone.utc)
+    if not -CLOCK_AHEAD <= now - request.signed_at <= SIGNED_WITHIN:
+        raise deny(f"signed at {request.signed_at.isoformat()}, and it is {now.isoformat()}", 401)
+    try:
+        create(state.records, "signed", f"{chain.leaf.id[:64]}:{request.once}",
+               {"until": (request.signed_at + SIGNED_WITHIN + CLOCK_AHEAD).isoformat()})
+    except RecordExists as exc:
+        raise deny("this signed request was already used. Sign it again to send it again",
+                   409) from exc
+    return digest
+
+
+def _forget_old_signatures() -> None:
+    now = datetime.now(timezone.utc)
+    for key, row in state.records.all("signed"):
+        if datetime.fromisoformat(row["until"]) <= now:
+            delete(state.records, "signed", key)
+
+
+def _sent(req: BaseModel) -> dict[str, Any]:
+    """The request as the caller wrote it: only the fields it sent, without the
+    token, which is what carries the signature over the rest."""
+    return req.model_dump(exclude_unset=True, exclude={"aip_token"})
 
 
 def _authorise(caller: Caller, op: Operation, deny: Deny) -> None:
     try:
-        token.verify(caller.bearer, op)
+        token.verify(caller.bearer, op, asked=caller.asked)
     except token.Denied as exc:
         raise deny(f"not allowed: {exc.why}", 403) from exc
 
@@ -1213,6 +1290,24 @@ def _search_for(node) -> list[dict[str, Any]]:
         return []
 
 
+@dataclass(frozen=True)
+class _Leaf:
+    """A leaf's token, its key, and what it asks for. Signed afresh for each use,
+    because a signed request is good once."""
+
+    bearer: Any
+    key: Any
+    fields: dict[str, Any]
+
+    def request(self) -> PayRequest:
+        bearer = self.bearer
+        if self.key is not None:
+            asked = _sent(PayRequest(**self.fields))
+            bearer = bearer.append_third_party(self.key.public_key, holder.request_block(
+                bearer, self.key, tool="pay", body=asked))
+        return PayRequest(**self.fields, aip_token=token.serialize(bearer))
+
+
 def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     """A leaf pays, through the same nine steps as any external caller.
 
@@ -1228,20 +1323,18 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
         "type": "http", "method": "POST", "path": "/pay",
         "headers": [], "query_string": b"", "state": {},
     })
-    raw_token = token.serialize(node.token)
-    body = PayRequest(
-        amount_paise=node.budget_paise,
-        cart={"node": node.id, "for": node.description},
-        context=f"leaf of the funnel: {node.description}",
-        aip_token=raw_token,
+    leaf = _Leaf(node.token, getattr(node, "key", None), {
+        "amount_paise": node.budget_paise,
+        "cart": {"node": node.id, "for": node.description},
+        "context": f"leaf of the funnel: {node.description}",
         # Named only when the task actually names one. A `catalogue` leaf has no
         # counterparty to speak of, and inventing one would put fiction into the
         # one record in this system that is supposed to be ours.
-        counterparty=node.supplier or None,
-    )
+        **({"counterparty": node.supplier} if node.supplier else {}),
+    })
     reset = MONITOR_ON.set(monitor)
     try:
-        response = pay(shim, body)
+        response = pay(shim, leaf.request())
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         if exc.status_code == 202:
@@ -1256,7 +1349,7 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     # These hold live tokens, so only the recent ones are kept.
     for old in list(_REPLAYABLE)[:-MAX_REPLAYABLE]:
         _REPLAYABLE.pop(old, None)
-    _REPLAYABLE[response.audit_seq] = (raw_token, body, {
+    _REPLAYABLE[response.audit_seq] = (leaf, {
         "order_id": response.order_id,
         "amount_paise": response.amount_paise,
         "mandate_id": response.mandate_id,
@@ -1417,14 +1510,15 @@ def healthz() -> dict[str, Any]:
 
 
 def _open_mandate(*, budget_paise: int, max_depth: int, expires: datetime, purpose: str,
-                  payees: list[str] | None = None,
-                  approve_above_paise: int | None = None) -> tuple[Any, str]:
+                  payees: list[str] | None = None, approve_above_paise: int | None = None,
+                  made_out_to: str | None = None) -> tuple[Any, str]:
     """Sign a mandate, open its account and write it down. The one place it happens."""
     root = token.mint(
         state.principal, budget_paise=budget_paise, max_depth=max_depth, expires=expires,
         key_id=state.keys.key_id, tools=MANDATE_TOOLS,
         payees=tuple(payees) if payees else None, purpose=purpose,
-        approve_above_paise=approve_above_paise)
+        approve_above_paise=approve_above_paise,
+        holder=bytes.fromhex(made_out_to) if made_out_to else None)
     mid = token.mandate_id(root)
     state.ledger.open(mid, budget_paise)
     # Kept so the monitor can compare an action against the original authorisation.
@@ -1435,7 +1529,8 @@ def _open_mandate(*, budget_paise: int, max_depth: int, expires: datetime, purpo
         amount_paise=budget_paise,
         detail={"max_depth": max_depth, "expires": expires.isoformat(),
                 "payees": list(payees) if payees else None,
-                "approve_above_paise": approve_above_paise})
+                "approve_above_paise": approve_above_paise,
+                "holder": (made_out_to or "")[:16]})
     return root, mid
 
 
@@ -1450,10 +1545,15 @@ def create_mandate(request: Request, req: MandateRequest) -> MandateResponse:
     stop narrowing its own token and simply ask for a new root with any budget.
     """
     require_operator(request, tool="mandate", context=req.purpose)
+    if _keys_required() and not req.holder:
+        raise HTTPException(422, {
+            "denied": "this gateway only signs mandates made out to a key",
+            "hint": "send holder: the agent's 32 byte Ed25519 public key, in hex"})
     expires = datetime.now(timezone.utc) + timedelta(seconds=req.ttl_seconds)
     root, mid = _open_mandate(
         budget_paise=req.budget_paise, max_depth=req.max_depth, expires=expires,
-        purpose=req.purpose, payees=req.payees, approve_above_paise=req.approve_above_paise)
+        purpose=req.purpose, payees=req.payees, approve_above_paise=req.approve_above_paise,
+        made_out_to=req.holder)
     return MandateResponse(
         mandate_id=mid, token=token.serialize(root), budget_paise=req.budget_paise,
         expires=expires, purpose=req.purpose)
@@ -1473,6 +1573,12 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
                              amount_paise=req.budget_paise, detail=asked)
     _note_claimed_depth(caller, req.depth, tool="delegate", context=req.context)
     chain = caller.chain
+    if chain.request or chain.leaf.holder:
+        # The next block has to be signed by that key, and we do not have it.
+        raise deny("this token is made out to a key, so only its holder can hand it on "
+                   "(see pocketchange.holder.delegate)", 409)
+    if _keys_required() and not req.holder:
+        raise deny("this gateway only takes tokens made out to a key", 422)
 
     # Delegation is itself a capability. Without this check any token holder can
     # mint children, so a shopper could mint itself a payer and the whole sibling
@@ -1496,7 +1602,8 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
     # authority nobody had is a false record.
     try:
         grant = Grant(tuple(dict.fromkeys(req.tools)), req.budget_paise,
-                      payees=tuple(req.payees) if req.payees else None)
+                      payees=tuple(req.payees) if req.payees else None,
+                      holder=bytes.fromhex(req.holder) if req.holder else None)
         for name in grant.tools:
             for payee in grant.payees or (anyone,):
                 token.verify(caller.bearer,
@@ -1543,6 +1650,7 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
         context=req.context, amount_paise=req.budget_paise,
         detail={"to": name, "token": caller.token_id, "made": made,
                 "payees": list(grant.payees) if grant.payees else None,
+                "holder": (req.holder or "")[:16],
                 "expires": expires.isoformat() if expires else None})
     return {
         "token": raw,
@@ -1567,11 +1675,12 @@ def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
         target, deny = _identify(req.token, tool="revoke", context=req.reason)
         block_id = target.chain.leaf.id
         if request.headers.get("x-aip-token") or request.headers.get("authorization"):
-            holder, deny = _identify(bearer_token(request), tool="revoke", context=req.reason)
-            mine = holder.chain.ids
+            caller, deny = _identify(bearer_token(request), tool="revoke", context=req.reason,
+                                     asked=_sent(req))
+            mine = caller.chain.ids
             if target.chain.ids[:len(mine)] != mine:
                 raise deny("this token was not made from yours", 403)
-            by = holder.name
+            by = caller.name
         else:
             require_operator(request, tool="revoke", mandate_id=target.mandate_id,
                              context=req.reason)
@@ -1641,7 +1750,8 @@ def pay(
 
     # 2. identify - signature, contents, withdrawn or not, still in service
     payee = req.counterparty or ""
-    caller, deny = _identify(raw, tool="pay", context=req.context,
+    #    and, if the token is made out to a key, whether that key signed this
+    caller, deny = _identify(raw, tool="pay", context=req.context, asked=_sent(req),
                              amount_paise=req.amount_paise, detail={"payee": payee})
     _note_claimed_depth(caller, req.depth, tool="pay", context=req.context)
     chain, mid = caller.chain, caller.mandate_id
@@ -1806,6 +1916,7 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
         context=req.context, counterparty=req.counterparty, actor=caller.name,
         detail={
             "payee": req.counterparty or "", "cart": req.cart, "token": caller.token_id,
+            "held_by_key": caller.key,
             "monitor": (judgement.verdict.value if ran
                         else judgement.missing if judgement.missing
                         else "skipped" if not wanted else "unconfigured"),
@@ -1895,7 +2006,7 @@ def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: st
         reason=f"monitor escalated: {reason}" if kind == "payment" else reason,
         context=req.context, amount_paise=req.amount_paise,
         detail={"approval_id": approval.id, "held_because": kind, "payee": req.counterparty or "",
-                "cart": req.cart, "token": caller.token_id,
+                "cart": req.cart, "token": caller.token_id, "held_by_key": caller.key,
                 "expires_at": approval.expires_at.isoformat(), **(detail or {})})
     return HTTPException(202, {
         "status": "pending_approval",
@@ -2080,12 +2191,14 @@ def payout(request: Request, req: Annotated[PayoutRequest, Body()]) -> dict[str,
     if req.aip_token:
         request.state.a2a_token = req.aip_token
     caller, deny = _identify(bearer_token(request), tool="payout", context=req.context,
-                             amount_paise=req.amount_paise, detail={"account": req.account})
+                             amount_paise=req.amount_paise, asked=_sent(req),
+                             detail={"account": req.account})
     _note_claimed_depth(caller, req.depth, tool="payout", context=req.context)
     try:
         token.verify(caller.bearer, Operation(
             "payout", req.amount_paise, depth=caller.chain.depth,
-            payee=(caller.chain.payees or ("",))[0], at=datetime.now(timezone.utc)))
+            payee=(caller.chain.payees or ("",))[0], at=datetime.now(timezone.utc)),
+            asked=caller.asked)
     except token.Denied as exc:
         raise deny("scope never granted: no block in this chain permits payout", 403) from exc
 
@@ -2748,14 +2861,14 @@ def replay_payment(audit_seq: int) -> dict[str, Any]:
     if recorded is None:
         raise HTTPException(404, f"no replayable payment at audit seq {audit_seq}")
 
-    raw, body, first = recorded
+    leaf, first = recorded
     before = state.ledger.state(body_mandate := first["mandate_id"])
 
     shim = _Request({
         "type": "http", "method": "POST", "path": "/pay",
         "headers": [], "query_string": b"", "state": {},
     })
-    response = pay(shim, body)
+    response = pay(shim, leaf.request())
     after = state.ledger.state(body_mandate)
 
     return {

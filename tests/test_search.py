@@ -83,20 +83,20 @@ def test_a_search_child_cannot_spend_a_single_paisa():
     looker = f.search_child(f.root)
     assert looker.budget_paise == 0
     with pytest.raises(tokens.Denied):
-        tokens.verify(looker.token, Operation("pay", 1, depth=looker.depth))
+        looker.may(Operation("pay", 1, depth=looker.depth))
 
 
 def test_a_search_child_cannot_delegate_either():
     f = _funnel()
     looker = f.search_child(f.root)
     with pytest.raises(tokens.Denied):
-        tokens.verify(looker.token, Operation("delegate", 0, depth=looker.depth))
+        looker.may(Operation("delegate", 0, depth=looker.depth))
 
 
 def test_a_search_child_may_search():
     f = _funnel()
     looker = f.search_child(f.root)
-    tokens.verify(looker.token, Operation("search", 0, depth=looker.depth))
+    looker.may(Operation("search", 0, depth=looker.depth))
 
 
 def test_a_best_sourced_leaf_searches_before_it_pays():
@@ -180,9 +180,9 @@ def test_a_node_that_pays_cannot_also_read_the_open_web():
               if not n.is_helper and n.depth > 0 and not tokens.is_broker(n.token)]
     assert leaves
     for node in leaves:
-        tokens.verify(node.token, Operation("pay", 1, depth=node.depth))
+        node.may(Operation("pay", 1, depth=node.depth))
         with pytest.raises(tokens.Denied):
-            tokens.verify(node.token, Operation("search", 0, depth=node.depth))
+            node.may(Operation("search", 0, depth=node.depth))
 
     branches = [n for n in result.root.walk()
                 if not n.is_helper and n.depth > 0 and tokens.is_broker(n.token)]
@@ -191,6 +191,6 @@ def test_a_node_that_pays_cannot_also_read_the_open_web():
     lookers = [n for n in result.root.walk() if n.is_helper]
     assert lookers
     for looker in lookers:
-        tokens.verify(looker.token, Operation("search", 0, depth=looker.depth))
+        looker.may(Operation("search", 0, depth=looker.depth))
         with pytest.raises(tokens.Denied):
-            tokens.verify(looker.token, Operation("pay", 1, depth=looker.depth))
+            looker.may(Operation("pay", 1, depth=looker.depth))

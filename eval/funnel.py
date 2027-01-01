@@ -118,7 +118,7 @@ def main() -> int:
 
     leaf = result.leaves[0]
     try:
-        tokens.verify(leaf.token, Operation("delegate", 0, depth=leaf.depth))
+        leaf.may(Operation("delegate", 0, depth=leaf.depth))
         recruits = "NO - a leaf can delegate"
     except tokens.Denied:
         recruits = "yes"
