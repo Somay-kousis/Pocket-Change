@@ -5,7 +5,7 @@ recursion, the attenuation and every bound are arithmetic, so the expensive part
 of the system - asking a model what the sub-tasks are - is the only part that
 costs anything, and it is one call per branch node rather than one per node.
 
-Then the same machinery is pushed until each of the four fault bounds fires, to
+Then the same machinery is pushed until each of the five fault bounds fires, to
 show that it refuses rather than quietly returning a smaller tree.
 
 Run:  python -m eval.funnel
@@ -135,13 +135,16 @@ def main() -> int:
           "incomplete\n  tree AND says so, rather than a smaller tree that "
           "looks finished.\n")
 
+    heard = []
+
     def probe(label, bounds, decompose):
         g = funnel.Funnel(root_token(BUDGET), description="equip the office",
                           budget_paise=BUDGET, bounds=bounds,
                           bus=events.EventBus(history=10_000))
         r = g.run(decompose, buy)
         reason = r.refusals[0][1] if r.refusals else "—"
-        print(f"  {label:<22} nodes {r.nodes:>4}   complete "
+        heard.extend(r.stopped)
+        print(f"  {label:<24} nodes {r.nodes:>4}   complete "
               f"{str(r.complete):<5}  refused: {reason}")
 
     probe("fan-out of 8 (max 6)", funnel.Bounds(decompose_floor_paise=FLOOR),
@@ -153,6 +156,8 @@ def main() -> int:
           lambda n: [funnel.SubTask(n.description, n.budget_paise // 2)])
     probe("allocating twice its own", funnel.Bounds(decompose_floor_paise=FLOOR),
           lambda n: [funnel.SubTask(f"{n.description} greedy", n.budget_paise * 2)])
+    probe("one order above the rail", funnel.Bounds(decompose_floor_paise=FLOOR),
+          lambda n: [])
 
     banner("HOW IT ENDS WHEN NOTHING IS WRONG")
     print("  depth cap 8, floor ₹10,000, budget divided by three each layer:\n"
@@ -162,7 +167,8 @@ def main() -> int:
           "  recursion is bounded by log(budget / floor) whatever the cap says.\n")
 
     ok = (s["nodes"] == 121 and s["max_depth_reached"] == 4
-          and result.complete and len(mandates) == 1 and depths_ok)
+          and result.complete and len(mandates) == 1 and depths_ok
+          and heard == ["fan-out", "node budget", "cycle", "conservation", "rail limit"])
     print("\033[1m" + ("  PASS" if ok else "  FAIL") + "\033[0m")
     return 0 if ok else 1
 

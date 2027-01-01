@@ -16,6 +16,7 @@ What to watch:
   * a leaf holds `pay` and not `delegate` - it can misspend its own ₹7,407 and
     cannot recruit anything to help.
   * tamper with one leaf's amount and the chain refuses it, at that leaf only.
+  * one more payer, with a good token of its own, is refused: the ceiling is reached.
 
 Run:  .venv/bin/python scripts/demo_funnel.py
 """
@@ -150,8 +151,21 @@ def main():
     print(f"  reserved (in flight)  {rupees(ledger['reserved_paise'])}")
     print(f"  ceiling               {rupees(ledger['cap_paise'])}")
     print(f"  audit entries         {len(client.get('/audit').json()['entries'])}")
+
+    # The 81 budgets were divided out of the ceiling, so paying them cannot show that
+    # there is one. This is a payer the plan knows nothing of, with a token that allows
+    # what it asks for. Only the ledger stands in its way.
+    extra = result.leaves[0].budget_paise
+    one_more = tokens.attenuate(root_token, to="agent://pocketchange/one-more",
+                                grant=Grant(("pay",), extra), context="one more payer")
+    asked = {"amount_paise": extra, "cart": {"node": "one-more"}, "context": "and one for me"}
+    turned_away = client.post("/pay", headers={"X-AIP-Token": tokens.serialize(one_more)},
+                              json=asked)
+    ledger = client.get(f"/mandates/{root['mandate_id']}").json()
     over = ledger["committed_paise"] > BUDGET
-    print(f"\n  81 independent payers could not exceed one ceiling:  "
+    print(f"  one more, for {rupees(extra)}   {turned_away.status_code}  "
+          f"{turned_away.json().get('detail', {}).get('denied', '')[:44]}")
+    print(f"\n  82 independent payers could not exceed one ceiling:  "
           f"{'NO - OVERSPENT' if over else 'confirmed'}")
 
     heading("WHAT THE SEARCHERS FOUND")
@@ -210,7 +224,8 @@ def main():
           f"{stolen.json().get('detail', {}).get('denied', '')[:64]}")
 
     heading("SUMMARY")
-    ok = (len(paid) == 81 and not over and stolen.status_code == 401
+    ok = (len(paid) == 81 and not over and turned_away.status_code == 402
+          and stolen.status_code == 401
           and ledger["committed_paise"] == sum(p["amount_paise"] for p in paid))
     print(f"  {s['nodes']} nodes ({len(searched)} of them zero-budget lookers)  |  "
           f"{len(paid)} payments  |  "

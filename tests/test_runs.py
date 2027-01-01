@@ -247,3 +247,27 @@ def test_it_is_not_called_exact_when_a_person_may_be_asked_instead(gw, monkeypat
     said = start(gw, floor_paise=5_000 * RUPEE).json()
     assert said["model_calls_exact"] is (not setting)
     assert (said["expected_model_calls"] == len(asked)) is (not setting)
+
+
+# --- the two programs that show it ---------------------------------------------
+
+
+def test_the_demo_fails_when_the_ledger_has_no_ceiling(monkeypatch, capsys):
+    """Its 81 budgets are divided out of the ceiling, so they never reached it."""
+    from pocketchange.ledger import MemoryLedger
+    from scripts import demo_funnel
+
+    opened = MemoryLedger.open
+    monkeypatch.setattr(MemoryLedger, "open", lambda self, mid, cap: opened(self, mid, cap * 2))
+    assert demo_funnel.main() == 1
+    assert "402" not in capsys.readouterr().out
+
+
+def test_every_bound_that_is_a_fault_is_shown_stopping_something(capsys):
+    from eval import funnel as shown
+
+    assert shown.main() == 0
+    said = capsys.readouterr().out
+    for reason in ("fan-out", "node budget", "cycle", "conservation",
+                   "above the rail's per-order limit"):
+        assert f"refused: {reason}" in said
