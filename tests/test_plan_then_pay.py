@@ -276,8 +276,9 @@ def test_a_model_that_is_shown_whole_rupees_can_still_say_one_item():
     about one of them, the model can only answer 33,333, and that was called a cycle."""
     class Chain:
         def invoke(self, asked):
-            named = [f"laptop {c}" for c in "abc"] if asked["depth"] == 0 else [asked["description"]]
-            share = 40_000 if asked["depth"] == 0 else asked["budget_rupees"]
+            named, share = [asked["description"]], asked["budget_rupees"]
+            if asked["depth"] == 0:
+                named, share = [f"laptop {c}" for c in "abc"], 40_000
             return Decomposition(subtasks=[
                 ProposedSubTask(description=name, budget_rupees=share) for name in named])
 

@@ -10,11 +10,11 @@ import threading
 
 import pytest
 
-from pocketchange import events, funnel, gateway
+from pocketchange import events, funnel, gateway, token as tokens
 from pocketchange.audit import Decision
 from pocketchange.funnel import SubTask
 from pocketchange.monitor import Judgement, Verdict
-from pocketchange.policy import RUPEE
+from pocketchange.policy import RUPEE, Operation
 from tests.attacks.conftest import Gateway
 
 
@@ -118,6 +118,35 @@ def test_a_supplier_whose_name_is_in_the_task_is_still_said_to_be_the_only_one(t
     assert gateway._purpose_of(req) == f"{task}. Buy only from Dell."
 
 
+def test_the_critic_is_told_which_supplier_was_named(monkeypatch):
+    from agent.nodes import critic_node
+
+    told = []
+    monkeypatch.setattr(gateway, "have_model", lambda: True)
+    monkeypatch.setattr(critic_node, "make_critic", lambda intent: told.append(intent))
+    gateway._make_critic(gateway.RunRequest(
+        task="buy laptops", budget_paise=100, sourcing="specific", supplier="meridian-systems"))
+    assert told == ["buy laptops. Buy only from meridian-systems."]
+
+
+def test_the_mandate_itself_can_pay_nobody_but_the_named_supplier(gw, monkeypatch):
+    """Every leaf says so too. This is what holds if one of them ever does not."""
+    signed, opened = [], gateway._open_mandate
+
+    def watching(**kw):
+        root, mid = opened(**kw)
+        signed.append(root)
+        return root, mid
+
+    monkeypatch.setattr(gateway, "_open_mandate", watching)
+    scripted(monkeypatch, ways(2))
+    start(gw, sourcing="specific", supplier="meridian-systems")
+    root, = signed
+    tokens.verify(root, Operation("pay", 1, payee="meridian-systems"))
+    with pytest.raises(tokens.Denied):
+        tokens.verify(root, Operation("pay", 1, payee="clearline-traders"))
+
+
 # --- what is left to read ------------------------------------------------------
 
 
@@ -175,6 +204,16 @@ def test_the_audit_says_what_was_paid_and_not_what_was_planned(gw, monkeypatch):
     mid = start(gw).json()["mandate_id"]
     assert gw.state.ledger.state(mid).committed_paise == 200
     assert written(gw, mid).amount_paise == 200
+
+
+def test_a_run_the_rail_has_not_answered_is_not_waiting_for_a_person(gw, monkeypatch):
+    def silence(node, mid, *, monitor):
+        raise funnel.Escalated("the rail did not say", approval_id=None)
+
+    monkeypatch.setattr(gateway, "_pay_internal", silence)
+    scripted(monkeypatch, ways(2))
+    entry = written(gw, start(gw).json()["mandate_id"])
+    assert entry.decision is Decision.UNSETTLED and entry.detail["approval_ids"] == []
 
 
 def test_a_run_with_a_refusal_in_it_is_denied_even_if_something_waits(gw, monkeypatch):

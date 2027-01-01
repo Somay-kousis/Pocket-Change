@@ -1085,8 +1085,9 @@ def _expected_model_calls(req: RunRequest, using_model: bool) -> int:
     Exact for the departmental decomposer, as long as the critic refuses nothing and
     no payment goes to a person before the monitor sees it (see start_run). For a
     model it is what an even split would cost, and that is neither a total nor a
-    limit: a model divides unevenly and keeps going where the work does. One run predicted at 5 calls made closer
-    to 17. `model_calls_exact` is there so that nothing shows it as a total.
+    limit: a model divides unevenly and keeps going where the work does. One run
+    predicted at 5 calls made closer to 17. `model_calls_exact` is there so that nothing
+    shows it as a total.
     """
     plans = asked = 0
 
