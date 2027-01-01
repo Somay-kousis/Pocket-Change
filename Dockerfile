@@ -8,7 +8,7 @@
 # The bases are named by digest. A tag is whatever it points at on the day, and the day
 # somebody else decides that is not one you get to choose. Dependabot moves these.
 
-FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS console
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS console
 WORKDIR /console
 COPY frontend/package.json frontend/package-lock.json ./
 # Not --omit=dev: vite is a devDependency, and this stage exists to run it. Nothing it
