@@ -223,3 +223,31 @@ test('that the session has ended stays there too', async () => {
   await tick()
   assert.match(page.text('#sign-in .trouble'), /session has ended/i)
 })
+
+test('an old answer about who this is does not undo a sign-in', async () => {
+  ticking()
+  const page = await console_({ ...closed, 'POST /session': operator })
+  const slow = later()
+  page.answers['GET /session'] = () => slow.answer
+  await tick()
+  page.answers['GET /session'] = operator
+  await page.signIn()
+  assert.ok(page.shown('#console'))
+  slow.give(stranger)
+  await settle()
+  assert.ok(page.shown('#console'))
+  assert.ok(!page.shown('#sign-in'))
+})
+
+test('an old question that failed does not say the gateway is gone', async () => {
+  ticking()
+  const page = await console_({ ...closed, 'POST /session': operator })
+  const slow = later()
+  page.answers['GET /session'] = () => slow.answer
+  await tick()
+  page.answers['GET /session'] = operator
+  await page.signIn()
+  slow.fail(new TypeError('Failed to fetch'))
+  await settle()
+  assert.ok(!page.shown('#no-gateway'))
+})

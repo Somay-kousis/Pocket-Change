@@ -30,12 +30,19 @@ export async function start() {
   // --- who is here ---------------------------------------------------------------
 
   /** Ask who this is, and read what they may see. It is done again every few seconds and begins
-   * with the one question that is never refused, because every refusal is written in the trail. */
+   * with the one question that is never refused, because every refusal is written in the trail.
+   *
+   * Only the newest answer counts. One that was asked for before a sign-in and came after it used
+   * to say that the session had ended. */
+  let asked = 0
   async function enter() {
+    const turn = asked += 1
     let who
     try {
       who = await gateway.session()
+      if (turn !== asked) return
     } catch (problem) {
+      if (turn !== asked) return
       trouble(byId('no-gateway'), 'No gateway', problem)
       return
     }
