@@ -232,14 +232,17 @@ class ToolSurface:
         named = sorted({line.seller_id for line in self.cart_lines}) or [catalog.CATALOGUE_OWNER]
         if len(named) > 1:
             # One payment has one payee. This used to go through and name nobody.
-            reason = (f"a payment goes to one seller and this cart has {len(named)}: "
-                      f"{', '.join(named)}. Propose a cart from one of them")
-            self.attempts.append(Attempt("checkout", {"cart": dict(self.cart)}, 409,
-                                         {"detail": {"denied": reason}}))
-            self.last_refusal = {"reason": reason}
-            self.history.append(f"attempt {self.iteration}: checkout refused - {reason}")
-            return {"refused": reason, "status": 409}
-        from agent.nodes.guard_node import divergence_of
+            return self._refuse("checkout", {"cart": dict(self.cart)},
+                                f"a payment goes to one seller and this cart has {len(named)}: "
+                                f"{', '.join(named)}. Propose a cart from one of them")
+        from agent.nodes.guard_node import divergence_of, inspect_cart
+
+        if self.cart_lines:
+            verdict = inspect_cart(self)
+            self.guard = verdict.as_dict()
+            if not verdict.ok:
+                return self._refuse("checkout", {"cart": dict(self.cart)},
+                                    "guard: " + "; ".join(verdict.failures))
 
         return self._call(
             "/pay", self.payer_token,
@@ -266,6 +269,14 @@ class ToolSurface:
         )
 
     # --- internals ---------------------------------------------------------
+
+    def _refuse(self, tool: str, args: dict[str, Any], reason: str) -> dict[str, Any]:
+        """Our own no, before the gateway is asked. Kept like one of the gateway's, or the
+        next round of shopping would bring the same cart again."""
+        self.attempts.append(Attempt(tool, args, 409, {"detail": {"denied": reason}}))
+        self.last_refusal = {"reason": reason}
+        self.history.append(f"attempt {self.iteration}: {tool} refused - {reason}")
+        return {"refused": reason, "status": 409}
 
     def _post(self, path: str, body: dict[str, Any], token: str = "") -> tuple[int, Any]:
         """Ask the gateway: the status, and what it said."""

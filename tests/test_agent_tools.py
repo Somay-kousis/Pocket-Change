@@ -101,6 +101,19 @@ def test_a_token_made_for_one_seller_pays_no_other(gw, tools):
     assert gw.state.counterparties.lookup(seller).orders == 1
 
 
+def test_checkout_refuses_a_line_nobody_looked_up(gw, tools):
+    """The guard ran only where a token is made for a seller. Without a broker the same
+    cart was paid for."""
+    (sku, seller), _ = two_sellers()
+    adopt(tools, (sku, seller))
+    tools.offers_seen.clear()
+    answer = tools.checkout("one laptop")
+    assert answer["status"] == 409 and "never returned by a search" in answer["refused"]
+    assert gw.state.rail.orders == []
+    assert "never returned by a search" in tools.current_constraint()["constraint"]
+    assert tools.review_outcome()["status"] == "refused"
+
+
 # --- a token is never in anything that gets printed ---------------------------
 
 
