@@ -26,7 +26,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Callable
 
 from nacl.signing import SigningKey
 
@@ -151,6 +151,8 @@ class AuditLog:
         self._lock = threading.Lock()
         self._records = records
         self.key = key or AuditKey(os.urandom(32))
+        # Told of every entry once it is written. See notify.py.
+        self.listener: Callable[[AuditEntry], None] | None = None
         self._entries: list[AuditEntry] = [
             AuditEntry.from_dict(row) for _, row in (records.all(self.KIND) if records else [])]
         self._tree = av.Tree()
@@ -229,7 +231,9 @@ class AuditLog:
                         {"head": self._signed(), "key": self.key.public})
                 except StoreUnavailable:
                     pass                         # the next one signs over this one too
-            return entry
+        if self.listener is not None:
+            self.listener(entry)
+        return entry
 
     def _signed(self) -> str:
         if not self._note:
