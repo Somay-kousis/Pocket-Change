@@ -283,6 +283,11 @@ class ApprovalStore:
         found = [PendingApproval.from_row(row) for _, row in self._records.all(self.KIND)]
         return sorted((a for a in found if a.is_open), key=lambda a: a.created_at)
 
+    def refused(self) -> list[PendingApproval]:
+        """What somebody said no to, as long as answers are kept."""
+        found = [PendingApproval.from_row(row) for _, row in self._records.all(self.KIND)]
+        return [a for a in found if a.status is ApprovalStatus.DENIED]
+
     def expired(self) -> list[PendingApproval]:
         """Mark and return approvals nobody answered in time.
 

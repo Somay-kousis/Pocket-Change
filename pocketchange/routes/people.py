@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import logging
 import threading
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -12,8 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from .. import access, counterparties, running, settlement
 from ..approvals import AlreadyResolved, PendingApproval, UnknownApproval
 from ..audit import Decision
-from ..idempotency import derive_key
-from ..records import put
+from ..records import StoreUnavailable, put
 from ..registry import ExceedsCard
 from ..revocations import EVERYTHING
 from .authority import stop
@@ -23,6 +22,7 @@ from .shapes import ApprovalDecision
 from .who import (
     OPERATOR_HEADER, because_stopped, not_the_operator, operators, require_operator, who_decided)
 
+log = logging.getLogger("pocketchange")
 router = APIRouter()
 
 
@@ -167,7 +167,7 @@ def decide_approval(request: Request, approval_id: str,
     if not approved:
         # Remembered before anything else is done about it. If giving the budget
         # back fails, that is put right later. A forgotten no is not.
-        ended = _remember_refusal(approval, by)
+        ended = _remember_refusal(approval)
         release(approval.reservation_id)
         running.state.replays.forget(approval.idempotency_key)
         entry = running.state.audit.append(
@@ -218,8 +218,12 @@ def decide_approval(request: Request, approval_id: str,
     )
     # A person has now seen where this mandate and this supplier stand. Counting
     # starts again.
-    put(running.state.records, "unseen", approval.mandate_id, {"paise": 0})
-    put(running.state.records, "paid_to", counterparties.party(approval.counterparty), {})
+    try:
+        put(running.state.records, "unseen", approval.mandate_id, {"paise": 0})
+        put(running.state.records, "paid_to", counterparties.party(approval.counterparty), {})
+    except StoreUnavailable:
+        # It was paid, and that is the answer. Somebody may be asked once more than needed.
+        log.warning("the counts for %s go on from where they were", approval.id)
     return {"approval_id": approval.id, "status": "approved", **result}
 
 
@@ -284,21 +288,14 @@ def _still_in_service(approval: PendingApproval, by: str) -> None:
             raise HTTPException(409, {"denied": str(exc), "audit_seq": entry.seq}) from exc
 
 
-def _remember_refusal(approval: PendingApproval, by: str) -> bool:
+def _remember_refusal(approval: PendingApproval) -> bool:
     """Make a no last. Returns whether it was the one that stopped the mandate.
 
-    The exact payment is not asked about again under this mandate. The same cart
-    at another price goes back to a person whatever the monitor thinks. And an
-    agent that has been told no three times has its answer.
+    An agent that has been told no three times has its answer.
     """
-    no = {"by": by, "at": datetime.now(timezone.utc).isoformat()}
-    put(running.state.records, "refused", approval.idempotency_key, no)
-    put(running.state.records, "refused", derive_key(
-        mandate_id=approval.mandate_id, tool="refused", payload=approval.cart), no)
-    count = running.state.records.update(
-        "refusals", approval.mandate_id, lambda row: {"n": (row["n"] if row else 0) + 1})
-    if count is None or count["n"] < REFUSALS_BEFORE_STOP:
+    count = settlement.make_it_last(running.state, approval)
+    if count < REFUSALS_BEFORE_STOP:
         return False
     stop(approval.mandate_id, mandate_id=approval.mandate_id, by="gateway",
-          reason=f"a person refused {count['n']} payments under it")
+          reason=f"a person refused {count} payments under it")
     return True

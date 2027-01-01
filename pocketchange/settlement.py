@@ -29,15 +29,16 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from .approvals import ApprovalStore
+from .approvals import ApprovalStore, PendingApproval
 from .audit import AuditLog, AuditUnavailable, Decision
 from .counterparties import CounterpartyBook
-from .idempotency import ReplayStore
+from .idempotency import ReplayStore, derive_key
 from .ledger import (
     CHARGING, HELD, UNKNOWN, Ledger, LedgerError, LedgerUnavailable, Reservation,
     UnknownReservation)
 from .razorpay_client import Order, PaymentError, PaymentRail, PaymentUnknown, receipt_for
 from .records import Records, StoreUnavailable, delete, put
+from .revocations import Revocations
 
 log = logging.getLogger("pocketchange")
 
@@ -82,6 +83,7 @@ class Books(Protocol):
     audit: AuditLog
     replays: ReplayStore
     approvals: ApprovalStore
+    revocations: Revocations
     counterparties: CounterpartyBook
 
 
@@ -292,6 +294,13 @@ def recover(books: Books, *, look_now: bool = False) -> dict[str, int]:
                 holds[key] = hold
             else:
                 delete(books.records, NOTES, key)
+    # Read after the holds, so that an answer given in between is seen here or was waiting.
+    for no in books.approvals.refused():
+        hold = holds.get(no.reservation_id)
+        if hold is not None and hold.phase == HELD:
+            _finish_a_no(books, no)
+            del holds[hold.id]
+            counts["released"] += 1
     for hold in holds.values():
         try:
             counts[resume(books, hold, look_now=look_now)] += 1
@@ -300,6 +309,36 @@ def recover(books: Books, *, look_now: bool = False) -> dict[str, int]:
         except Exception:  # noqa: BLE001 - one of them may not keep the rest waiting
             log.exception("hold %s could not be looked into", hold.id[:12])
     return counts
+
+
+def make_it_last(books: Books, no: PendingApproval) -> int:
+    """Write down that a person refused this. Returns how many noes this mandate has had.
+
+    The exact payment is not asked about again under this mandate, and the same cart at
+    another price goes back to a person whatever the monitor thinks. The budget is given
+    back only after this: as long as it is held, the payment cannot be sent again, and the
+    sweep finishes what a failure left half done. Doing it twice counts once.
+    """
+    row = {"by": no.decided_by, "at": now().isoformat()}
+    put(books.records, "refused", no.idempotency_key, row)
+    put(books.records, "refused", derive_key(
+        mandate_id=no.mandate_id, tool="refused", payload=no.cart), row)
+
+    def count(so_far: dict[str, Any] | None) -> dict[str, Any]:
+        n, ids = (so_far or {}).get("n", 0), (so_far or {}).get("ids", [])
+        return {"n": n, "ids": ids} if no.id in ids else {"n": n + 1, "ids": [*ids, no.id][-20:]}
+
+    return int((books.records.update("refusals", no.mandate_id, count) or {"n": 0})["n"])
+
+
+def _finish_a_no(books: Books, no: PendingApproval) -> None:
+    stopped = books.revocations.find(no.chain)
+    if stopped is None or stopped.id not in no.chain:
+        make_it_last(books, no)                  # and not when it was refused by a stop
+    _give_back(books, Payment(
+        mandate_id=no.mandate_id, reservation_id=no.reservation_id,
+        idempotency_key=no.idempotency_key, amount_paise=no.amount_paise, context=no.context,
+        counterparty=no.counterparty, actor=no.agent), f"refused by {no.decided_by}")
 
 
 # --- the four endings ----------------------------------------------------------
@@ -354,6 +393,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
         except StoreUnavailable:
             pass                                 # the sweep takes it away
 
+    # The book is advisory, and a process that dies right here leaves one order out of it.
     # Recorded only for money that actually cleared. A reservation that was
     # released, or a payment the rail refused, is not a dealing with anybody.
     if payment.counterparty:

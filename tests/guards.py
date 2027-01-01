@@ -221,6 +221,9 @@ GUARDS = [
     # --- people ---
     Guard("the agent asks again after a no, and is paid",
           "if idem in noes:", "if False:", "tests/test_refusals_stand.py"),
+    Guard("a no that was only half written down is forgotten",
+          "        if hold is not None and hold.phase == HELD:\n            _finish_a_no(books, no)",
+          "        if False:\n            _finish_a_no(books, no)", "tests/test_between_two_steps.py"),
     Guard("a yes is taken for something other than what was on the screen",
           "if approved and req.digest != approval.digest:", "if False:",
           "tests/test_refusals_stand.py"),

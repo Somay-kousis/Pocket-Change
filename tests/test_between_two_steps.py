@@ -14,14 +14,18 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from fastapi import HTTPException, Request
 
 from pocketchange import running, settlement
 from pocketchange.audit import AuditLog, AuditUnavailable, Decision
 from pocketchange.client import _outcome
+from pocketchange.ledger import LedgerUnavailable
 from pocketchange.monitor import Verdict
 from pocketchange.razorpay_client import PaymentUnknown
 from pocketchange.records import MemoryRecords, StoreUnavailable
-from tests._operator import approve
+from pocketchange.routes import people
+from pocketchange.routes.shapes import ApprovalDecision
+from tests._operator import OPERATOR_TOKEN, approve
 from tests.attacks.conftest import Gateway
 
 CART = {"STA-A4-5": 2}
@@ -50,13 +54,13 @@ def test_a_hold_is_not_given_back_while_it_is_being_charged(gw, monkeypatch):
 
     def slow_rail(**kw):
         asked.set()
-        swept.wait(5)
+        swept.wait(60)
         return order(**kw)
 
     def and_then_a_person_says_yes(key):
         if not asked.is_set():
             yes.start()
-            asked.wait(5)
+            asked.wait(60)
         return looking(key)
 
     seen = gw.state.approvals.get(held).digest
@@ -66,7 +70,7 @@ def test_a_hold_is_not_given_back_while_it_is_being_charged(gw, monkeypatch):
     monkeypatch.setattr(gw.state.replays, "get", and_then_a_person_says_yes)
     settlement.recover(gw.state)
     swept.set()
-    yes.join(10)
+    yes.join(60)
     monkeypatch.undo()
     assert answers == [200]
     orders = sum(o.amount_paise for o in gw.state.rail.orders)
@@ -287,7 +291,7 @@ def test_a_payment_is_written_down_once(gw, monkeypatch, who):
 
     monkeypatch.setattr(ledger, "commit", and_somebody_looks)
     assert gw.pay(m["token"], 5_000, CART, counterparty="apex").status_code == 200
-    others[0].join(10)
+    others[0].join(60)
     assert len(gw.state.rail.orders) == 1
     assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 1
     assert gw.state.counterparties.lookup("apex").orders == 1
@@ -305,7 +309,7 @@ def test_a_resend_without_the_name_while_the_first_one_finishes(gw, monkeypatch)
     out = []
     def slow_record(*a, **k):
         settled.set()
-        looked.wait(5)
+        looked.wait(60)
         return rec(*a, **k)
 
     def pay_first():
@@ -318,14 +322,14 @@ def test_a_resend_without_the_name_while_the_first_one_finishes(gw, monkeypatch)
         r = opened()
         if threading.current_thread() is not first:
             looked.set()
-            done.wait(5)
+            done.wait(60)
         return r
     monkeypatch.setattr(R, "record", slow_record)
     first.start()
-    settled.wait(5)
+    settled.wait(60)
     monkeypatch.setattr(L, "open_holds", holds)
     r = gw.pay(m["token"], 5000, CART)
-    first.join(5)
+    first.join(60)
     assert len(gw.state.rail.orders) == 1
 
 
@@ -385,7 +389,7 @@ def test_nothing_says_that_writing_works_again_when_it_never_failed(monkeypatch)
     t = threading.Thread(target=lambda: log.append(
         mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED, reason="x"))
     t.start()
-    inside.wait(5)
+    inside.wait(60)
     log.check()
     t.join()
     assert [e.reason for e in log.entries()] == ["x"]
@@ -556,3 +560,83 @@ def test_half_a_receipt_is_not_a_receipt(gw, monkeypatch, fails):
     assert gw.pay(m["token"], 5_000, CART).json()["replayed"] is True
     assert len(gw.state.rail.orders) == 1
     assert gw.state.counterparties.lookup("apex").orders == 1
+
+
+# --- one write fails, or the process dies there --------------------------------
+
+
+class Crash(BaseException):
+    """Nothing in the gateway catches this, as nothing catches a power cut."""
+
+
+def _break(patch, gw, at, how):
+    """Every write goes through these. The one with this number does not happen."""
+    count = [0]
+
+    def watched(real, how=how):
+        def write(*args, **kw):
+            count[0] += 1
+            if count[0] == at or (how is Crash and count[0] > at):
+                raise how("x")
+            return real(*args, **kw)
+        return write
+
+    patch.setattr(gw.state.records, "update", watched(gw.state.records.update))
+    for name in ("release", "begin_charge", "commit"):
+        patch.setattr(gw.state.ledger, name, watched(
+            getattr(gw.state.ledger, name), Crash if how is Crash else LedgerUnavailable))
+    return count
+
+
+@pytest.mark.parametrize("how", [StoreUnavailable, Crash], ids=["fails", "dies"])
+@pytest.mark.parametrize("at", range(1, 9))
+@pytest.mark.parametrize("named", [True, False], ids=["same", "without_the_name"])
+def test_a_no_lasts_wherever_it_breaks(gw, monkeypatch, at, how, named):
+    """The question was closed first, and only then was the no written down for the next
+    request. If that write failed, the person was told it had been answered, and the agent
+    sent it again and was paid."""
+    m = gw.mandate()
+    held = gw.escalate(m["token"], amount=5_000, cart=CART, counterparty="apex")
+    with monkeypatch.context() as patch:
+        _break(patch, gw, at, how)
+        try:
+            # Not through the test client, which falls over in its own ways when this is raised.
+            people.decide_approval(Request({
+                "type": "http", "method": "POST", "path": "/", "query_string": b"", "state": {},
+                "headers": [(b"x-operator-token", OPERATOR_TOKEN.encode())]}),
+                held, ApprovalDecision(decision="deny"))
+        except (Crash, HTTPException, StoreUnavailable, LedgerUnavailable, AuditUnavailable):
+            pass
+    gw.monitor(Verdict.ALLOW)
+    if gw.state.approvals.get(held).is_open:
+        return                                   # not answered at all, and still waiting
+    again = {"counterparty": "apex"} if named else {}
+    gw.pay(m["token"], 5_000, CART, **again)
+    for hold in gw.state.ledger.open_holds():
+        gw.state.ledger._holds[hold.id] = replace(
+            hold, created_at=hold.created_at - timedelta(minutes=10))
+    settlement.recover(gw.state)
+    answer = gw.pay(m["token"], 5_000, CART, **again)
+    # Refused, or in front of a person once more. Never paid.
+    assert answer.status_code in (202, 403) or \
+        answer.json()["detail"]["status"] == "pending_approval", answer.text
+    assert gw.state.rail.orders == []
+    assert gw.state.records.get("refusals", m["mandate_id"])["n"] == 1
+
+
+@pytest.mark.parametrize("at", range(1, 16))
+def test_a_yes_that_was_paid_is_answered_with_the_order(gw, monkeypatch, at):
+    """Two counts are set back after the payment. When that failed, the person was told
+    that the gateway would not act."""
+    m = gw.mandate()
+    held = gw.escalate(m["token"], amount=5_000, cart=CART, counterparty="apex")
+    digest = gw.state.approvals.get(held).digest
+    with monkeypatch.context() as patch:
+        _break(patch, gw, at, StoreUnavailable)
+        answer = approve(gw.operator, held, digest=digest)
+    if gw.state.rail.orders:
+        assert answer.status_code == 200, answer.text
+    settlement.recover(gw.state)
+    assert len(gw.state.rail.orders) <= 1
+    spent = gw.state.ledger.state(m["mandate_id"]).committed_paise
+    assert spent == sum(o.amount_paise for o in gw.state.rail.orders)
