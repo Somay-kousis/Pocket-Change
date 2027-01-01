@@ -30,8 +30,11 @@ class Critique(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
-# Judgement tier: this decides whether authority gets minted at all.
-critic_chain = StructuredChain(system=CRITIC_PROMPT, schema=Critique, tier="judge")
+# Judgement tier: this decides whether authority gets minted at all. Two tries of ten
+# seconds and then the stand-ins, inside half a minute: with five of 45 it could still
+# be asking when the tokens of the run it was judging had expired.
+critic_chain = StructuredChain(system=CRITIC_PROMPT, schema=Critique, tier="judge",
+                               timeout_ms=10_000, tries=2, limit_s=30)
 
 
 def _render(subtasks: List[funnel.SubTask]) -> str:

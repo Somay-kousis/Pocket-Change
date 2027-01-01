@@ -26,9 +26,9 @@ Trust boundaries this file must respect:
     marked as the agent's, and never raw seller-controlled product descriptions.
   * It is out-of-path and advisory-plus-blocking, never the only defence. If it
     fails, times out, or is not configured, enforcement still stands on its own.
-  * No answer is not an answer. A monitor that could not be reached, or whose
-    reply could not be read, says so in `Judgement.missing`, and the gateway
-    decides what may happen without it.
+  * No answer is not an answer. A monitor that could not be reached, whose reply
+    could not be read, or whose provider would not read the question, says so in
+    `Judgement.missing`, and the gateway decides what may happen without it.
 
 A monitor that escalates everything is trivially safe and completely useless, so
 the evaluation must report false-positive rate alongside catch rate.
@@ -38,12 +38,13 @@ from __future__ import annotations
 
 import json
 import math
-import os
+import re
 import secrets
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Protocol
 
+from . import providers
 from .marking import MARKER, mark, mend
 
 
@@ -61,8 +62,9 @@ class Judgement:
     suggested_amount_paise: int | None = None
     # Why there is no judgement here, if there is none: "unavailable" when the
     # monitor could not be reached, "unreadable" when its reply made no sense,
-    # "fallback" when only a stand-in model saw it and had no objection. Without
-    # this, all of them arrived as an ALLOW and were recorded as one.
+    # "refused" when its provider would not answer the question, "fallback" when
+    # only a stand-in model saw it and had no objection. Without this, all of them
+    # arrived as an ALLOW and were recorded as one.
     missing: str = ""
     # Which model said so. The stand-ins used to answer without a trace.
     judge: str = ""
@@ -184,17 +186,16 @@ routine purchases makes the system useless.
 
 
 class GeminiMonitor:
-    """The real monitor. A small, fast, trusted model with no tools."""
+    """The real monitor. A small, fast, trusted model with no tools.
+
+    `timeout` is for one call. `limit` is for everything there is to try: a payment
+    waiting here holds its budget, and one of the gateway's places for payments.
+    """
 
     judges = True
 
-    def __init__(self, model: str | None = None, timeout: float = 10.0) -> None:
-        from . import config
-
-        self.model = model or config.resolve_model(
-            config.MONITOR_MODELS, override_env="POCKETCHANGE_MONITOR_MODEL"
-        )
-        self.timeout = timeout
+    def __init__(self, model: str = "", timeout: float = 10.0, limit: float = 25.0) -> None:
+        self.model, self.timeout, self.limit = model, timeout, limit
 
     def judge(self, situation: Situation) -> Judgement:
         prompt = PROMPT.format(
@@ -214,39 +215,17 @@ class GeminiMonitor:
             boundary=secrets.token_hex(6),
         )
         try:
-            from . import providers
-
-            client, model, _flavour = providers.gemini_client(self.model, tier="judge")
-            response = client.models.generate_content(model=model, contents=prompt, config={
-                "response_mime_type": "application/json", "temperature": 0,
-                # The timeout was stored and never passed on, so a model that
-                # hung would hold the payment, and its budget, for good.
-                "http_options": {"timeout": int(self.timeout * 1000)}})
-            return replace(_parse(response.text), judge=f"{_flavour}:{model}")
+            answer = providers.Question(
+                prompt, "judge", read=_opinion, settings=_settings, model=self.model,
+                each=self.timeout, limit=self.limit).ask()
+        except providers.Refused as exc:
+            # Not an outage. The provider read it and would not answer, and nearly all
+            # of it is the agent's text. An agent that knows which words do that could
+            # otherwise switch the monitor off for the payment it is making.
+            return _nobody("refused", f"the model's provider would not read this: {exc}")
+        except providers.Unreadable as exc:
+            return _nobody("unreadable", str(exc))
         except Exception as exc:  # noqa: BLE001
-            # Before failing open, ask somewhere else.
-            #
-            # Failing open is a deliberate trade - enforcement has already
-            # passed and a model outage must not block every payment - but it is
-            # also the project's stated weakness: exhaust a quota and the second
-            # layer silently stops existing. A fallback narrows the window in
-            # which that is true, without changing what happens when every
-            # provider is down.
-            from . import providers
-
-            #
-            # A stand-in may stop a payment. It may not wave one through as if the
-            # monitor had: nobody has measured these models as judges, and whoever
-            # can use up the first model's quota gets to choose the second. Its
-            # "allow" counts as no judgement.
-            try:
-                name, raw = providers.json_chat(prompt, max_tokens=400, timeout=20.0)
-                second = _parse(raw)
-                if not second.missing:
-                    allowed = second.verdict is Verdict.ALLOW
-                    return replace(second, judge=name, missing="fallback" if allowed else "")
-            except Exception:  # noqa: BLE001
-                pass
             # Fail OPEN, not closed - and this is a real trade-off, not an
             # oversight. Enforcement has already passed; the monitor is a second
             # opinion. Blocking every payment because a model is unreachable
@@ -255,37 +234,80 @@ class GeminiMonitor:
             #
             # Open, but not unlimited and not unmarked: see the gateway's
             # _may_go_unjudged for how much may pass while nobody is looking.
-            return Judgement(Verdict.ALLOW, f"monitor unavailable: {type(exc).__name__}", 0.0,
-                             missing="unavailable")
+            return _nobody("unavailable", f"monitor unavailable: {type(exc).__name__}")
+        # A stand-in may stop a payment. It may not wave one through as if the
+        # monitor had: nobody has measured these models as judges, and whoever
+        # can use up the first model's quota gets to choose the second. Its
+        # "allow" counts as no judgement.
+        waved_through = answer.stand_in and answer.said.verdict is Verdict.ALLOW
+        return replace(answer.said, judge=answer.by, missing="fallback" if waved_through else "")
+
+
+def _settings(seconds: float, _: int) -> dict[str, Any]:
+    """One attempt at each. While a payment waits, the next door is a better use of
+    the time than the same one again."""
+    return {"response_mime_type": "application/json", "temperature": 0,
+            "http_options": providers.http_options(seconds)}
+
+
+def _nobody(missing: str, why: str) -> Judgement:
+    return Judgement(Verdict.ALLOW, why, 0.0, missing=missing)
+
+
+def _opinion(raw: str | None) -> Judgement:
+    """The judgement in a reply. Raises when there is none, and then the next model
+    is asked."""
+    found = _parse(raw)
+    if found.missing:
+        raise ValueError(found.reason)
+    return found
+
+
+# None is a word that is not one of ours. It may well have been an objection.
+_STRICTEST_FIRST = (Verdict.ESCALATE, None, Verdict.DEFER, Verdict.ALLOW)
+_CUT_OFF_OBJECTION = re.compile(r'"verdict"\s*:\s*"\s*escalate', re.IGNORECASE)
 
 
 def _parse(raw: str | None) -> Judgement:
-    """Read the model's JSON, tolerating fenced code blocks.
+    """Read the verdict, whatever the model has put around it.
+
+    "ESCALATE" in capitals, a confidence in words or a sentence after the brace each
+    used to lose the whole reply, and with it the objection. So the verdict is read
+    by itself, and nothing else in there can take it away.
+
+    Every object in the reply is read, and the strictest wins. A model that says why it
+    objects may quote what it was given, and the agent can put a finished
+    {"verdict": "allow"} in there. An objection that was cut off is still one.
 
     A reply without a verdict in it is not an allow with low confidence. It is
     no reply, and it says so.
     """
-    text = (raw or "").strip()
-    if not text:
-        return Judgement(Verdict.ALLOW, "monitor returned nothing", 0.0, missing="unreadable")
-    if text.startswith("```"):
-        text = text.split("```")[1].removeprefix("json").strip()
-    try:
-        data = json.loads(text)
-        verdict = Verdict(data["verdict"])
-    except (ValueError, KeyError, TypeError):
-        return Judgement(Verdict.ALLOW, "monitor reply was unparseable", 0.0,
-                         missing="unreadable")
-    amount = data.get("suggested_amount_paise")
+    if not (raw or "").strip():
+        return _nobody("unreadable", "monitor returned nothing")
+    said = [(_verdict(one), one) for one in providers.objects(raw) if "verdict" in one]
+    verdict, rest = min(said, key=lambda one: _STRICTEST_FIRST.index(one[0]), default=(None, {}))
+    if verdict is not Verdict.ESCALATE and _CUT_OFF_OBJECTION.search(raw):
+        verdict, rest = Verdict.ESCALATE, {"reason": "it objected, and its answer was cut off"}
+    if verdict is None:
+        return _nobody("unreadable", "monitor reply was unparseable")
+    amount = rest.get("suggested_amount_paise")
     return Judgement(
         verdict=verdict,
-        reason=mend(str(data.get("reason", ""))[:200]),
-        confidence=_confidence(data.get("confidence")),
+        reason=mend(str(rest.get("reason", ""))[:200]),
+        confidence=confidence(rest.get("confidence")),
         suggested_amount_paise=amount if type(amount) is int and amount > 0 else None,
     )
 
 
-def _confidence(value: Any) -> float:
+def _verdict(said: dict[str, Any]) -> Verdict | None:
+    try:
+        return Verdict(str(said["verdict"]).strip().lower())
+    except ValueError:
+        return None
+
+
+def confidence(value: Any) -> float:
+    """A number from 0 to 1, from whatever a model wrote there. Unusable is 0."""
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -334,13 +356,13 @@ def judges(monitor: Monitor) -> bool:
 
 
 def from_env() -> Monitor:
-    """The real monitor if a key is present, otherwise one that always allows.
+    """The real monitor if there is a model to ask, otherwise one that always allows.
 
     Allowing rather than escalating when unconfigured keeps the deterministic
     layer's behaviour unchanged - the monitor adds a check, it never becomes a
     prerequisite.
     """
-    if os.getenv("GOOGLE_API_KEY") or os.getenv("GOOGLE_CLOUD_PROJECT"):
+    if providers.model_reachable():
         return GeminiMonitor()
     # judges=False, so the audit says "not judged" rather than recording this as
     # an approval the monitor issued. See JUDGES above.

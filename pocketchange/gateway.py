@@ -1057,18 +1057,15 @@ def _choose_decomposer(req: RunRequest, bounds: funnels.Bounds):
     `_departmental` splits by department and category whatever you typed, so it
     cannot answer a real query - "buy 3 standing desks" and "restock toner"
     produce identical trees. The model path is what makes an arbitrary task mean
-    something. It is chosen only when a key is actually configured, and the name
+    something. It is chosen only when there is one to ask, and the name
     is returned so the console can never imply a model was involved when it was
     not.
     """
-    wanted = req.decomposer
-    have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
-
-    if wanted == "departmental" or (wanted == "auto" and not have_key):
+    if req.decomposer == "model" and not have_model():
+        raise HTTPException(
+            400, "decomposer=model needs a model: set GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT")
+    if req.decomposer == "departmental" or not have_model():
         return _departmental(req.fan_out), "departmental (deterministic, no model)"
-
-    if wanted == "model" and not have_key:
-        raise HTTPException(400, "decomposer=model needs GOOGLE_API_KEY or GEMINI_API_KEY")
 
     from agent.nodes.decompose_node import make_decomposer
 
@@ -1099,8 +1096,8 @@ def _expected_model_calls(req: RunRequest, using_model: bool) -> int:
         layers += 1
     leaves = width
     return ((branches if using_model else 0)
-            + (branches if req.critic else 0)     # one judgement per plan
-            + (leaves if req.monitor else 0))
+            + (branches if req.critic and have_model() else 0)     # one judgement per plan
+            + (leaves if req.monitor and monitor_judges(state.monitor) else 0))
 
 
 class IntakeRequest(BaseModel):
@@ -1133,9 +1130,7 @@ def _extractor():
     question instead of only the missing ones, which is a worse front door and a
     working one.
     """
-    have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
-                    or os.environ.get("GOOGLE_CLOUD_PROJECT"))
-    if not have_key:
+    if not have_model():
         return None
     try:
         from agent.nodes.intake_node import intake_chain
@@ -1168,8 +1163,7 @@ def read_request(req: IntakeRequest) -> dict[str, Any]:
         # Say what the run will cost before it is started, not after. The same
         # figure /runs returns, computed from the same function.
         proposal = RunRequest(**reading.proposal)
-        have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"))
-        using_model = proposal.decomposer != "departmental" and have_key
+        using_model = proposal.decomposer != "departmental" and have_model()
         payload["expected_model_calls"] = _expected_model_calls(
             proposal, using_model=using_model)
         payload["model_calls_exact"] = not using_model
@@ -1316,9 +1310,7 @@ def _make_critic(req: "RunRequest"):
     second opinion, and a run must never fail to start because one is
     unavailable.
     """
-    have_key = bool(os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
-                    or os.environ.get("GOOGLE_CLOUD_PROJECT"))
-    if not have_key:
+    if not have_model():
         return None
     try:
         from agent.nodes.critic_node import make_critic
@@ -1512,9 +1504,7 @@ def publish_event(request: Request, req: EventIn) -> dict[str, Any]:
 # deployment; /healthz stays for local runs and anything expecting that name.
 def have_model() -> bool:
     """Is there any model this process can actually reach?"""
-    return bool(os.environ.get("GOOGLE_API_KEY")
-                or os.environ.get("GEMINI_API_KEY")
-                or os.environ.get("GOOGLE_CLOUD_PROJECT"))
+    return providers.model_reachable()
 
 
 def capabilities() -> dict[str, Any]:
@@ -1553,6 +1543,9 @@ def _degraded_because(model: bool, live_rail: bool) -> str | None:
         missing.append("no model is configured, so tasks split by a fixed "
                        "department list, nothing judges a payment, and no critic "
                        "reads a plan")
+    elif not providers.doors("judge"):
+        missing.append("only stand-in models are configured, and a payment they have no "
+                       "objection to still counts as one nobody judged")
     if not live_rail:
         missing.append("no Razorpay test keys, so orders are simulated")
     elif not state.durable:
