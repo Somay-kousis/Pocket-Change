@@ -11,6 +11,7 @@ import { unfinished } from './stopping.js'
 import { trail } from './trail.js'
 
 const EVERY = 10_000
+const HIDDEN = 6                         // behind another tab it is every sixth time
 const VIEWS = { waiting: approvals, run: runs, trail, suppliers, agents, policies, unfinished }
 
 export async function start() {
@@ -64,7 +65,7 @@ export async function start() {
     if (desk.open) parts.run.watch()
     else {
       parts.run.stop()
-      desk.howMany(0)                 // the title is there for whoever sits down next
+      desk.howMany(0)                 // nothing reads the queue now, and an old number would stay
     }
     parts.waiting.draw()
   }
@@ -132,10 +133,16 @@ export async function start() {
 
   // --- again and again -----------------------------------------------------------
 
-  let timer
+  // Also while nobody is looking, or the number in the title would stand still just when it is
+  // the only thing that says somebody is waiting. A question is open for fifteen minutes.
+  let timer, passed = 0
   const again = () => {
     timer = setTimeout(async () => {
-      if (document.visibilityState !== 'hidden') await enter()
+      passed += 1
+      if (document.visibilityState !== 'hidden' || passed >= HIDDEN) {
+        passed = 0
+        await enter()
+      }
       again()
     }, EVERY)
   }

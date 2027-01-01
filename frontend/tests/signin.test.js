@@ -270,3 +270,14 @@ test('nor does it when the session ends by itself', async () => {
   assert.equal(document.title, 'Pocket Change console')
   assert.equal(page.one('#how-many').textContent, '')
 })
+
+test('a payment that arrives behind another tab is in the title within a minute', async () => {
+  ticking()
+  const page = await console_({})
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+  const before = page.asked('GET /approvals').length
+  page.answers['GET /approvals'] = { pending: [question()] }
+  for (let i = 0; i < 6; i += 1) await tick()
+  assert.match(document.title, /^\(1\)/)
+  assert.equal(page.asked('GET /approvals').length, before + 1, 'nobody is looking, so not often')
+})
