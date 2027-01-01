@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
@@ -107,6 +107,9 @@ class PendingApproval:
     # Every block of the token that asked, so that withdrawing any of them also
     # withdraws the question.
     chain: tuple[str, ...] = ()
+    # payment only: what the monitor did about it, written again when it is paid. `kind`
+    # says why it is waiting, and that is not the same thing.
+    judged: dict[str, Any] = field(default_factory=dict)
     status: ApprovalStatus = ApprovalStatus.PENDING
     decided_at: datetime | None = None
     decided_by: str = ""
@@ -189,6 +192,7 @@ class ApprovalStore:
         counterparty: str = "", ttl: timedelta | None = None,
         not_after: datetime | None = None, chain: tuple[str, ...] = (),
         agent: str = "", requested_paise: int = 0, path: tuple[str, ...] = (),
+        judged: dict[str, Any] | None = None,
     ) -> PendingApproval:
         """Put a question in front of a person.
 
@@ -218,6 +222,7 @@ class ApprovalStore:
             agent=agent,
             path=tuple(path),
             requested_paise=requested_paise,
+            judged=dict(judged or {}),
         )
         create(self._records, self.KIND, approval.id, approval.as_row())
         return approval
