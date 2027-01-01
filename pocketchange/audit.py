@@ -96,7 +96,7 @@ class AuditEntry:
 
 
 class AuditUnavailable(Exception):
-    """The entry could not be written, so it was not written anywhere."""
+    """The entry could not be written, or nobody knows whether it was."""
 
 
 class AuditTampered(Exception):
@@ -159,7 +159,7 @@ class AuditLog:
         for line in self.lines():
             self._tree.add(av.leaf_hash(line))
         self._note, self._failed = "", False
-        self._unsure: AuditEntry | None = None                  # see _take_back()
+        self._unsure: dict[str, AuditEntry] = {}                # see _take_back()
         self._looked, self._held = float("-inf"), True          # see intact()
         self.verify()
         if records is not None:
@@ -195,66 +195,86 @@ class AuditLog:
         """Record one decision and link it to the chain."""
         with self._lock:
             self._take_back()
-            prev = self._entries[-1].entry_hash if self._entries else GENESIS
-            draft = AuditEntry(
-                seq=len(self._entries),
-                at=datetime.now(timezone.utc),
-                mandate_id=mend(mandate_id),
-                actor=mend(actor),
-                tool=mend(tool),
-                amount_paise=amount_paise,
-                decision=decision,
-                reason=mend(reason),
-                context=mend(context),
-                prev_hash=prev,
-                # A copy, and only what JSON can hold. The caller's own dictionary
-                # could be changed after it was hashed.
-                detail=_mended(json.loads(canonical(detail or {}))),
-            )
-            entry = replace(draft, entry_hash=draft.compute_hash())
-            if self._records is not None:
-                try:
-                    create(self._records, self.KIND, f"{entry.seq:012d}", entry.as_dict())
-                except RecordExists as exc:
-                    self._failed = True
-                    # Two gateways on one store would each keep their own idea of
-                    # the last entry. The second to write is stopped here.
-                    raise AuditUnavailable(
-                        f"entry {entry.seq} was written by another process") from exc
-                except StoreUnavailable as exc:
-                    self._failed, self._unsure = True, entry
-                    raise AuditUnavailable(str(exc)) from exc
-            self._keep(entry)
-            if self._records is not None:
-                # After the entry, never before it: a head over something that was
-                # not stored would be a false alarm at the next start.
-                try:
-                    put(self._records, self.HEAD, "latest",
-                        {"head": self._signed(), "key": self.key.public})
-                except StoreUnavailable:
-                    pass                         # the next one signs over this one too
+            entry = self._append(mandate_id, actor, tool, decision, reason, context,
+                                 amount_paise, detail)
         if self.listener is not None:
             self.listener(entry)
         return entry
 
+    def _append(self, mandate_id: str, actor: str, tool: str, decision: Decision, reason: str,
+                context: str, amount_paise: int, detail: dict[str, Any] | None) -> AuditEntry:
+        """With the lock held."""
+        prev = self._entries[-1].entry_hash if self._entries else GENESIS
+        draft = AuditEntry(
+            seq=len(self._entries),
+            at=datetime.now(timezone.utc),
+            mandate_id=mend(mandate_id),
+            actor=mend(actor),
+            tool=mend(tool),
+            amount_paise=amount_paise,
+            decision=decision,
+            reason=mend(reason),
+            context=mend(context),
+            prev_hash=prev,
+            # A copy, and only what JSON can hold. The caller's own dictionary
+            # could be changed after it was hashed.
+            detail=_mended(json.loads(canonical(detail or {}))),
+        )
+        entry = replace(draft, entry_hash=draft.compute_hash())
+        if self._records is not None:
+            try:
+                create(self._records, self.KIND, f"{entry.seq:012d}", entry.as_dict())
+            except RecordExists as exc:
+                # Ours after all: the store ran a write again that had been done, or an
+                # earlier one of ours came in late. Then this one goes behind it.
+                self._unsure[entry.entry_hash] = entry
+                if self._take_back():
+                    if self._entries[-1] is entry:
+                        return entry
+                    return self._append(mandate_id, actor, tool, decision, reason, context,
+                                        amount_paise, detail)
+                self._unsure.pop(entry.entry_hash)
+                self._failed = True
+                # Two gateways on one store would each keep their own idea of
+                # the last entry. The second to write is stopped here.
+                raise AuditUnavailable(
+                    f"entry {entry.seq} was written by another process") from exc
+            except StoreUnavailable as exc:
+                self._failed = True
+                self._unsure[entry.entry_hash] = entry
+                raise AuditUnavailable(str(exc)) from exc
+        self._keep(entry)
+        if self._records is not None:
+            # After the entry, never before it: a head over something that was
+            # not stored would be a false alarm at the next start.
+            try:
+                put(self._records, self.HEAD, "latest",
+                    {"head": self._signed(), "key": self.key.public})
+            except StoreUnavailable:
+                pass                         # the next one signs over this one too
+        return entry
+
     def _keep(self, entry: AuditEntry) -> None:
-        self._failed, self._unsure = False, None
+        self._failed = False
+        self._unsure.clear()
         self._entries.append(entry)
         self._tree.add(av.leaf_hash(entry.line()))
         self._note = ""
 
-    def _take_back(self) -> None:
+    def _take_back(self) -> bool:
         """A write that failed may have arrived, and only its answer was lost. Then the entry
-        is ours, and taking it for another gateway's stopped everything until a restart."""
-        if self._unsure is None or self._records is None:
-            return
+        is ours, and taking it for another gateway's stopped everything until a restart.
+        It can also come in late, so one look that finds nothing settles nothing."""
+        if self._records is None or not self._unsure:
+            return False
         try:
-            there = self._records.get(self.KIND, f"{self._unsure.seq:012d}")
+            there = self._records.get(self.KIND, f"{len(self._entries):012d}")
         except StoreUnavailable as exc:
             raise AuditUnavailable(str(exc)) from exc
-        if there is not None and there["entry_hash"] == self._unsure.entry_hash:
-            self._keep(self._unsure)
-        self._unsure = None
+        if there is None or there["entry_hash"] not in self._unsure:
+            return False
+        self._keep(self._unsure[there["entry_hash"]])
+        return True
 
     def check(self) -> None:
         """Can the next entry be written? Raises AuditUnavailable if not.
@@ -275,6 +295,9 @@ class AuditLog:
         except StoreUnavailable as exc:
             raise AuditUnavailable(str(exc)) from exc
         if taken is not None and len(self) <= taken["seq"]:
+            with self._lock:
+                if self._take_back():
+                    return
             raise AuditUnavailable(f"entry {taken['seq']} was written by another process")
 
     def _signed(self) -> str:

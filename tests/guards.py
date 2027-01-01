@@ -293,7 +293,7 @@ GUARDS = [
           "if entry.entry_hash != entry.compute_hash():", "if False:",
           "tests/test_audit_log.py tests/attacks/test_audit.py"),
     Guard("one lost answer stops every payment until a restart",
-          'if there is not None and there["entry_hash"] == self._unsure.entry_hash:', "if False:",
+          'if there is None or there["entry_hash"] not in self._unsure:', "if True:",
           "tests/test_written_down.py"),
     Guard("the end of the record is cut off and nobody can tell",
           "if len(entries) != written:", "if False:",
