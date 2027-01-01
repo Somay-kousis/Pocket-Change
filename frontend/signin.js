@@ -16,6 +16,7 @@ export function signIn(entered) {
     field.value = ''
     try {
       await sending
+      trouble(form)
       form.hidden = true
       await entered()
     } catch (problem) {
@@ -26,9 +27,10 @@ export function signIn(entered) {
   byId('not-now').addEventListener('click', () => { form.hidden = true })
 
   return {
-    /** `why` is the refusal that brought it up, if there was one. */
+    /** `why` is the refusal that brought it up, if there was one. It is also shown again every
+     * few seconds with nothing new to say, and then what it says stays. */
     show({ why, canWait } = {}) {
-      trouble(form, why && 'Sign in again', why)
+      if (why || form.hidden) trouble(form, why && 'Sign in again', why)
       byId('not-now').hidden = !canWait
       if (!form.hidden) return
       form.hidden = false

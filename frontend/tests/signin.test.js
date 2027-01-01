@@ -196,3 +196,30 @@ test('no gateway is said to be that, and it is found again when it is back', asy
   assert.ok(page.shown('#console'))
   assert.ok(!page.shown('#no-gateway'))
 })
+
+// --- the look every few seconds, and the sign-in ---------------------------------
+
+const ticking = () =>
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
+const tick = async () => { mock.timers.tick(10_000); await settle() }
+
+test('why a sign-in was refused stays there until the next try', async () => {
+  ticking()
+  const page = await console_({ ...closed, 'POST /session': answered('POST /session, wrong') })
+  await page.signIn('guess')
+  await tick()
+  await tick()
+  assert.match(page.text('#sign-in .trouble'), /operator credential does not match/i)
+  page.answers['POST /session'] = page.answers['GET /session'] = operator
+  await page.signIn()
+  assert.equal(page.one('#sign-in .trouble').textContent, '', 'it is over now')
+})
+
+test('that the session has ended stays there too', async () => {
+  ticking()
+  const page = await console_({})
+  page.answers['GET /session'] = stranger
+  await tick()
+  await tick()
+  assert.match(page.text('#sign-in .trouble'), /session has ended/i)
+})
