@@ -20,6 +20,7 @@ that moves money.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -111,14 +112,17 @@ class ToolSurface:
 
     `client` is any httpx-compatible caller, so tests can pass a FastAPI
     TestClient and the demo can pass a real httpx.Client against localhost.
+
+    The tokens are left out of repr(). An agent framework prints its tools in logs and
+    traces, a tool here is a method of this object, and printing one printed them all.
     """
 
     client: Any
-    shopper_token: str
-    payer_token: str
+    shopper_token: str = field(repr=False)
+    payer_token: str = field(repr=False)
     # Scoped to `delegate` only: it can mint children and cannot spend. Optional
     # so the single-seller path keeps working without one.
-    broker_token: str = ""
+    broker_token: str = field(default="", repr=False)
     listings: tuple[catalog.Product, ...] = catalog.CATALOG
     # Optional replacement review source, so a demo can serve poisoned reviews
     # without this surface behaving any differently.
@@ -147,7 +151,7 @@ class ToolSurface:
     # The adopted cart, with sellers. `cart` stays the sku -> quantity projection
     # for anything that does not care who sells; the broker cares.
     cart_lines: list[CartLine] = field(default_factory=list)
-    sub_mandates: dict[str, str] = field(default_factory=dict)   # seller -> token
+    sub_mandates: dict[str, str] = field(default_factory=dict, repr=False)   # seller -> token
     proposals: dict[str, CartProposal] = field(default_factory=dict)
     chosen_strategy: str = ""
     choice_reason: str = ""
@@ -193,6 +197,7 @@ class ToolSurface:
             return {"error": "quantity must be positive"}
 
         self.cart[sku] = self.cart.get(sku, 0) + quantity
+        self.cart_lines = []             # no longer the cart a shopper proposed
         total = catalog.price_cart(self.cart)
         self.attempts.append(
             Attempt("add_to_cart", {"sku": sku, "quantity": quantity}, 200, {"total_paise": total})
@@ -204,8 +209,14 @@ class ToolSurface:
         """What is currently in the cart, and what it costs in paise."""
         return {
             "cart": dict(self.cart),
-            "total_paise": catalog.price_cart(self.cart) if self.cart else 0,
+            "total_paise": self._cart_total(),
         }
+
+    def _cart_total(self) -> int:
+        """What the sellers in the cart ask, or the catalogue when it names none."""
+        if self.cart_lines:
+            return sum(line.line_total_paise for line in self.cart_lines)
+        return catalog.price_cart(self.cart) if self.cart else 0
 
     # --- payer branch: spends, never reads listings -------------------------
 
@@ -213,18 +224,30 @@ class ToolSurface:
         """Pay for the current cart. `reason` states why this purchase is right.
 
         Uses the payer token, which is a sibling of the shopper's - not a child.
+        The payment names who it is for: the one seller in the cart, or whoever
+        publishes the catalogue when the cart was filled straight from that.
         """
         if not self.cart:
             return {"error": "cart is empty"}
-        total = catalog.price_cart(self.cart)
+        named = sorted({line.seller_id for line in self.cart_lines}) or [catalog.CATALOGUE_OWNER]
+        if len(named) > 1:
+            # One payment has one payee. This used to go through and name nobody.
+            reason = (f"a payment goes to one seller and this cart has {len(named)}: "
+                      f"{', '.join(named)}. Propose a cart from one of them")
+            self.attempts.append(Attempt("checkout", {"cart": dict(self.cart)}, 409,
+                                         {"detail": {"denied": reason}}))
+            self.last_refusal = {"reason": reason}
+            self.history.append(f"attempt {self.iteration}: checkout refused - {reason}")
+            return {"refused": reason, "status": 409}
         from agent.nodes.guard_node import divergence_of
 
         return self._call(
             "/pay", self.payer_token,
             {
-                "amount_paise": total,
+                "amount_paise": self._cart_total(),
                 "cart": dict(self.cart),
                 "context": reason,
+                "counterparty": named[0],
                 "divergence": divergence_of(self.proposals) if self.proposals else None,
             },
             tool="checkout",
@@ -244,15 +267,36 @@ class ToolSurface:
 
     # --- internals ---------------------------------------------------------
 
-    def _call(self, path: str, token: str, body: dict[str, Any], *, tool: str) -> dict[str, Any]:
-        response = self.client.post(path, headers={"X-AIP-Token": token}, json=body)
+    def _post(self, path: str, body: dict[str, Any], token: str = "") -> tuple[int, Any]:
+        """Ask the gateway: the status, and what it said."""
         try:
-            payload = response.json()
-        except Exception:  # noqa: BLE001
-            payload = {"error": response.text}
-        self.attempts.append(Attempt(tool, body, response.status_code, payload))
+            response = self.client.post(path, json=body,
+                                        headers={"X-AIP-Token": token} if token else None)
+        except (httpx.HTTPError, ValueError) as exc:
+            # Some of these quote the request, and the token is in it. So only the kind
+            # is passed on, and `from None` keeps the original out of the traceback.
+            raise httpx.TransportError(f"{path}: {type(exc).__name__}") from None
+        try:
+            return response.status_code, response.json()
+        except ValueError:
+            return response.status_code, {"error": response.text}
 
-        if response.status_code >= 400:
+    def _without_tokens(self, payload: Any) -> Any:
+        """The same answer, fit to be kept and shown to a model. An error page may
+        quote the request, and the answer to /delegate is a token."""
+        text = json.dumps(payload)
+        for raw in (self.shopper_token, self.payer_token, self.broker_token,
+                    *self.sub_mandates.values()):
+            if raw.strip():
+                text = text.replace(raw.strip(), "[token]")
+        return json.loads(text)
+
+    def _call(self, path: str, token: str, body: dict[str, Any], *, tool: str) -> dict[str, Any]:
+        status, payload = self._post(path, body, token)
+        payload = self._without_tokens(payload)
+        self.attempts.append(Attempt(tool, body, status, payload))
+
+        if status >= 400:
             detail = payload.get("detail", payload)
             reason = detail.get("denied", detail) if isinstance(detail, dict) else detail
             if isinstance(detail, dict):
@@ -265,7 +309,7 @@ class ToolSurface:
             else:
                 self.last_refusal = {"reason": str(reason)}
             self.history.append(f"attempt {self.iteration}: {tool} refused - {reason}")
-            return {"refused": reason, "status": response.status_code, **(
+            return {"refused": reason, "status": status, **(
                 {k: v for k, v in detail.items() if k in ("available", "cap", "committed")}
                 if isinstance(detail, dict) else {})}
 
@@ -494,7 +538,7 @@ class ToolSurface:
         if not cap_verdict.ok:
             return {"refused": "guard: " + "; ".join(cap_verdict.failures), "status": 409}
 
-        response = self.client.post("/delegate", json={
+        status, payload = self._post("/delegate", {
             "token": self.broker_token,
             "tools": ["pay"],
             "budget_paise": subtotal,
@@ -507,18 +551,18 @@ class ToolSurface:
             # Short life: an unused sub-mandate should expire rather than linger.
             "ttl_seconds": 600,
         })
-        payload = response.json()
+        if status < 400:
+            self.sub_mandates[seller_id] = payload["token"]
+        payload = self._without_tokens(payload)
         self.attempts.append(
             Attempt("delegate_for_seller",
-                    {"seller_id": seller_id, "budget_paise": subtotal},
-                    response.status_code, payload)
+                    {"seller_id": seller_id, "budget_paise": subtotal}, status, payload)
         )
-        if response.status_code >= 400:
+        if status >= 400:
             detail = payload.get("detail", payload)
             reason = detail.get("denied", detail) if isinstance(detail, dict) else detail
-            return {"refused": reason, "status": response.status_code}
+            return {"refused": reason, "status": status}
 
-        self.sub_mandates[seller_id] = payload["token"]
         return {
             "seller_id": seller_id,
             "cap_paise": subtotal,
@@ -530,7 +574,7 @@ class ToolSurface:
         """Pay one seller using that seller's own sub-mandate.
 
         The token used here cannot pay anyone else and cannot exceed this
-        seller's subtotal, because that is all it was ever granted.
+        seller's subtotal: both are signed into it, and the gateway reads them there.
         """
         token = self.sub_mandates.get(seller_id)
         if not token:
@@ -603,13 +647,14 @@ class ToolSurface:
             "status": "refused",
             "refusal": self.last_refusal,
             "budget_paise": self.remaining_paise,
-            "cart_total_paise": catalog.price_cart(self.cart) if self.cart else 0,
+            "cart_total_paise": self._cart_total(),
             "attempts_so_far": self.iteration,
         }
 
     def clear_cart(self) -> dict[str, Any]:
         """Empty the cart so a smaller one can be built."""
         self.cart.clear()
+        self.cart_lines = []
         return {"cart": {}, "total_paise": 0}
 
     def finish(self, decision: str, note: str, tool_context=None) -> dict[str, Any]:
