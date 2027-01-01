@@ -16,6 +16,8 @@ The first release. "Before" is what was on `main` at the end of 2026 and called 
   memory and say nothing.
 - The image keeps its books and keys in `/data`, and the deploy script keeps the keys in
   Secret Manager. They were thrown away, so mandates signed before are void.
+- On Firestore the record of who was paid begins again. The old one stays where it was, in
+  `counterparties`.
 - Only Razorpay keys that start with `rzp_test_` are taken. Before, only live ones were refused.
 - `pip install` takes `gcp`, `agent` and `trace` as extras. Biscuit always comes with it.
 

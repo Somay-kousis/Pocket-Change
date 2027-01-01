@@ -45,8 +45,8 @@ dependencies = [
 
 [project.optional-dependencies]
 gcp = ["google-cloud-firestore>=2.30"]
-# Given an AI Studio key, google-genai 3 asks another version of Google's API, and
-# that one has no "-latest" models. Nobody has run this against it yet.
+# Given an AI Studio key, google-genai 3 asks another version of Google's API, with
+# other models in it. Nobody has run this against that one yet.
 agent = ["google-adk>=2.14", "google-genai>=2.34,<3"]
 trace = ["langfuse>=5.2", "openinference-instrumentation-google-adk>=1.1.2"]
 dev = ["pytest>=9.0.3", "hypothesis>=6.150", "ruff>=0.17", "mypy>=2.5"]
@@ -90,11 +90,13 @@ target-version = "py312"
 extend-exclude = ["frontend"]
 
 [tool.ruff.lint]
+# Without I, the order of imports: it would rewrite the top of fifty files.
 select = ["E", "F", "W", "B", "UP", "S"]
 ignore = [
   # Each of these would rewrite dozens of lines that are right as they are.
   "UP017",                         # datetime.UTC for timezone.utc
   "UP035", "UP037",                # where a type is imported from, quotes around one
+  "UP046", "UP047",                # the newer way to write a generic
   "UP042",                         # StrEnum prints differently, and verdicts are printed
   # "Except: pass" is how a book that is only advice stays out of the way of a payment.
   # Every one of them says why on the spot, and this rule cannot read that.
@@ -119,7 +121,7 @@ max-line-length = 130
 ]
 "tests/test_one_supplier.py" = ["B006"]       # counts its calls in a default, on purpose
 # Tidiness only, in code that was here before this check was. Bugs still count.
-"agent/**" = ["B904", "E402", "E741", "F401", "UP006", "UP045", "UP047"]
+"agent/**" = ["B904", "E402", "E741", "F401", "UP006", "UP045"]
 "eval/**" = ["E702", "F401", "S101"]
 "scripts/**" = ["E741", "F401", "F541"]
 

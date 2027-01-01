@@ -383,8 +383,8 @@ def started(command: list[str], env: dict[str, str]):
     process = subprocess.Popen([part.replace("$PORT", env["PORT"]) for part in command], cwd=ROOT,
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{env['PORT']}") as client:
-            while True:
+        with httpx.Client(base_url=f"http://127.0.0.1:{env['PORT']}", timeout=20) as client:
+            for _ in range(300):
                 try:
                     client.get("/status")
                     break
@@ -408,7 +408,7 @@ def test_the_image_comes_back_with_its_books_its_keys_and_its_operator(tmp_path,
             roots.append(status["root_key"])
             operator = (data / "keys" / "operator.token").read_text().strip()
             asked = client.get("/approvals", headers={"X-Operator-Token": operator})
-            assert asked.status_code == 200, "nobody set a token, and somebody has to be able to sign"
+            assert asked.status_code == 200, "nobody set a token, and somebody has to sign"
             assert subprocess.run(HEALTH, env=running, timeout=20).returncode == 0
     assert roots[0] == roots[1]
 
@@ -435,8 +435,8 @@ def test_the_health_check_knows_a_gateway_that_is_up(path, status, up):
 # --- what it can be told -------------------------------------------------------
 
 
-CODE = "\n".join(path.read_text() for top in ("pocketchange", "agent", "merchant", "eval", "scripts")
-                 for path in (ROOT / top).rglob("*.py"))
+CODE = "\n".join(p.read_text() for top in ("pocketchange", "agent", "merchant", "eval", "scripts")
+                 for p in (ROOT / top).rglob("*.py"))
 EXAMPLE = dict(re.findall(r"^([A-Z_]+)=(.*)$", (ROOT / ".env.example").read_text(), re.M))
 
 
@@ -466,7 +466,8 @@ def test_the_example_works_before_anybody_has_filled_it_in(tmp_path, path):
     """Empty is not the same as not there, and some code only knows the second."""
     env = {**EXAMPLE, "PATH": path, "PYTHONDONTWRITEBYTECODE": "1", "POCKETCHANGE_NO_DOTENV": "1",
            "POCKETCHANGE_KEY_DIR": str(tmp_path / "keys")}
-    with started(["python", "-m", "pocketchange.cli", "serve", "--port", "$PORT"], env) as (client, _):
+    serve = ["python", "-m", "pocketchange.cli", "serve", "--port", "$PORT"]
+    with started(serve, env) as (client, _):
         status = client.get("/status").json()
     assert status["books"] == {"store": "sqlite", "survives_restart": True, "key": "kept"}
     assert status["rail"] == "fake" and not status["capabilities"]["model"]

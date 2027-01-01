@@ -87,6 +87,8 @@ step "done"
 # The service may use the database and the models, and read its own secrets, which
 # are granted one by one below. The build may read the source, log, and write to one
 # image repository. So a gateway somebody broke into cannot replace its own image.
+#
+# All of it well before the build, because a grant takes a minute or two to be true.
 
 say "2/7  Accounts"
 account() {
@@ -124,12 +126,31 @@ BUILD_AS="$ACCOUNT"
 grant roles/logging.logWriter gcloud projects add-iam-policy-binding "$PROJECT" \
   --member="serviceAccount:$BUILD_AS" --condition=None
 
+if ! gcloud artifacts repositories describe "$REPO" --location="$REGION" \
+    --project="$PROJECT" >/dev/null 2>&1; then
+  gcloud artifacts repositories create "$REPO" --repository-format=docker \
+    --location="$REGION" --project="$PROJECT" --quiet
+  step "create repository $REPO"
+fi
+grant roles/artifactregistry.writer gcloud artifacts repositories add-iam-policy-binding "$REPO" \
+  --location="$REGION" --member="serviceAccount:$BUILD_AS" --project="$PROJECT"
+
+SOURCES="gs://$PROJECT-$SERVICE-build"   # its own, so that the build sees no other
+if ! gcloud storage buckets describe "$SOURCES" --project="$PROJECT" >/dev/null 2>&1; then
+  gcloud storage buckets create "$SOURCES" --location="$REGION" --uniform-bucket-level-access \
+    --public-access-prevention --project="$PROJECT" --quiet
+  step "create bucket $SOURCES"
+fi
+grant roles/storage.objectViewer gcloud storage buckets add-iam-policy-binding "$SOURCES" \
+  --member="serviceAccount:$BUILD_AS"
+
 # --- the database -----------------------------------------------------------
 
 say "3/7  Firestore"
 # Where the money is counted. A gateway that is told to use it and cannot reach it
 # does not start, so on a new project it has to be made first. Its place is for good.
-if gcloud firestore databases describe --database="(default)" --project="$PROJECT" >/dev/null 2>&1; then
+if gcloud firestore databases describe --database="(default)" \
+    --project="$PROJECT" >/dev/null 2>&1; then
   step "exists (default)"
 else
   gcloud firestore databases create --database="(default)" --location="$REGION" \
@@ -146,6 +167,7 @@ fi
 say "4/7  Secrets"
 SECRETS=""                               # VARIABLE=name:version, for the service
 known() { gcloud secrets describe "$1" --project="$PROJECT" >/dev/null 2>&1; }
+read_secret() { gcloud secrets versions access latest --secret="$1" --project="$PROJECT"; }
 keep() {                                 # the value comes in on stdin
   gcloud secrets create "$1" --data-file=- --replication-policy=automatic \
     --project="$PROJECT" --quiet >/dev/null
@@ -170,7 +192,7 @@ from_dotenv() {
   [ -n "$value" ] || { step "skip   $name (no $variable in .env)"; return; }
   if ! known "$name"; then
     printf '%s' "$value" | keep "$name"
-  elif [ "$(gcloud secrets versions access latest --secret="$name" --project="$PROJECT")" != "$value" ]; then
+  elif [ "$(read_secret "$name")" != "$value" ]; then
     printf '%s' "$value" | gcloud secrets versions add "$name" --data-file=- \
       --project="$PROJECT" --quiet >/dev/null
     step "update $name"
@@ -202,8 +224,9 @@ from_dotenv GEMINI_API_KEY      pc-gemini-api-key
 # With it, `best` sourcing reads the real web instead of merchant/web_index.py, and
 # the datamarking boundary meets pages we did not write.
 from_dotenv TAVILY_API_KEY      pc-tavily-api-key
-# Somewhere else to ask when Gemini will not answer. The chain walks past any that
-# are down. Measured while wiring this: two of the four already were.
+# Somewhere else to ask. Gemini's free tier of 15 requests a minute is what runs out
+# first, and a demo that dies of it dies for the least interesting reason there is. The
+# chain walks past any that are down. Measured while wiring this: two of four were.
 from_dotenv GROQ_API_KEY        pc-groq-api-key
 from_dotenv OPENROUTER_API_KEY  pc-openrouter-api-key
 from_dotenv CEREBRAS_API_KEY    pc-cerebras-api-key
@@ -231,7 +254,7 @@ if [ "$PUBLIC_DEMO" = 1 ]; then
   # Gates writes, so that a crawler cannot drain a shared free tier. Kept, so that
   # deploying again does not shut out whoever was given it.
   made_once POCKETCHANGE_DEMO_TOKEN pc-demo-token
-  DEMO_TOKEN="$(gcloud secrets versions access latest --secret=pc-demo-token --project="$PROJECT")"
+  DEMO_TOKEN="$(read_secret pc-demo-token)"
   setting PUBLIC_DEMO 1
 fi
 
@@ -240,23 +263,6 @@ fi
 # Built by Cloud Build, so a local Docker daemon is not required.
 
 say "5/7  Building  (a few minutes the first time)"
-if ! gcloud artifacts repositories describe "$REPO" --location="$REGION" --project="$PROJECT" >/dev/null 2>&1; then
-  gcloud artifacts repositories create "$REPO" --repository-format=docker \
-    --location="$REGION" --project="$PROJECT" --quiet
-  step "create repository $REPO"
-fi
-grant roles/artifactregistry.writer gcloud artifacts repositories add-iam-policy-binding "$REPO" \
-  --location="$REGION" --member="serviceAccount:$BUILD_AS" --project="$PROJECT"
-
-SOURCES="gs://$PROJECT-$SERVICE-build"   # its own, so that the build sees no other
-if ! gcloud storage buckets describe "$SOURCES" --project="$PROJECT" >/dev/null 2>&1; then
-  gcloud storage buckets create "$SOURCES" --location="$REGION" --uniform-bucket-level-access \
-    --public-access-prevention --project="$PROJECT" --quiet
-  step "create bucket $SOURCES"
-fi
-grant roles/storage.objectViewer gcloud storage buckets add-iam-policy-binding "$SOURCES" \
-  --member="serviceAccount:$BUILD_AS"
-
 TAG="$REGION-docker.pkg.dev/$PROJECT/$REPO/$SERVICE:$(date +%Y%m%d-%H%M%S)"
 printf -- '--substitutions:\n  _IMAGE: "%s"\n  _DEMO_TOKEN: "%s"\n' "$TAG" "$DEMO_TOKEN" \
   | gcloud builds submit . --flags-file=- --config=deploy/cloudbuild.yaml \

@@ -4,7 +4,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]                     # and not tags: release.yml has those
   pull_request:
   workflow_call:                         # a release goes through all of this first
 

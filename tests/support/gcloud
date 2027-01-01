@@ -46,11 +46,14 @@ case "$*" in
   "firestore databases create "*) touch database ;;
 
   "secrets describe "*) [ -f "secret.$3" ] || no NOT_FOUND ;;
-  "secrets create "*) [ ! -f "secret.$3" ] || no ALREADY_EXISTS; cat > "secret.$3"; echo x > "versions.$3" ;;
+  "secrets create "*)
+    [ ! -f "secret.$3" ] || no ALREADY_EXISTS
+    cat > "secret.$3"; echo x > "versions.$3" ;;
   "secrets versions add "*) cat > "secret.$4"; echo x >> "versions.$4" ;;
   "secrets versions access latest "*) cat "secret.$(flag secret "$@")" ;;
   "secrets versions describe latest "*)
-    name="$(flag secret "$@")"; echo "projects/1/secrets/$name/versions/$(grep -c x "versions.$name")" ;;
+    name="$(flag secret "$@")"
+    echo "projects/1/secrets/$name/versions/$(grep -c x "versions.$name")" ;;
   "secrets add-iam-policy-binding "*) bind "secret.$3" "$@" ;;
 
   "artifacts repositories describe "*) [ -f "repository.$4" ] || no NOT_FOUND ;;
@@ -78,7 +81,7 @@ case "$*" in
     done
     echo x >> revisions; latest="$3-$(grep -c x revisions)"; echo "$latest" > latest
     case "$*" in
-      *--no-traffic*) [ -f serving ] || no "--no-traffic not supported when creating a new service" ;;
+      *--no-traffic*) [ -f serving ] || no "--no-traffic not supported for a new service" ;;
       *) echo "$latest" > serving ;;
     esac ;;
   "run services update "*"--scaling="*) flag scaling "$@" > instances ;;
