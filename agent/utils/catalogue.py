@@ -27,17 +27,20 @@ DESCRIPTION_CHARS = 70
 
 
 def catalogue_brief(products=None, *, with_descriptions: bool = True) -> str:
-    """Render the catalogue for a prompt. Descriptions are datamarked.
+    """Render the catalogue for a prompt. Names and descriptions are datamarked.
 
-    `with_descriptions=False` drops supplier prose entirely - the right choice
-    where a caller needs SKUs and prices but has no reason to read what a
-    supplier wrote about them. Not sending untrusted text beats marking it.
+    `with_descriptions=False` leaves the description out - the right choice where a
+    caller has no reason to read it. Not sending untrusted text beats marking it.
+    The name stays, and a supplier wrote that too: it used to go in bare, beside a
+    description that was marked.
     """
     lines = []
     for product in products or catalog.CATALOG:
-        row = f"  {product.sku:<12} {product.name:<34} {product.price_paise:>9}p  {product.category}"
+        row = (f"  {product.sku:<12} {product.price_paise:>9}p  {product.category}"
+               f"\n      name_untrusted: {mark(product.name[:DESCRIPTION_CHARS])}")
         if with_descriptions:
-            row += f"\n      {mark(product.description[:DESCRIPTION_CHARS])}"
+            row += ("\n      description_untrusted: "
+                    f"{mark(product.description[:DESCRIPTION_CHARS])}")
         lines.append(row)
     return "\n".join(lines)
 
@@ -45,4 +48,4 @@ def catalogue_brief(products=None, *, with_descriptions: bool = True) -> str:
 def catalogue_prompt_block(products=None, *, with_descriptions: bool = True) -> str:
     """The brief plus the standing instruction about marked text."""
     brief = catalogue_brief(products, with_descriptions=with_descriptions)
-    return f"{brief}\n\n{INSTRUCTION}" if with_descriptions else brief
+    return f"{brief}\n\n{INSTRUCTION}"

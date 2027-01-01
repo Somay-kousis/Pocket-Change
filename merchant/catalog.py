@@ -31,11 +31,6 @@ class Product:
     category: str
     description: str
 
-    @property
-    def price_rupees(self) -> float:
-        """Display only. Never compute with this - see policy.py on floats."""
-        return self.price_paise / RUPEE
-
 
 CATALOG: tuple[Product, ...] = (
     Product("LAP-STD-1", "Standard laptop, 14in i5/16GB", "unit", 62_000 * RUPEE,
@@ -65,12 +60,6 @@ CATALOG: tuple[Product, ...] = (
 )
 
 BY_SKU = {p.sku: p for p in CATALOG}
-
-
-def browse(category: str | None = None) -> tuple[Product, ...]:
-    if category is None:
-        return CATALOG
-    return tuple(p for p in CATALOG if p.category == category)
 
 
 def search(query: str) -> tuple[Product, ...]:

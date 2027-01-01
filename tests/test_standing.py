@@ -181,6 +181,7 @@ def test_the_branch_produces_a_policy_not_a_purchase(monkeypatch):
     assert intent.kind == "standing"
     assert intent.cart == {}                  # a policy, not a purchase
     assert intent.standing_order is not None
+    assert intent.summary()["standing_order"]["id"] == intent.standing_order.id
 
     bank = StandingOrders()
     saved, first = register_standing(intent, bank)

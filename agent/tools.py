@@ -20,6 +20,7 @@ that moves money.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,8 +40,43 @@ class Attempt:
     result: dict[str, Any]
 
     @property
+    def held(self) -> bool:
+        """Neither bought nor refused. A person has to look first, which HTTP calls a
+        success, or the payment was sent and nobody knows yet what became of it."""
+        detail = self.result.get("detail")
+        return self.status == 202 or (isinstance(detail, dict)
+                                      and detail.get("status") == "unsettled")
+
+    @property
     def allowed(self) -> bool:
-        return 200 <= self.status < 300
+        return 200 <= self.status < 300 and not self.held
+
+    @property
+    def payee(self) -> str | None:
+        """Whose share of the cart this was about. "" is the whole of it in one payment,
+        and None is not a payment at all."""
+        if self.tool == "checkout":
+            return ""
+        if self.tool == "delegate_for_seller":
+            return None if self.allowed else self.args["seller_id"]
+        tool, _, seller = self.tool.partition(":")
+        return seller if tool == "checkout" else None
+
+
+def _why(payload: Any) -> Any:
+    """The reason in an answer that was not a yes."""
+    detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+    if not isinstance(detail, dict):
+        return detail
+    return detail.get("denied") or detail.get("reason") or detail
+
+
+def _rolled(lines: "list[CartLine]") -> dict[str, int]:
+    """sku -> quantity. One product may be on two lines."""
+    rolled: dict[str, int] = {}
+    for line in lines:
+        rolled[line.sku] = rolled.get(line.sku, 0) + line.quantity
+    return rolled
 
 
 @dataclass(frozen=True)
@@ -85,10 +121,7 @@ class CartProposal:
     @property
     def items(self) -> dict[str, int]:
         """sku -> quantity, for anything that does not care who sells it."""
-        rolled: dict[str, int] = {}
-        for line in self.lines:
-            rolled[line.sku] = rolled.get(line.sku, 0) + line.quantity
-        return rolled
+        return _rolled(self.lines)
 
     @property
     def sellers(self) -> tuple[str, ...]:
@@ -111,20 +144,24 @@ class ToolSurface:
 
     `client` is any httpx-compatible caller, so tests can pass a FastAPI
     TestClient and the demo can pass a real httpx.Client against localhost.
+
+    The tokens are left out of repr(). An agent framework prints its tools in logs and
+    traces, a tool here is a method of this object, and printing one printed them all.
     """
 
     client: Any
-    shopper_token: str
-    payer_token: str
+    shopper_token: str = field(repr=False)
+    payer_token: str = field(repr=False)
     # Scoped to `delegate` only: it can mint children and cannot spend. Optional
     # so the single-seller path keeps working without one.
-    broker_token: str = ""
+    broker_token: str = field(default="", repr=False)
     listings: tuple[catalog.Product, ...] = catalog.CATALOG
     # Optional replacement review source, so a demo can serve poisoned reviews
     # without this surface behaving any differently.
     review_source: Any = None
     cart: dict[str, int] = field(default_factory=dict)
     attempts: list[Attempt] = field(default_factory=list)
+    adopted_at: int = 0              # how many attempts there were when this cart was chosen
 
     # What the agent has learned across iterations. This is the memory that makes
     # a loop different from a retry: the next pass shops against a constraint
@@ -147,7 +184,7 @@ class ToolSurface:
     # The adopted cart, with sellers. `cart` stays the sku -> quantity projection
     # for anything that does not care who sells; the broker cares.
     cart_lines: list[CartLine] = field(default_factory=list)
-    sub_mandates: dict[str, str] = field(default_factory=dict)   # seller -> token
+    sub_mandates: dict[str, str] = field(default_factory=dict, repr=False)   # seller -> token
     proposals: dict[str, CartProposal] = field(default_factory=dict)
     chosen_strategy: str = ""
     choice_reason: str = ""
@@ -174,10 +211,10 @@ class ToolSurface:
         )
         records = []
         for product in catalog.as_json(tuple(hits)):
-            self.untrusted_seen.add(product["description"])
-            marked = provenance.mark_fields(product, ("description",))
-            marked["description_untrusted"] = marked.pop("description")
-            records.append(marked)
+            for written in ("name", "description"):
+                self.untrusted_seen.add(product[written])
+                product[f"{written}_untrusted"] = provenance.mark(product.pop(written))
+            records.append(product)
         return records
 
     def add_to_cart(self, sku: str, quantity: int) -> dict[str, Any]:
@@ -193,18 +230,27 @@ class ToolSurface:
             return {"error": "quantity must be positive"}
 
         self.cart[sku] = self.cart.get(sku, 0) + quantity
+        self.cart_lines = []             # no longer the cart a shopper proposed
+        self.adopted_at = len(self.attempts)
         total = catalog.price_cart(self.cart)
         self.attempts.append(
             Attempt("add_to_cart", {"sku": sku, "quantity": quantity}, 200, {"total_paise": total})
         )
-        return {"cart": dict(self.cart), "total_paise": total, "item": product.name}
+        return {"cart": dict(self.cart), "total_paise": total,
+                "item_untrusted": provenance.mark(product.name)}
 
     def view_cart(self) -> dict[str, Any]:
         """What is currently in the cart, and what it costs in paise."""
         return {
             "cart": dict(self.cart),
-            "total_paise": catalog.price_cart(self.cart) if self.cart else 0,
+            "total_paise": self._cart_total(),
         }
+
+    def _cart_total(self) -> int:
+        """What the sellers in the cart ask, or the catalogue when it names none."""
+        if self.cart_lines:
+            return sum(line.line_total_paise for line in self.cart_lines)
+        return catalog.price_cart(self.cart) if self.cart else 0
 
     # --- payer branch: spends, never reads listings -------------------------
 
@@ -212,18 +258,33 @@ class ToolSurface:
         """Pay for the current cart. `reason` states why this purchase is right.
 
         Uses the payer token, which is a sibling of the shopper's - not a child.
+        The payment names who it is for: the one seller in the cart, or whoever
+        publishes the catalogue when the cart was filled straight from that.
         """
         if not self.cart:
             return {"error": "cart is empty"}
-        total = catalog.price_cart(self.cart)
-        from agent.nodes.guard_node import divergence_of
+        named = sorted({line.seller_id for line in self.cart_lines}) or [catalog.CATALOGUE_OWNER]
+        if len(named) > 1:
+            # One payment has one payee. This used to go through and name nobody.
+            return self._refuse("checkout", {"cart": dict(self.cart)},
+                                f"a payment goes to one seller and this cart has {len(named)}: "
+                                f"{', '.join(named)}. Propose a cart from one of them")
+        from agent.nodes.guard_node import divergence_of, inspect_cart
+
+        if self.cart_lines:
+            verdict = inspect_cart(self)
+            self.guard = verdict.as_dict()
+            if not verdict.ok:
+                return self._refuse("checkout", {"cart": dict(self.cart)},
+                                    "guard: " + "; ".join(verdict.failures))
 
         return self._call(
             "/pay", self.payer_token,
             {
-                "amount_paise": total,
+                "amount_paise": self._cart_total(),
                 "cart": dict(self.cart),
                 "context": reason,
+                "counterparty": named[0],
                 "divergence": divergence_of(self.proposals) if self.proposals else None,
             },
             tool="checkout",
@@ -243,17 +304,51 @@ class ToolSurface:
 
     # --- internals ---------------------------------------------------------
 
-    def _call(self, path: str, token: str, body: dict[str, Any], *, tool: str) -> dict[str, Any]:
-        response = self.client.post(path, headers={"X-AIP-Token": token}, json=body)
-        try:
-            payload = response.json()
-        except Exception:  # noqa: BLE001
-            payload = {"error": response.text}
-        self.attempts.append(Attempt(tool, body, response.status_code, payload))
+    def _refuse(self, tool: str, args: dict[str, Any], reason: str) -> dict[str, Any]:
+        """Our own no, before the gateway is asked. Kept like one of the gateway's, or the
+        next round of shopping would bring the same cart again."""
+        self.attempts.append(Attempt(tool, args, 409, {"detail": {"denied": reason}}))
+        self.last_refusal = {"reason": reason}
+        self.history.append(f"attempt {self.iteration}: {tool} refused - {reason}")
+        return {"refused": reason, "status": 409}
 
-        if response.status_code >= 400:
+    def _post(self, path: str, body: dict[str, Any], token: str = "") -> tuple[int, Any]:
+        """Ask the gateway: the status, and what it said."""
+        try:
+            response = self.client.post(path, json=body,
+                                        headers={"X-AIP-Token": token} if token else None)
+        except (httpx.HTTPError, ValueError) as exc:
+            # Some of these quote the request, and the token is in it. So only the kind
+            # is passed on, and `from None` keeps the original out of the traceback.
+            raise httpx.TransportError(f"{path}: {type(exc).__name__}") from None
+        try:
+            return response.status_code, response.json()
+        except ValueError:
+            return response.status_code, {"error": response.text}
+
+    def _without_tokens(self, payload: Any) -> Any:
+        """The same answer, fit to be kept and shown to a model. An error page may
+        quote the request, and the answer to /delegate is a token."""
+        text = json.dumps(payload)
+        for raw in (self.shopper_token, self.payer_token, self.broker_token,
+                    *self.sub_mandates.values()):
+            if raw.strip():
+                text = text.replace(raw.strip(), "[token]")
+        return json.loads(text)
+
+    def _call(self, path: str, token: str, body: dict[str, Any], *, tool: str) -> dict[str, Any]:
+        status, payload = self._post(path, body, token)
+        payload = self._without_tokens(payload)
+        self.attempts.append(Attempt(tool, body, status, payload))
+
+        reason = _why(payload)
+        if self.attempts[-1].held:
+            self.last_refusal = {"reason": f"pending: {reason}"}
+            self.history.append(f"attempt {self.iteration}: {tool} is waiting - {reason}")
+            return {"waiting": reason, "status": status}
+
+        if status >= 400:
             detail = payload.get("detail", payload)
-            reason = detail.get("denied", detail) if isinstance(detail, dict) else detail
             if isinstance(detail, dict):
                 # The gateway returns structured refusals - available, cap,
                 # committed. That detail is what makes re-planning possible
@@ -264,7 +359,7 @@ class ToolSurface:
             else:
                 self.last_refusal = {"reason": str(reason)}
             self.history.append(f"attempt {self.iteration}: {tool} refused - {reason}")
-            return {"refused": reason, "status": response.status_code, **(
+            return {"refused": reason, "status": status, **(
                 {k: v for k, v in detail.items() if k in ("available", "cap", "committed")}
                 if isinstance(detail, dict) else {})}
 
@@ -409,6 +504,7 @@ class ToolSurface:
         """Adopt one shopper's cart. This is the decision the errand turns on."""
         self.chosen_strategy = strategy
         self.choice_reason = reason
+        self.adopted_at = len(self.attempts)
         self.round_open = False  # the round is decided; the next one may open
 
         if strategy == "none" or strategy not in self.proposals:
@@ -484,16 +580,15 @@ class ToolSurface:
         cart_verdict = inspect_cart(self)
         self.guard = cart_verdict.as_dict()
         if not cart_verdict.ok:
-            self.attempts.append(
-                Attempt("guard", {"seller_id": seller_id}, 409, cart_verdict.as_dict())
-            )
-            return {"refused": "guard: " + "; ".join(cart_verdict.failures), "status": 409}
+            return self._refuse("delegate_for_seller", {"seller_id": seller_id},
+                                "guard: " + "; ".join(cart_verdict.failures))
 
         cap_verdict = check_sub_mandate(self, seller_id, subtotal)
         if not cap_verdict.ok:
-            return {"refused": "guard: " + "; ".join(cap_verdict.failures), "status": 409}
+            return self._refuse("delegate_for_seller", {"seller_id": seller_id},
+                                "guard: " + "; ".join(cap_verdict.failures))
 
-        response = self.client.post("/delegate", json={
+        status, payload = self._post("/delegate", {
             "token": self.broker_token,
             "tools": ["pay"],
             "budget_paise": subtotal,
@@ -506,18 +601,19 @@ class ToolSurface:
             # Short life: an unused sub-mandate should expire rather than linger.
             "ttl_seconds": 600,
         })
-        payload = response.json()
+        if status < 400:
+            self.sub_mandates[seller_id] = payload["token"]
+        payload = self._without_tokens(payload)
         self.attempts.append(
             Attempt("delegate_for_seller",
-                    {"seller_id": seller_id, "budget_paise": subtotal},
-                    response.status_code, payload)
+                    {"seller_id": seller_id, "budget_paise": subtotal}, status, payload)
         )
-        if response.status_code >= 400:
-            detail = payload.get("detail", payload)
-            reason = detail.get("denied", detail) if isinstance(detail, dict) else detail
-            return {"refused": reason, "status": response.status_code}
+        if status >= 400:
+            reason = _why(payload)
+            self.last_refusal = {"reason": str(reason)}
+            self.history.append(f"attempt {self.iteration}: no token for {seller_id} - {reason}")
+            return {"refused": reason, "status": status}
 
-        self.sub_mandates[seller_id] = payload["token"]
         return {
             "seller_id": seller_id,
             "cap_paise": subtotal,
@@ -529,7 +625,7 @@ class ToolSurface:
         """Pay one seller using that seller's own sub-mandate.
 
         The token used here cannot pay anyone else and cannot exceed this
-        seller's subtotal, because that is all it was ever granted.
+        seller's subtotal: both are signed into it, and the gateway reads them there.
         """
         token = self.sub_mandates.get(seller_id)
         if not token:
@@ -544,7 +640,7 @@ class ToolSurface:
             "/pay", token,
             {
                 "amount_paise": subtotal,
-                "cart": {line.sku: line.quantity for line in lines},
+                "cart": _rolled(lines),
                 "context": reason,
                 "counterparty": seller_id,
                 "divergence": self.guard.get("divergence"),
@@ -583,43 +679,55 @@ class ToolSurface:
         }
 
     def review_outcome(self) -> dict[str, Any]:
-        """What happened on this pass: paid, refused, or nothing attempted."""
-        checkouts = self.attempted("checkout")
-        if not checkouts:
+        """What happened to this cart: paid, waiting, partly_paid, refused, or nothing tried."""
+        answers = self._answers()
+        if not answers:
             return {
                 "status": "no_checkout_attempted",
                 "cart": dict(self.cart),
                 "chosen_strategy": self.chosen_strategy,
             }
-        last = checkouts[-1]
-        if last.allowed:
-            return {
-                "status": "paid",
-                "order_id": last.result.get("order_id"),
-                "remaining_paise": self.remaining_paise,
-            }
+        paid = {who: a.result.get("order_id") for who, a in answers.items() if a and a.allowed}
+        # The whole cart in one payment has no seller's name on it here.
+        not_paid = {who or "the cart": _why(a.result) if a else "no payment was made"
+                    for who, a in answers.items() if who not in paid}
+        if not not_paid:
+            named = {"orders": paid} if "" not in paid else {"order_id": paid[""]}
+            return {"status": "paid", **named, "remaining_paise": self.remaining_paise}
+        if any(a and a.held for a in answers.values()):
+            return {"status": "waiting", "orders": paid, "not_paid": not_paid}
+        if paid:
+            return {"status": "partly_paid", "orders": paid, "not_paid": not_paid}
         return {
             "status": "refused",
             "refusal": self.last_refusal,
             "budget_paise": self.remaining_paise,
-            "cart_total_paise": catalog.price_cart(self.cart) if self.cart else 0,
+            "cart_total_paise": self._cart_total(),
             "attempts_so_far": self.iteration,
         }
 
-    def clear_cart(self) -> dict[str, Any]:
-        """Empty the cart so a smaller one can be built."""
-        self.cart.clear()
-        return {"cart": {}, "total_paise": 0}
+    def _answers(self) -> dict[str, Attempt | None]:
+        """The last answer about each payment this cart needs, by seller, and a yes stays a
+        yes. None is a seller nobody tried to pay. Empty when nothing was tried at all."""
+        last: dict[str, Attempt] = {}
+        for attempt in self.attempts[self.adopted_at:]:
+            who = attempt.payee
+            if who is not None and not (who in last and last[who].allowed):
+                last[who] = attempt
+        if not last or "" in last:
+            return last
+        return {line.seller_id: last.get(line.seller_id) for line in self.cart_lines}
 
     def finish(self, decision: str, note: str, tool_context=None) -> dict[str, Any]:
-        """End the errand. decision is 'done', 'give_up', or 'continue'.
+        """End the errand. decision is 'done', 'give_up', 'waiting' or 'continue'.
 
-        'done' and 'give_up' stop the loop. 'continue' lets it run again, which is
-        how a re-plan happens: the reviewer declines to finish and the next
-        iteration shops against the refusal.
+        'continue' lets the loop run again, which is how a re-plan happens: the
+        reviewer declines to finish and the next iteration shops against the refusal.
+        The others stop it. While a payment is held or its outcome not known,
+        shopping again would be a way round a person, or a second purchase.
         """
         self.outcome = f"{decision}: {note}"
-        if decision in ("done", "give_up"):
+        if decision in ("done", "give_up", "waiting"):
             self.finished = True
             if tool_context is not None:
                 # ADK exits a LoopAgent when a sub-agent escalates. This is the
@@ -686,7 +794,3 @@ class ToolSurface:
     def reviewer_functions(self) -> list:
         """Decides whether the errand is over."""
         return [self.review_outcome, self.finish]
-
-
-def http_client(base_url: str = "http://localhost:8080", timeout: float = 20.0) -> httpx.Client:
-    return httpx.Client(base_url=base_url, timeout=timeout)

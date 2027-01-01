@@ -27,7 +27,7 @@ def shopper_node(tools: ToolSurface, strategy: str, model_name: str) -> LlmAgent
         name=f"shopper_{strategy}",
         model=resilient(model_name),
         description=f"Assembles a cart, optimising for: {STRATEGY_BRIEFS[strategy][:60]}",
-        instruction=shopper_instruction(strategy),
+        instruction=shopper_instruction(strategy, one_seller=not tools.broker_token),
         tools=tools.shopper_functions(),
     )
 

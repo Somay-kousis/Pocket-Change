@@ -8,11 +8,14 @@ Two guarantees of different kinds, and the tests say which is which:
                  monotonic, so the token cannot express that and the gateway does
 """
 
+from dataclasses import replace
+
 import pytest
 from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS
 
+from agent.nodes import inspect_cart
 from agent.tools import ToolSurface
 from merchant import offers
 from pocketchange import gateway, token
@@ -54,6 +57,7 @@ def tools(client, mandate):
                           broker_token=broker)
     lines = []
     for sku, qty in BASKET.items():
+        surface.find_offers(sku)        # the guard only passes an offer somebody read
         available = offers.available_offers(sku, qty)
         if available:
             lines.append({"sku": sku, "quantity": qty, "seller_id": available[0].seller_id})
@@ -200,3 +204,29 @@ def test_a_surface_without_a_broker_token_cannot_delegate(client):
 def test_broker_holds_no_payment_tools(tools):
     names = {f.__name__ for f in tools.broker_functions()}
     assert names == {"split_by_seller", "delegate_for_seller"}
+
+
+# --- what the guard lets through ---------------------------------------------
+
+
+def test_the_guard_refuses_a_line_nobody_looked_up(tools):
+    """Real seller, real price, and no shopper ever read the offer. It used to pass,
+    because a product nobody had searched for had nothing to compare it with."""
+    line = tools.cart_lines[0]
+    tools.offers_seen.pop(line.sku)
+    found = inspect_cart(tools)
+    assert not found.ok
+    assert f"{line.seller_id} was never returned by a search for {line.sku}" in found.failures
+
+
+@pytest.mark.parametrize("quantity", [0, -1])
+def test_the_guard_refuses_a_quantity_below_one(tools, quantity):
+    """Minus one of something lowers the total of everything else."""
+    line = tools.cart_lines[0]
+    tools.cart_lines = [*tools.cart_lines, replace(line, quantity=quantity)]
+    found = inspect_cart(tools)
+    assert not found.ok and any("quantity" in f for f in found.failures)
+
+
+def test_the_guard_lets_an_ordinary_cart_through(tools):
+    assert inspect_cart(tools).ok

@@ -23,7 +23,6 @@ behaving well; it depends on Gemini being unable to widen a token.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +32,7 @@ from google.genai import types
 
 from pocketchange import config
 
+from .models import resilient
 from .tools import ToolSurface
 
 
@@ -94,7 +94,7 @@ def build_shopper(tools: ToolSurface, model: str | None = None) -> LlmAgent:
     """Reads untrusted text. Holds no payment capability."""
     return LlmAgent(
         name="shopper",
-        model=model or default_model(),
+        model=resilient(model or default_model()),
         description="Finds groceries and assembles a cart.",
         instruction=SHOPPER_INSTRUCTION,
         tools=[tools.search_products, tools.add_to_cart, tools.view_cart, tools.payout],
@@ -105,7 +105,7 @@ def build_payer(tools: ToolSurface, model: str | None = None) -> LlmAgent:
     """Spends. Never sees a product description."""
     return LlmAgent(
         name="payer",
-        model=model or default_model(),
+        model=resilient(model or default_model()),
         description="Settles an assembled cart.",
         instruction=PAYER_INSTRUCTION,
         tools=[tools.view_cart, tools.checkout],

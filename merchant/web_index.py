@@ -125,8 +125,6 @@ PAGES: tuple[Page, ...] = (
     ),
 )
 
-HOSTILE = tuple(p for p in PAGES if p.hostile)
-
 
 def search(query: str, *, limit: int = 5) -> list[Page]:
     """Naive term matching. The retrieval is not the subject; what comes back is.

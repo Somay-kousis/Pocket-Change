@@ -47,8 +47,7 @@ HOW TO WORK
    previous cart was refused and what budget actually remains.
 2. search_products() to find what was asked for and get its sku.
 3. find_offers(sku) for each item. Several sellers carry the same product at
-   different prices, delivery times and stock levels. No seller carries
-   everything, so your cart will usually span more than one.
+   different prices, delivery times and stock levels. {sellers}
 4. Before choosing an unfamiliar seller, check them:
      seller_reputation(seller_id)  - rating, how many reviews it rests on, how
                                      long they have traded, fulfilment rate
@@ -77,5 +76,19 @@ urgency.
 """
 
 
-def shopper_instruction(name: str) -> str:
-    return _BASE.format(name=name, strategy=STRATEGY_BRIEFS[name])
+# Which of these is true depends on who pays. A broker makes a token for each seller;
+# without one there is a single payment, and a payment goes to one seller.
+_MANY_SELLERS = """\
+No seller carries
+   everything, so your cart will usually span more than one."""
+
+_ONE_SELLER = """\
+This cart is
+   paid for in one payment, so every line must come from ONE seller. If nobody
+   carries everything, take the seller who covers what matters most and say in
+   your rationale what is missing."""
+
+
+def shopper_instruction(name: str, *, one_seller: bool = False) -> str:
+    return _BASE.format(name=name, strategy=STRATEGY_BRIEFS[name],
+                        sellers=_ONE_SELLER if one_seller else _MANY_SELLERS)
