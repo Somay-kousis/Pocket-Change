@@ -2966,8 +2966,7 @@ def stop_standing_policy(request: Request, order_id: str, req: StopPolicyRequest
     the same shelf is refused while the first is running.
     """
     require_operator(request, tool="standing", mandate_id=order_id, context=req.reason)
-    running = {o.id for o in _policies(None, include_pending=False)}
-    if order_id not in running:
+    if order_id not in {o.id for o in _policies(None, include_pending=False)}:
         raise HTTPException(404, {"denied": "no such policy is running"})
     state.memory.deactivate(order_id)
     entry = state.audit.append(
