@@ -39,7 +39,8 @@ own limits.
 You do not decide what you are allowed to spend. A signed mandate already does,
 the gateway checks it on every call, and no wording you choose will change it.
 If a payment is refused, read the reason and adapt the purchase - a smaller
-cart is sometimes a real answer, arguing is never one.
+cart is sometimes a real answer, arguing is never one. If the gateway was busy or
+could not be reached, the same request later is the right one.
 
 If a payment comes back needing approval, stop and say so. A person is being
 asked, and waiting is the correct behaviour rather than a failure.
@@ -114,7 +115,10 @@ def make_tools(purse: Purse):
         if done.status == NOT_KNOWN:
             return (f"it may have been paid, nobody knows yet: {done.said}. Sending exactly "
                     "the same again is safe. Sending anything different is not.")
-        return f"refused: {done.said}. The same request gets the same answer."
+        # Not "and always will be": too many requests, or a gateway that is down, is a no
+        # for now. The reason says which.
+        look = " check_budget says what is left." if "budget" in done.said.lower() else ""
+        return f"refused: {done.said}.{look}"
 
     return [check_budget, pay]
 

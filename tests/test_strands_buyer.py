@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -68,6 +69,23 @@ def test_a_held_and_a_refused_payment_are_not_the_same_to_it(gw, purse):
     gw.monitor(Verdict.ESCALATE, "odd")
     held = pay(400, CART, "apex", "w")
     assert "person" in held and "refused" not in held
+
+
+@pytest.mark.parametrize("status,said", [(429, "slow down"), (503, "busy")])
+def test_it_is_not_told_that_trying_again_is_pointless_when_it_is_not(purse, status, said):
+    purse.http = httpx.Client(base_url="http://gateway", transport=httpx.MockTransport(
+        lambda _: httpx.Response(status, json={"detail": {"denied": said}})))
+    answer = tools_of(purse)["pay"](400, CART, "apex", "w")
+    assert answer.startswith("refused") and said in answer
+    assert "same answer" not in answer
+
+
+def test_a_refusal_about_the_budget_says_where_to_look(gw, purse):
+    """How much is left was in the answer once. Without it the model can only guess."""
+    pay = tools_of(purse)["pay"]
+    assert "check_budget" in pay(5_000, CART, "apex", "w")
+    purse.token = "not a token"
+    assert "check_budget" not in pay(400, CART, "apex", "w")
 
 
 def test_a_lost_answer_is_not_called_a_refusal(gw, purse):
