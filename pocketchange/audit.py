@@ -259,8 +259,10 @@ class AuditLog:
         the second catches removed ones, and the count against the tree catches a
         missing end.
         """
+        with self._lock:                         # both, as they were at one moment
+            entries, written = list(self._entries), self._tree.size
         expected_prev = GENESIS
-        for i, entry in enumerate(self._entries):
+        for i, entry in enumerate(entries):
             if entry.seq != i:
                 raise AuditTampered(f"entry {i} claims seq {entry.seq}")
             if entry.prev_hash != expected_prev:
@@ -268,9 +270,8 @@ class AuditLog:
             if entry.entry_hash != entry.compute_hash():
                 raise AuditTampered(f"entry {i} content does not match its hash")
             expected_prev = entry.entry_hash
-        if len(self._entries) != self._tree.size:
-            raise AuditTampered(
-                f"{self._tree.size} entries were written and {len(self._entries)} are here")
+        if len(entries) != written:
+            raise AuditTampered(f"{written} entries were written and {len(entries)} are here")
 
     def intact(self, within: float = 10.0) -> bool:
         """Does it verify? For a page that asks every few seconds: the answer may

@@ -31,16 +31,15 @@ from google.adk.agents import LlmAgent
 from google.adk.runners import InMemoryRunner
 from google.genai import types
 
+from pocketchange import config
+
 from .tools import ToolSurface
 
+
 def default_model() -> str:
-    """Resolved lazily - probing costs a request, so only do it when needed."""
-    from pocketchange import config
+    """What does the work everywhere else too, or whatever POCKETCHANGE_MODEL names."""
+    return config.models("work")[0]
 
-    return config.resolve_model(config.BUYER_MODELS, override_env="POCKETCHANGE_MODEL")
-
-
-DEFAULT_MODEL = None  # resolved at call time by default_model()
 
 SHOPPER_INSTRUCTION = """\
 You are a grocery shopper for a household in India. Prices are in paise; 100
