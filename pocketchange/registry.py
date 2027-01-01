@@ -16,13 +16,20 @@ does not silently disable the other.
 Versioning matters for the same reason it matters for any deployed software: an
 agent whose prompt changed is a different agent, and a procurement team needs to
 know which one spent their money.
+
+The last card published is the one that governs. It used to be the first one
+found for an identity, so publishing a tighter card for an agent that had gone
+wrong changed nothing, and "latest" was decided by comparing version strings,
+where 1.9.0 is greater than 1.10.0.
 """
 
 from __future__ import annotations
 
-import threading
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from typing import Any
+
+from .records import MemoryRecords, RecordExists, Records, create
 
 
 class RegistryError(Exception):
@@ -93,11 +100,17 @@ class AgentCard:
 
 
 class AgentRegistry:
-    """Publish, version, discover. In-process, shaped so Firestore can replace it."""
+    """Publish, version, withdraw, discover. On the record store."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._cards: dict[str, dict[str, AgentCard]] = {}   # name -> version -> card
+    KIND = "cards"
+
+    def __init__(self, records: Records | None = None) -> None:
+        self._records = records if records is not None else MemoryRecords()
+
+    def _all(self) -> list[AgentCard]:
+        """Every card, in the order they were published."""
+        rows = [row for _, row in self._records.all(self.KIND)]
+        return [_as_card(row) for row in sorted(rows, key=lambda r: r["seq"])]
 
     def publish(self, card: AgentCard) -> AgentCard:
         """Register a version. Re-publishing the same version is refused.
@@ -106,41 +119,48 @@ class AgentRegistry:
         overwriting a version in place would make the audit trail unable to say
         which one spent the money.
         """
-        with self._lock:
-            versions = self._cards.setdefault(card.name, {})
-            if card.version in versions:
-                raise RegistryError(
-                    f"{card.ref} is already published; publish a new version instead"
-                )
-            versions[card.version] = card
-            return card
+        seq = 1 + max((row["seq"] for _, row in self._records.all(self.KIND)), default=0)
+        try:
+            create(self._records, self.KIND, card.ref, {**_as_row(card), "seq": seq})
+        except RecordExists as exc:
+            raise RegistryError(
+                f"{card.ref} is already published; publish a new version instead") from exc
+        return card
+
+    def withdraw(self, name: str) -> list[AgentCard]:
+        """Take an agent out of service. Every version of it, at once.
+
+        Withdrawing only the newest would put the one before it back in charge.
+        """
+        cards = [c for c in self._all() if c.name == name]
+        if not cards:
+            raise UnknownAgent(f"no agent published as {name}")
+        for card in cards:
+            self._records.update(self.KIND, card.ref,
+                                 lambda row: {**row, "approved": False} if row else None)
+        return [replace(c, approved=False) for c in cards]
 
     def get(self, name: str, version: str | None = None) -> AgentCard:
-        with self._lock:
-            versions = self._cards.get(name)
-            if not versions:
-                raise UnknownAgent(f"no agent published as {name}")
-            if version is None:
-                return versions[max(versions)]
-            if version not in versions:
-                raise UnknownAgent(f"{name} has no version {version}")
-            return versions[version]
+        cards = [c for c in self._all() if c.name == name]
+        if not cards:
+            raise UnknownAgent(f"no agent published as {name}")
+        if version is None:
+            return cards[-1]
+        for card in cards:
+            if card.version == version:
+                return card
+        raise UnknownAgent(f"{name} has no version {version}")
 
     def by_identity(self, identity: str) -> AgentCard | None:
-        """Find the card for a token's delegate id. None if unregistered."""
-        with self._lock:
-            for versions in self._cards.values():
-                for card in versions.values():
-                    if card.identity == identity:
-                        return card
-        return None
+        """The card that governs a token's delegate id. None if unregistered."""
+        cards = [c for c in self._all() if c.identity == identity]
+        return cards[-1] if cards else None
 
     def discover(
         self, *, capability: str | None = None, department: str | None = None
     ) -> list[AgentCard]:
         """Cross-department discovery: who can do this, and who owns them."""
-        with self._lock:
-            latest = [versions[max(versions)] for versions in self._cards.values()]
+        latest = {card.name: card for card in self._all()}.values()
         return sorted(
             (
                 card for card in latest
@@ -168,13 +188,18 @@ class AgentRegistry:
             raise ExceedsCard(reason)
 
     def departments(self) -> list[str]:
-        with self._lock:
-            return sorted({
-                card.department
-                for versions in self._cards.values()
-                for card in versions.values()
-            })
+        return sorted({card.department for card in self._all()})
 
     def __len__(self) -> int:
-        with self._lock:
-            return sum(len(v) for v in self._cards.values())
+        return len(self._records.all(self.KIND))
+
+
+def _as_row(card: AgentCard) -> dict[str, Any]:
+    return {**asdict(card), "capabilities": list(card.capabilities),
+            "published_at": card.published_at.isoformat()}
+
+
+def _as_card(row: dict[str, Any]) -> AgentCard:
+    row = {k: v for k, v in row.items() if k != "seq"}
+    return AgentCard(**{**row, "capabilities": tuple(row["capabilities"]),
+                        "published_at": datetime.fromisoformat(row["published_at"])})

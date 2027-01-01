@@ -24,12 +24,12 @@ the cap would mean nothing.
 
 from __future__ import annotations
 
-import os
-import threading
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Protocol
+from typing import Any, Callable, Protocol
+
+from .records import MemoryRecords, Records, put
 
 PERIODS = {"week": timedelta(days=7), "month": timedelta(days=30),
            "quarter": timedelta(days=91)}
@@ -117,34 +117,36 @@ class MemoryBank(Protocol):
     def record_check(self, order_id: str, *, spent_paise: int, note: str) -> StandingOrder: ...
 
 
-class InMemoryBank:
-    """Correct, not durable. Used in tests and when no project is configured."""
+class StandingOrders:
+    """Standing orders, on the record store.
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._orders: dict[str, StandingOrder] = {}
+    The docstring above has always said these outlive the process. They did not:
+    the durable version was imported from a module nobody had written, and the
+    failed import fell back to memory without a word.
+    """
+
+    KIND = "standing"
+
+    def __init__(self, records: Records | None = None) -> None:
+        self._records = records if records is not None else MemoryRecords()
 
     def remember(self, order: StandingOrder) -> StandingOrder:
-        with self._lock:
-            self._orders[order.id] = order
-            return order
+        put(self._records, self.KIND, order.id, _as_row(order))
+        return order
 
     def recall(self, order_id: str) -> StandingOrder:
-        with self._lock:
-            if order_id not in self._orders:
-                raise UnknownOrder(f"no standing order {order_id}")
-            return self._orders[order_id]
+        row = self._records.get(self.KIND, order_id)
+        if row is None:
+            raise UnknownOrder(f"no standing order {order_id}")
+        return _as_order(row)
 
     def approve(self, order_id: str, *, by: str = "human") -> StandingOrder:
         """Authorise a policy to start running."""
-        with self._lock:
-            order = self._orders.get(order_id)
-            if order is None:
-                raise UnknownOrder(f"no standing order {order_id}")
-            order = replace(order, approved=True,
-                            notes=(order.notes + (f"approved by {by}",))[-20:])
-            self._orders[order_id] = order
-            return order
+        return self._change(order_id, lambda order: replace(
+            order, approved=True, notes=(order.notes + (f"approved by {by}",))[-20:]))
+
+    def deactivate(self, order_id: str) -> StandingOrder:
+        return self._change(order_id, lambda order: replace(order, active=False))
 
     def standing_orders(self, department: str | None = None, *,
                         include_pending: bool = False) -> list[StandingOrder]:
@@ -155,13 +157,13 @@ class InMemoryBank:
         console needs them: "inert until approved" is the entire security story
         here, and a policy waiting for a human was invisible to every reader.
         """
-        with self._lock:
-            return sorted(
-                (o for o in self._orders.values()
-                 if o.active and (o.approved or include_pending)
-                 and (department is None or o.department == department)),
-                key=lambda o: o.created_at,
-            )
+        orders = (_as_order(row) for _, row in self._records.all(self.KIND))
+        return sorted(
+            (o for o in orders
+             if o.active and (o.approved or include_pending)
+             and (department is None or o.department == department)),
+            key=lambda o: o.created_at,
+        )
 
     def record_check(self, order_id: str, *, spent_paise: int, note: str) -> StandingOrder:
         """Note that a tick happened, and what it cost.
@@ -170,40 +172,53 @@ class InMemoryBank:
         exactly once rather than drifting with whenever someone happened to run.
         """
         now = datetime.now(timezone.utc)
-        with self._lock:
-            order = self._orders.get(order_id)
-            if order is None:
-                raise UnknownOrder(f"no standing order {order_id}")
 
+        def check(order: StandingOrder) -> StandingOrder:
             if order.period_expired(now):
                 order = replace(order, period_started_at=now, spent_this_period_paise=0)
-
             if spent_paise > order.remaining_paise:
                 raise MemoryError_(
                     f"{order_id} has {order.remaining_paise}p left this "
                     f"{order.period}, tried to spend {spent_paise}p"
                 )
-
-            order = replace(
+            return replace(
                 order,
                 spent_this_period_paise=order.spent_this_period_paise + spent_paise,
                 last_checked_at=now,
                 checks=order.checks + 1,
                 notes=(order.notes + (note,))[-20:],
             )
-            self._orders[order_id] = order
-            return order
 
-    def deactivate(self, order_id: str) -> StandingOrder:
-        with self._lock:
-            order = self._orders[order_id]
-            order = replace(order, active=False)
-            self._orders[order_id] = order
-            return order
+        return self._change(order_id, check)
+
+    def _change(self, order_id: str,
+                change: Callable[[StandingOrder], StandingOrder]) -> StandingOrder:
+        def update(row: dict[str, Any] | None) -> dict[str, Any]:
+            if row is None:
+                raise UnknownOrder(f"no standing order {order_id}")
+            return _as_row(change(_as_order(row)))
+
+        row = self._records.update(self.KIND, order_id, update)
+        assert row is not None
+        return _as_order(row)
 
     def __len__(self) -> int:
-        with self._lock:
-            return len(self._orders)
+        return len(self._records.all(self.KIND))
+
+
+_DATES = ("created_at", "period_started_at", "last_checked_at")
+
+
+def _as_row(order: StandingOrder) -> dict[str, Any]:
+    row = {**order.as_dict(), "rules": [rule.as_dict() for rule in order.rules]}
+    del row["remaining_paise"]                       # derived, never stored
+    return row
+
+
+def _as_order(row: dict[str, Any]) -> StandingOrder:
+    dates = {d: datetime.fromisoformat(row[d]) if row[d] else None for d in _DATES}
+    return StandingOrder(**{**row, **dates, "notes": tuple(row["notes"]),
+                            "rules": tuple(ReorderRule(**rule) for rule in row["rules"])})
 
 
 def new_order(
@@ -219,19 +234,3 @@ def new_order(
         period_budget_paise=period_budget_paise, rules=rules,
         created_at=now, period_started_at=now,
     )
-
-
-def from_env() -> MemoryBank:
-    """Firestore when a project is configured, in-memory otherwise.
-
-    Same rule as the ledger: development and tests must never need credentials,
-    so absence degrades rather than fails.
-    """
-    if not os.getenv("GOOGLE_CLOUD_PROJECT", "").strip():
-        return InMemoryBank()
-    try:
-        from .memory_firestore import FirestoreBank
-
-        return FirestoreBank()
-    except Exception:  # noqa: BLE001 - unreachable storage must not stop local work
-        return InMemoryBank()

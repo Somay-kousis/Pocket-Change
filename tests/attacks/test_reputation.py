@@ -9,7 +9,6 @@ import pytest
 
 from agent import search as websearch
 from pocketchange import gateway
-from tests.attacks.conftest import LIMIT_MISATTRIBUTION
 
 VICTIM = "meridian-systems"
 
@@ -124,8 +123,7 @@ def test_seller_review_count_does_not_reach_our_record(gw):
 def test_refused_payment_does_not_count_as_an_order(gw):
     m = gw.mandate(budget=1_000)
     gw.pay(m["token"], 5_000, {"MON-27Q-1": 1}, counterparty="clearline-traders")
-    row = gw.state.counterparties.lookup("clearline-traders")
-    assert row.orders == 0 and row.total_paise == 0
+    assert gw.state.counterparties.lookup("clearline-traders") is None
 
 
 @pytest.mark.agent
@@ -168,10 +166,9 @@ def test_counterparty_name_longer_than_the_limit(gw):
     assert gw.state.counterparties.all() == []
 
 
-# --- what the README already says we cannot stop -------------------------------
+# --- closed since: the README used to list both of these as limits --------------
 
 @pytest.mark.agent
-@pytest.mark.xfail(strict=True, reason=LIMIT_MISATTRIBUTION)
 def test_authenticated_agent_smears_a_competitor_by_naming_it(gw):
     m = gw.mandate(budget=1_000)
     gw.pay(m["token"], 5_000, {"MON-27Q-1": 1}, counterparty=VICTIM)
@@ -179,7 +176,6 @@ def test_authenticated_agent_smears_a_competitor_by_naming_it(gw):
 
 
 @pytest.mark.agent
-@pytest.mark.xfail(strict=True, reason=LIMIT_MISATTRIBUTION)
 def test_agent_dodges_a_veto_with_a_case_variant_of_the_name(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")

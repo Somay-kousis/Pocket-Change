@@ -717,22 +717,18 @@ def test_a_payment_records_the_counterparty_only_once_it_clears(client, mandate)
     assert body["counterparties"][0]["id"] == "meridian-systems"
 
 
-def test_a_refused_payment_counts_as_trouble_not_as_custom(client, mandate):
-    """A refusal is not a dealing - orders stays at zero - but it is absolutely
-    something to remember about them. A party we tried and failed to pay has a
-    worse record than one we have never heard of, not an identical one."""
+def test_a_refused_payment_says_nothing_about_the_supplier(client, mandate):
+    """This used to assert the opposite, and the attack suite listed the result
+    as a known limit: an agent could ruin a supplier's record by naming it in a
+    payment it knew would be refused. Asking for nine lakh under a smaller
+    ceiling is something the agent did. The supplier did nothing."""
     r = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 900_000 * RUPEE, "cart": {"LAP-PRO-1": 99},
         "context": "far beyond the ceiling", "counterparty": "bestdeals-procurement",
     })
     assert r.status_code == 403
 
-    row = gateway.state.counterparties.lookup("bestdeals-procurement")
-    assert row is not None
-    assert row.orders == 0 and row.total_paise == 0     # no custom
-    assert row.refused == 1 and row.trouble == 1        # but a record
-    assert "CONCERNS" in row.describe()
-    assert "never paid" in row.describe()
+    assert gateway.state.counterparties.lookup("bestdeals-procurement") is None
 
 
 def test_the_monitor_is_told_our_record_not_the_sellers(client, mandate, monkeypatch):

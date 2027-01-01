@@ -19,7 +19,7 @@ from agent.nodes import tick
 from agent.nodes.intake_node import IntakeCommands, IntakeOutput, intake_chain
 from agent.nodes.standing_node import PolicyLine, StandingPolicy, establish, standing_chain
 from merchant import stock
-from pocketchange.memory import InMemoryBank, ReorderRule, new_order
+from pocketchange.memory import StandingOrders, ReorderRule, new_order
 
 RUPEE = 100
 
@@ -92,7 +92,7 @@ def test_a_rule_for_something_not_stocked_is_skipped():
 
 def test_the_period_budget_survives_between_ticks():
     """Each tick mints a fresh mandate; without memory the cap would reset."""
-    bank = InMemoryBank()
+    bank = StandingOrders()
     o = bank.remember(order())
     o = bank.record_check(o.id, spent_paise=41_500 * RUPEE, note="topped up")
     assert o.remaining_paise == 8_500 * RUPEE
@@ -102,7 +102,7 @@ def test_the_period_budget_survives_between_ticks():
 
 
 def test_the_period_rolls_and_the_budget_resets_once():
-    bank = InMemoryBank()
+    bank = StandingOrders()
     o = bank.remember(order())
     o = bank.record_check(o.id, spent_paise=40_000 * RUPEE, note="first")
     assert o.remaining_paise == 10_000 * RUPEE
@@ -114,7 +114,7 @@ def test_the_period_rolls_and_the_budget_resets_once():
 
 
 def test_checks_and_notes_are_remembered():
-    bank = InMemoryBank()
+    bank = StandingOrders()
     o = bank.remember(order())
     for n in range(3):
         o = bank.record_check(o.id, spent_paise=100 * RUPEE, note=f"tick {n}")
@@ -124,7 +124,7 @@ def test_checks_and_notes_are_remembered():
 
 def test_only_approved_orders_are_listed():
     """The list is what may actually run, not what has been drafted."""
-    bank = InMemoryBank()
+    bank = StandingOrders()
     bank.remember(order(approved=False))
     assert bank.standing_orders("operations") == []
     bank.remember(order())
@@ -182,7 +182,7 @@ def test_the_branch_produces_a_policy_not_a_purchase(monkeypatch):
     assert intent.cart == {}                  # a policy, not a purchase
     assert intent.standing_order is not None
 
-    bank = InMemoryBank()
+    bank = StandingOrders()
     saved, first = register_standing(intent, bank)
     assert bank.recall(saved.id).instruction.startswith("keep the stationery")
 
@@ -208,14 +208,14 @@ def test_an_unapproved_policy_does_nothing():
 
 
 def test_approval_makes_it_run():
-    bank = InMemoryBank()
+    bank = StandingOrders()
     o = bank.remember(order(approved=False))
     assert not tick(bank.recall(o.id)).acts
     assert tick(bank.approve(o.id, by="somay")).acts
 
 
 def test_approval_is_recorded_on_the_order():
-    bank = InMemoryBank()
+    bank = StandingOrders()
     o = bank.remember(order(approved=False))
     assert "approved by somay" in bank.approve(o.id, by="somay").notes
 
@@ -285,7 +285,7 @@ def test_a_policy_awaiting_approval_is_invisible_by_default_and_findable_on_requ
 
     from pocketchange import memory
 
-    bank = memory.InMemoryBank()
+    bank = memory.StandingOrders()
     order = memory.new_order(
         instruction="keep the cupboard stocked", department="operations",
         period="month", period_budget_paise=600_000,

@@ -11,12 +11,12 @@ import pytest
 from datetime import datetime, timezone
 
 from pocketchange.counterparties import (
-    Counterparty, InMemoryCounterparties, NEW, UNKNOWN, from_env)
+    Counterparties, Counterparty, NEW, UNKNOWN)
 
 
 @pytest.fixture
 def book():
-    return InMemoryCounterparties()
+    return Counterparties()
 
 
 def test_an_unknown_party_has_no_record(book):
@@ -65,9 +65,33 @@ def test_a_nameless_counterparty_is_refused(book):
             book.record(blank, amount_paise=1, mandate_id="m1")
 
 
-def test_without_a_project_it_stays_in_memory(monkeypatch):
-    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
-    assert isinstance(from_env(), InMemoryCounterparties)
+@pytest.mark.parametrize("spelling", [
+    "MERIDIAN-SYSTEMS", "  meridian-systems ", "Meridian-Systems", "meridian\u200b-systems",
+    "\uff4deridian-systems", "meridian-systems\u2060", "meridian-\x00systems",
+], ids=["capitals", "padding", "mixed_case", "zero_width_space", "full_width_letter",
+        "word_joiner", "control_character"])
+def test_a_bad_record_is_not_escaped_by_spelling_it_differently(book, spelling):
+    book.flag("meridian-systems", "vetoed")
+    assert book.lookup(spelling).vetoed == 1
+    book.record(spelling, amount_paise=1_000, mandate_id="m1")
+    assert len(book.all()) == 1 and book.lookup("meridian-systems").orders == 1
+
+
+def test_the_name_shown_is_the_one_first_used(book):
+    book.record("Meridian Systems", amount_paise=1, mandate_id="m1")
+    book.record("MERIDIAN  systems", amount_paise=1, mandate_id="m1")
+    assert [c.id for c in book.all()] == ["Meridian Systems"]
+
+
+def test_the_book_survives_a_restart(tmp_path):
+    from pocketchange.records import SqliteRecords
+    from pocketchange.sqlite_store import Database
+
+    path = tmp_path / "gateway.db"
+    before = Counterparties(SqliteRecords(Database(path)))
+    before.record("apex", amount_paise=500, mandate_id="m1")
+    before.flag("apex", "vetoed")
+    assert Counterparties(SqliteRecords(Database(path))).lookup("apex") == before.lookup("apex")
 
 
 def test_only_money_that_cleared_changes_the_record():

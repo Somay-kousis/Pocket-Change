@@ -224,9 +224,9 @@ def test_r2i_tampering_breaks_the_chain():
 def test_i2m_our_own_record_cannot_be_written_by_a_seller():
     """Sybil reputation. A supplier fills in its own review_count and is
     "established" for free; it cannot make us have paid it before."""
-    from pocketchange.counterparties import InMemoryCounterparties
+    from pocketchange.counterparties import Counterparties
 
-    book = InMemoryCounterparties()
+    book = Counterparties()
 
     # The seller's own claim, as merchant/sellers.py reports it.
     from merchant import sellers

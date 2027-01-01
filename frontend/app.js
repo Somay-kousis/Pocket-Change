@@ -329,7 +329,6 @@ function concerns(p) {
   if (p.vetoed)     bits.push(`${p.vetoed} refused by a person`)
   if (p.injections) bits.push(`${p.injections} injected page${p.injections === 1 ? '' : 's'}`)
   if (p.escalated)  bits.push(`${p.escalated} held for review`)
-  if (p.refused)    bits.push(`${p.refused} refused by the gateway`)
   return bits
 }
 

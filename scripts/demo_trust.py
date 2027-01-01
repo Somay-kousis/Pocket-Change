@@ -22,7 +22,7 @@ from merchant import sellers
 from pocketchange import gateway
 from pocketchange.monitor import ScriptedMonitor, Verdict
 from pocketchange.policy import RUPEE
-from pocketchange.counterparties import InMemoryCounterparties
+from pocketchange.counterparties import Counterparties
 from pocketchange.razorpay_client import FakeRail
 
 BAR = "─" * 72
@@ -41,7 +41,7 @@ def main() -> int:
     # configured machine this demo would accumulate history across runs and print
     # different numbers every time - which is the durability working, and useless
     # in something meant to be reproducible.
-    gateway.state.counterparties = InMemoryCounterparties()
+    gateway.state.counterparties = Counterparties()
     seen = ScriptedMonitor(verdict=Verdict.ALLOW)
     gateway.state.monitor = seen
     client = TestClient(gateway.app, headers=gateway.local_operator_headers())

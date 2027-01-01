@@ -166,9 +166,9 @@ def register_standing(
     if intent.kind != "standing" or intent.standing_order is None:
         raise NotSupported("this request did not produce a standing policy")
 
-    # `bank or ...` would be wrong: InMemoryBank defines __len__, so an empty
+    # `bank or ...` would be wrong: StandingOrders defines __len__, so an empty
     # one is falsy and the caller's store would be silently discarded for a
     # fresh one. Test the sentinel, not the truthiness.
-    store = memory.from_env() if bank is None else bank
+    store = memory.StandingOrders() if bank is None else bank
     order = store.remember(intent.standing_order)
     return order, tick(order)

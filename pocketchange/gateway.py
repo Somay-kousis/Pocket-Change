@@ -157,14 +157,14 @@ class State:
         self.monitor = monitor_from_env()
         self.intents = Intents(self.records)
         self.approvals = ApprovalStore(records=self.records)
-        self.registry = _standard_fleet()
-        # Who we have actually paid. Firestore when configured, so the record
-        # outlives a restart - a reputation that resets every deploy is not one.
-        self.counterparties = counterparties.from_env()
-        self.memory = memory_bank.from_env()
+        self.registry = _standard_fleet(self.records)
+        # Who we have actually paid. A reputation that resets every deploy is
+        # not one, so this is as durable as the ledger.
+        self.counterparties = counterparties.Counterparties(self.records)
+        self.memory = memory_bank.StandingOrders(self.records)
 
 
-def _standard_fleet() -> AgentRegistry:
+def _standard_fleet(records) -> AgentRegistry:
     """The agents a procurement department deploys, published and approved.
 
     Seeded rather than empty so the registry is a live control from the first
@@ -172,7 +172,9 @@ def _standard_fleet() -> AgentRegistry:
     purchase and bounded by attenuation, and pre-registering something that lives
     for ten minutes would be paperwork rather than governance.
     """
-    registry = AgentRegistry()
+    registry = AgentRegistry(records)
+    if len(registry):
+        return registry                  # a restart; the operator's cards stand
     for card in (
         AgentCard(
             name="procurement-shopper", version="1.0.0", department="engineering",
@@ -1467,11 +1469,10 @@ def pay(
             amount_paise=req.amount_paise,
             detail=detail or {},
         )
-        # Only a caller holding a genuine token gets to put a name in our
-        # record. A forged token used to flag whoever it named as "refused",
-        # so anyone on the network could smear a supplier for free.
-        if mid != "unknown":
-            _flag(req.counterparty, counterparties.REFUSED)
+        # The supplier this request names is not touched. Every refusal here is
+        # about the agent - a forged token, a spent budget, a scope it never had -
+        # and holding those against the supplier let any agent ruin a competitor
+        # by naming it in payments it knew would fail.
         return HTTPException(status, {"denied": reason, "audit_seq": entry.seq})
 
     # 2. authenticate
@@ -2054,6 +2055,24 @@ def publish_agent(request: Request, req: PublishRequest) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - registry raises its own types
         raise HTTPException(409, str(exc)) from exc
     return card.summary()
+
+
+@app.post("/agents/{name}/withdraw")
+def withdraw_agent(request: Request, name: str) -> dict[str, Any]:
+    """Take an agent out of service, every version of it.
+
+    Nothing new can be granted to it from here on.
+    """
+    require_operator(request, tool="registry", context=f"withdraw {name}")
+    try:
+        cards = state.registry.withdraw(name)
+    except UnknownAgent as exc:
+        raise HTTPException(404, str(exc)) from exc
+    entry = state.audit.append(
+        mandate_id="operator", actor=state.principal.aip_id, tool="registry",
+        decision=Decision.ALLOWED, reason=f"withdrew {name}",
+        detail={"versions": [c.version for c in cards]})
+    return {"withdrawn": [c.ref for c in cards], "audit_seq": entry.seq}
 
 
 class StandingRequest(BaseModel):
