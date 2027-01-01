@@ -13,6 +13,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import access, gateway
 from tests._operator import OPERATOR_HEADERS, OPERATOR_TOKEN, approve
 from tests.attacks.conftest import Gateway
@@ -30,8 +31,8 @@ def stranger(gw):
 
 @pytest.fixture
 def demo(monkeypatch):
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "public-demo")
-    monkeypatch.setattr(gateway, "PUBLIC_DEMO", True)
+    monkeypatch.setattr(running, "DEMO_TOKEN", "public-demo")
+    monkeypatch.setattr(running, "PUBLIC_DEMO", True)
 
 
 def routes():

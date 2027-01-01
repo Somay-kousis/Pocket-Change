@@ -13,6 +13,7 @@ from datetime import timedelta
 
 import pytest
 
+from pocketchange.routes import judging
 from pocketchange import gateway
 from pocketchange.approvals import AlreadyResolved, ApprovalStore
 from pocketchange.monitor import Verdict
@@ -214,7 +215,7 @@ def test_one_mandate_cannot_fill_the_queue(gw):
     m = gw.mandate()
     gw.monitor(Verdict.ESCALATE, "odd")
     answers = [gw.pay(m["token"], 100 + n, {"STA-A4-5": n}).status_code for n in range(8)]
-    limit = gateway.MAX_PENDING_PER_MANDATE
+    limit = judging.MAX_PENDING_PER_MANDATE
     assert answers == [202] * limit + [429] * (8 - limit)
     assert len(gw.operator.get("/approvals").json()["pending"]) == limit
     held = gw.state.ledger.state(m["mandate_id"]).reserved_paise
@@ -227,7 +228,7 @@ def test_an_answer_makes_room_for_the_next_question(gw):
     m = gw.mandate()
     gw.monitor(Verdict.ESCALATE, "odd")
     first = gw.pay(m["token"], 100, {"n": 0}).json()["detail"]["approval_id"]
-    for n in range(1, gateway.MAX_PENDING_PER_MANDATE):
+    for n in range(1, judging.MAX_PENDING_PER_MANDATE):
         gw.pay(m["token"], 100, {"n": n})
     assert gw.pay(m["token"], 100, {"n": 99}).status_code == 429
     refuse(gw, first)

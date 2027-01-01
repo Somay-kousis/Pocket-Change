@@ -13,6 +13,7 @@ import pytest
 
 from tests._operator import approve
 
+from pocketchange.routes import runs
 from pocketchange import gateway, token
 from pocketchange.monitor import Verdict
 
@@ -203,8 +204,8 @@ def _funnel_payment(gw):
     leaf = token.deserialize(gw.delegate(m["token"], budget=20_000), gw.state.root_public_key)
     node = SimpleNamespace(token=leaf, budget_paise=7_000, id="leaf-1",
                            description="toner for the studio", supplier=None)
-    gateway._pay_internal(node, m["mandate_id"])
-    seq = max(gateway._REPLAYABLE)
+    runs._pay_internal(node, m["mandate_id"])
+    seq = max(runs.REPLAYABLE)
     return m, seq
 
 

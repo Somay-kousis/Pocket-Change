@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent import strands_buyer
+from pocketchange import running
 from pocketchange import gateway, token
 from pocketchange.monitor import Verdict
 from tests.attacks.conftest import Gateway
@@ -38,7 +39,7 @@ def tools_of(purse):
 
 
 def test_the_agent_holds_a_named_token_that_can_only_pay(gw, purse):
-    chain = token.read(token.deserialize(purse.token, gateway.state.root_public_key))
+    chain = token.read(token.deserialize(purse.token, running.state.root_public_key))
     assert chain.depth == 1, "the mandate itself was handed over"
     assert chain.leaf.name == strands_buyer.NAME
     assert chain.leaf.tools == ("pay",)

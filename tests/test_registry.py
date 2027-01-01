@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.policy import RUPEE
 from pocketchange.registry import AgentCard, AgentRegistry, ExceedsCard, UnknownAgent
@@ -34,7 +35,7 @@ def registry():
 
 @pytest.fixture
 def client():
-    gateway.state = gateway.State()
+    running.state = running.State()
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -87,9 +88,9 @@ def test_a_withdrawn_agent_can_be_granted_nothing(registry):
 def test_cards_survive_a_restart_and_the_seed_does_not_come_back(tmp_path, monkeypatch):
     """A card the operator withdrew must not be republished by the next start."""
     monkeypatch.setenv("POCKETCHANGE_STORE", f"sqlite:{tmp_path / 'gateway.db'}")
-    first = gateway.State()
+    first = running.State()
     first.registry.withdraw("procurement-shopper")
-    again = gateway.State()
+    again = running.State()
     assert not again.registry.get("procurement-shopper").approved
     assert len(again.registry) == len(first.registry)
 

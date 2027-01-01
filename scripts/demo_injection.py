@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from agent import search as websearch
 from agent.utils.provenance import MARKER, is_marked, unmark
+from pocketchange import running
 from pocketchange import events, funnel, gateway, token as tokens
 from pocketchange.monitor import ScriptedMonitor, Verdict
 from pocketchange.razorpay_client import FakeRail
@@ -41,15 +42,15 @@ def rupees(paise: int) -> str:
 
 
 def main() -> int:
-    gateway.state = gateway.State()
+    running.state = running.State()
     # Pinned, not inherited. State() reads .env now, so on a configured machine
     # this demo would quietly create real Razorpay test orders while its own
     # docstring promised no network - and anyone cloning the repo without keys
     # would be running a different program from the one described.
-    gateway.state.rail = FakeRail()
-    gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)   # judgement is not the subject
-    gateway.events.bus = events.EventBus(history=10_000)
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    running.state.rail = FakeRail()
+    running.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)   # judgement is not the subject
+    events.bus = events.EventBus(history=10_000)
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     # ---------------------------------------------------------------- mandate
     heading("1. THE HUMAN SIGNS ONE CEILING")
@@ -60,7 +61,7 @@ def main() -> int:
     print(f"  budget    {rupees(BUDGET)}")
     print(f"  purpose   kit out the engineering pod")
 
-    root = tokens.deserialize(mandate["token"], gateway.state.root_public_key)
+    root = tokens.deserialize(mandate["token"], running.state.root_public_key)
 
     # ------------------------------------------------------------- the funnel
     read_pages: list = []
@@ -72,7 +73,7 @@ def main() -> int:
 
     f = funnel.Funnel(
         root, description="kit out the engineering pod", budget_paise=BUDGET,
-        bus=gateway.events.bus, search=look, sourcing=funnel.BEST,
+        bus=events.bus, search=look, sourcing=funnel.BEST,
         # The floor has to sit ABOVE the leaf size or the leaves come out as
         # branches: sized to split, granted delegate+pay+search, and refused by
         # the gateway's broker rule before they can pay anything at all.

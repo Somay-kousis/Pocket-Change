@@ -17,6 +17,8 @@ import pytest
 from agent.nodes.critic_node import critic_chain
 from agent.nodes.decompose_node import decompose_chain
 from agent.nodes.intake_node import intake_chain
+from pocketchange import funnel
+from pocketchange.routes import runs, shapes
 from pocketchange import config, providers
 from pocketchange.monitor import GeminiMonitor, Situation, Verdict, from_env, judges
 from tests.attacks.conftest import Gateway
@@ -96,10 +98,10 @@ def test_every_layer_gives_the_same_answer(monkeypatch, env, there):
             can["decomposer"] == "model"] == [there] * 4
     from pocketchange import gateway
 
-    assert (gateway._extractor() is not None) is there
-    asked = gateway.RunRequest(task="chairs", budget_paise=1_000_000)
-    assert (gateway._make_critic(asked) is not None) is there
-    _, name = gateway._choose_decomposer(asked, gateway.funnels.Bounds())
+    assert (runs._extractor() is not None) is there
+    asked = shapes.RunRequest(task="chairs", budget_paise=1_000_000)
+    assert (runs._make_critic(asked) is not None) is there
+    _, name = runs._choose_decomposer(asked, funnel.Bounds())
     assert name.startswith("model" if there else "departmental")
 
 

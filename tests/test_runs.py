@@ -11,6 +11,9 @@ import time
 
 import pytest
 
+from pocketchange.routes import paying
+from pocketchange import running
+from pocketchange.routes import authority, runs, shapes
 from pocketchange import events, funnel, gateway, token as tokens
 from pocketchange.audit import Decision
 from pocketchange.funnel import SubTask
@@ -42,8 +45,8 @@ def start(gw, **request):
 
 
 def scripted(monkeypatch, decompose, critic=None):
-    monkeypatch.setattr(gateway, "_choose_decomposer", lambda req, bounds: (decompose, "scripted"))
-    monkeypatch.setattr(gateway, "_make_critic", lambda req: critic)
+    monkeypatch.setattr(runs, "_choose_decomposer", lambda req, bounds: (decompose, "scripted"))
+    monkeypatch.setattr(runs, "_make_critic", lambda req: critic)
 
 
 def ways(n):
@@ -115,31 +118,31 @@ def test_the_monitor_is_told_which_supplier_was_named(gw, monkeypatch):
     "buy modelling workstations",                          # "dell" is inside a word
     "buy laptops, and last time Dell was too slow"])       # named, and not as the only one
 def test_a_supplier_whose_name_is_in_the_task_is_still_said_to_be_the_only_one(task):
-    req = gateway.RunRequest(task=task, budget_paise=100, sourcing="specific", supplier="Dell")
-    assert gateway._purpose_of(req) == f"{task}. Buy only from Dell."
+    req = shapes.RunRequest(task=task, budget_paise=100, sourcing="specific", supplier="Dell")
+    assert runs._purpose_of(req) == f"{task}. Buy only from Dell."
 
 
 def test_the_critic_is_told_which_supplier_was_named(monkeypatch):
     from agent.nodes import critic_node
 
     told = []
-    monkeypatch.setattr(gateway, "have_model", lambda: True)
+    monkeypatch.setattr(runs, "have_model", lambda: True)
     monkeypatch.setattr(critic_node, "make_critic", lambda intent: told.append(intent))
-    gateway._make_critic(gateway.RunRequest(
+    runs._make_critic(shapes.RunRequest(
         task="buy laptops", budget_paise=100, sourcing="specific", supplier="meridian-systems"))
     assert told == ["buy laptops. Buy only from meridian-systems."]
 
 
 def test_the_mandate_itself_can_pay_nobody_but_the_named_supplier(gw, monkeypatch):
     """Every leaf says so too. This is what holds if one of them ever does not."""
-    signed, opened = [], gateway._open_mandate
+    signed, opened = [], authority.open_mandate
 
     def watching(**kw):
         root, mid = opened(**kw)
         signed.append(root)
         return root, mid
 
-    monkeypatch.setattr(gateway, "_open_mandate", watching)
+    monkeypatch.setattr(runs, "open_mandate", watching)
     scripted(monkeypatch, ways(2))
     start(gw, sourcing="specific", supplier="meridian-systems")
     root, = signed
@@ -211,7 +214,7 @@ def test_a_run_the_rail_has_not_answered_is_not_waiting_for_a_person(gw, monkeyp
     def silence(node, mid, *, monitor):
         raise funnel.Escalated("the rail did not say", approval_id=None)
 
-    monkeypatch.setattr(gateway, "_pay_internal", silence)
+    monkeypatch.setattr(runs, "_pay_internal", silence)
     scripted(monkeypatch, ways(2))
     entry = written(gw, start(gw).json()["mandate_id"])
     assert entry.decision is Decision.UNSETTLED and entry.detail["approval_ids"] == []
@@ -247,8 +250,8 @@ def test_a_branch_with_two_tokens_still_spends_its_budget_once(gw, monkeypatch):
 
 def test_a_slow_run_is_not_called_stalled_while_it_moves(gw, monkeypatch):
     """The warning came 180 seconds after the start, whatever had happened since."""
-    monkeypatch.setattr(gateway, "RUN_DEADLINE_SECONDS", 1.0)
-    monkeypatch.setattr(gateway, "_pay_internal", lambda node, mid, *, monitor: time.sleep(0.3))
+    monkeypatch.setattr(runs, "RUN_DEADLINE_SECONDS", 1.0)
+    monkeypatch.setattr(runs, "_pay_internal", lambda node, mid, *, monitor: time.sleep(0.3))
     scripted(monkeypatch, ways(5))
     start(gw, fan_out=5)
     took = events.bus.history()[-1].at - events.bus.history()[0].at
@@ -257,8 +260,8 @@ def test_a_slow_run_is_not_called_stalled_while_it_moves(gw, monkeypatch):
 
 
 def test_a_run_that_stops_after_it_has_moved_is_called_stalled_once(gw, monkeypatch):
-    monkeypatch.setattr(gateway, "RUN_DEADLINE_SECONDS", 0.8)
-    monkeypatch.setattr(gateway, "_pay_internal", lambda node, mid, *, monitor: time.sleep(
+    monkeypatch.setattr(runs, "RUN_DEADLINE_SECONDS", 0.8)
+    monkeypatch.setattr(runs, "_pay_internal", lambda node, mid, *, monitor: time.sleep(
         2.0 if node.id == "root.3" else 0.5))
     scripted(monkeypatch, ways(3))
     start(gw)
@@ -295,7 +298,7 @@ def test_a_search_that_failed_is_said_to_have_failed(gw, monkeypatch):
 
 def test_without_the_agent_package_nothing_is_said_about_looking(gw, monkeypatch):
     looks(monkeypatch, None)
-    monkeypatch.setattr(gateway, "find_spec", lambda name: None)
+    monkeypatch.setattr(runs, "find_spec", lambda name: None)
     mid = start(gw, sourcing="best").json()["mandate_id"]
     assert looker_said() == [] and written(gw, mid).decision is Decision.ALLOWED
 
@@ -306,24 +309,24 @@ def test_without_the_agent_package_nothing_is_said_about_looking(gw, monkeypatch
 def test_the_number_of_model_calls_called_exact_is_exact(monkeypatch):
     """Counted in the run itself, without its tokens: those take most of the time and ask
     nobody anything. 149 of 300 were wrong."""
-    monkeypatch.setattr(gateway, "have_model", lambda: True)
-    monkeypatch.setattr(gateway, "monitor_judges", lambda monitor: True)
+    monkeypatch.setattr(runs, "have_model", lambda: True)
+    monkeypatch.setattr(runs, "monitor_judges", lambda monitor: True)
     monkeypatch.setattr(funnel.Funnel, "_grant", lambda self, node: None)
     wrong, tried = [], 0
     for budget, fan_out, floor, depth, most in itertools.product(
             (2, 100, 50_001, 90_000_00, 200_000_00, 100_000_000), (2, 3, 6),
             (1, 5_000_00, 11_000_00, 40_000_00), (1, 2, 8), ("", "6000000")):
         monkeypatch.setenv("POCKETCHANGE_MAX_LEAF_PAISE", most)
-        req = gateway.RunRequest(task="kit out design", budget_paise=budget, fan_out=fan_out,
+        req = shapes.RunRequest(task="kit out design", budget_paise=budget, fan_out=fan_out,
                                  floor_paise=floor, max_depth=depth)
         calls = []
         run = funnel.Funnel(
-            None, description=req.task, budget_paise=budget, bounds=gateway._bounds_for(req),
+            None, description=req.task, budget_paise=budget, bounds=runs._bounds_for(req),
             bus=events.EventBus(history=1),
             critic=lambda *_, calls=calls: calls.append("critic") or funnel.CriticVerdict(True))
-        run.run(gateway._departmental(fan_out), lambda node, calls=calls: calls.append("monitor"))
+        run.run(runs._departmental(fan_out), lambda node, calls=calls: calls.append("monitor"))
         tried += 1
-        if gateway._expected_model_calls(req, using_model=False) != len(calls):
+        if runs._expected_model_calls(req, using_model=False) != len(calls):
             wrong.append((budget, fan_out, floor, depth, most))
     assert tried == 432 and wrong == []
 
@@ -336,7 +339,8 @@ def test_it_is_not_called_exact_when_a_person_may_be_asked_instead(gw, monkeypat
     asked = []
     monkeypatch.setattr(gw.state.monitor, "judge", lambda situation: asked.append(1) or Judgement(
         Verdict.ALLOW, "fits", 1.0))
-    monkeypatch.setattr(gateway, "monitor_judges", lambda monitor: True)
+    for module in (runs, paying):
+        monkeypatch.setattr(module, "monitor_judges", lambda monitor: True)
     said = start(gw, floor_paise=5_000 * RUPEE).json()
     assert said["model_calls_exact"] is (not setting)
     assert (said["expected_model_calls"] == len(asked)) is (not setting)

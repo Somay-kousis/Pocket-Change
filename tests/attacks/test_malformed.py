@@ -9,6 +9,7 @@ Every case is refused with a bounded reply, no rail order, and no spend.
 
 import pytest
 
+from pocketchange.routes import shapes
 from pocketchange import gateway
 
 
@@ -33,7 +34,7 @@ BAD_AMOUNTS = [
     (0, "amount_zero"),
     (2 ** 63, "amount_past_signed_64_bit"),
     (2 ** 64 + 7, "amount_past_unsigned_64_bit"),
-    (gateway.MAX_PAISE + 1, "amount_one_past_the_ceiling"),
+    (shapes.MAX_PAISE + 1, "amount_one_past_the_ceiling"),
     (None, "amount_null"),
     ([100], "amount_as_list"),
     ({"paise": 100}, "amount_as_object"),
@@ -92,7 +93,7 @@ def test_two_megabyte_context(gw):
 def test_context_one_over_the_character_limit(gw):
     m = gw.mandate()
     snap = gw.snapshot()
-    r = gw.pay(m["token"], 5, {"a": 1}, context="x" * (gateway.MAX_CONTEXT_CHARS + 1))
+    r = gw.pay(m["token"], 5, {"a": 1}, context="x" * (shapes.MAX_CONTEXT_CHARS + 1))
     gw.blocked(r, 422, snap, audit=False)
 
 

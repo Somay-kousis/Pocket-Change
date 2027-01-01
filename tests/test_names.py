@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from pocketchange import running
 from pocketchange import gateway, identity, token
 from pocketchange.policy import Grant
 from tests.attacks.conftest import Gateway
@@ -64,7 +65,7 @@ def test_ordinary_names_are_fine(gw, name):
 def test_a_block_added_offline_is_held_to_the_same_spelling(gw):
     """The registry compares names, so a second spelling was a way round a card."""
     m = gw.mandate()
-    parent = token.deserialize(m["token"], gateway.state.root_public_key)
+    parent = token.deserialize(m["token"], running.state.root_public_key)
     for name in (f"{SHOPPER}/", "aip:web:pocketchange.dev//shopper"):
         with pytest.raises(ValueError):
             token.attenuate(parent, to=name, grant=Grant(("pay",), 1_000), context="c")
@@ -73,9 +74,9 @@ def test_a_block_added_offline_is_held_to_the_same_spelling(gw):
 def test_nobody_else_carries_the_name_of_whoever_signed(gw):
     m = gw.mandate()
     snap = gw.snapshot()
-    principal = gateway.state.principal.aip_id
+    principal = running.state.principal.aip_id
     gw.blocked(ask(gw, m["token"], principal), 403, snap, audit="delegate")
-    parent = token.deserialize(m["token"], gateway.state.root_public_key)
+    parent = token.deserialize(m["token"], running.state.root_public_key)
     offline = token.serialize(token.attenuate(
         parent, to=principal, grant=Grant(("pay",), 1_000), context="it was me"))
     gw.blocked(gw.pay(offline, 500), 403, snap, audit="pay")
@@ -99,9 +100,9 @@ def test_nothing_is_delegated_from_a_mandate_the_ledger_never_opened(gw):
     for, or any old mandate after a restart without a store."""
     from datetime import datetime, timedelta, timezone
 
-    stray = token.mint(gateway.state.principal, budget_paise=10**9,
+    stray = token.mint(running.state.principal, budget_paise=10**9,
                        expires=datetime.now(timezone.utc) + timedelta(hours=1),
-                       key_id=gateway.state.keys.key_id, tools=("cart", "delegate", "pay", "search"))
+                       key_id=running.state.keys.key_id, tools=("cart", "delegate", "pay", "search"))
     snap = gw.snapshot()
     gw.blocked(ask(gw, token.serialize(stray), "aip:web:pocketchange.dev/payer/x"), 404, snap,
                audit="delegate")

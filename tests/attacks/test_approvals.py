@@ -6,6 +6,7 @@ payment was held could release it itself. Now it needs X-Operator-Token.
 
 import pytest
 
+from pocketchange import running
 from pocketchange.monitor import Verdict
 from tests._operator import OPERATOR_TOKEN, approve
 
@@ -271,7 +272,7 @@ def test_network_caller_with_demo_token_cannot_approve(gw, monkeypatch):
 
     m = gw.mandate()
     approval = gw.escalate(m["token"])
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "public-demo")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "public-demo")
     snap = gw.snapshot()
     r = gw.agent.post(f"/approvals/{approval}", headers={"X-Demo-Token": "public-demo"},
                       json={"decision": "approve"})
@@ -282,7 +283,7 @@ def test_network_caller_with_demo_token_cannot_approve(gw, monkeypatch):
 def test_non_ascii_demo_token_is_refused_not_crashed(gw, monkeypatch):
     from pocketchange import gateway
 
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "public-demo")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "public-demo")
     snap = gw.snapshot()
     r = gw.agent.post("/pay", headers={"X-Demo-Token": "démo".encode("latin-1")},
                       json={"amount_paise": 1, "cart": {}, "context": "x"})

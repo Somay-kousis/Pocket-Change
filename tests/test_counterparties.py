@@ -10,6 +10,7 @@ gateway from payments that actually cleared.
 import pytest
 from datetime import datetime, timezone
 
+from pocketchange.routes import books, runs
 from pocketchange.counterparties import (
     Counterparties, Counterparty, NEW, UNKNOWN)
 
@@ -211,7 +212,7 @@ def told(gw):
     """The line the monitor reads about them."""
     from pocketchange import gateway
 
-    return gateway._counterparty_history(NAME)
+    return books.counterparty_history(NAME)
 
 
 def test_the_monitor_is_told_when_a_person_said_yes(gw):
@@ -273,7 +274,7 @@ def found(monkeypatch, *pages):
         supplier_untrusted=websearch.mark(supplier) if supplier else None,
         provider="tavily", rank=n) for n, (url, supplier) in enumerate(pages, start=1)]
     monkeypatch.setattr(websearch, "search", lambda q, **k: hits)
-    gateway._search_for(type("Node", (), {"description": "laptops"})())
+    runs._search_for(type("Node", (), {"description": "laptops"})())
 
 
 @pytest.mark.parametrize("url, claims", [
@@ -348,7 +349,7 @@ def test_a_payee_that_only_mentions_a_suppliers_host_is_somebody_else(gw, payee)
 
     for _ in range(3):
         gw.pay(gw.mandate()["token"], 1_000, {"STA-A4-5": 1}, counterparty=NAME)
-    assert gateway._counterparty_history(payee) == "never paid before"
+    assert books.counterparty_history(payee) == "never paid before"
     held = gw.escalate(gw.mandate()["token"], counterparty=payee)
     gw.operator.post(f"/approvals/{held}", json={"decision": "deny"})
     assert gw.state.counterparties.lookup(payee).vetoed == 1

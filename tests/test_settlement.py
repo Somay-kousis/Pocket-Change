@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pocketchange.routes import paying, runs, shapes
 from pocketchange import gateway, settlement
 from pocketchange.audit import Decision
 from pocketchange.ledger import LedgerUnavailable
@@ -247,8 +248,8 @@ def test_a_process_killed_while_asking_picks_up_where_it_was(tmp_path, monkeypat
     gw = Gateway()
     m = start(gw, "killed")
     with pytest.raises(Killed):
-        gateway.pay(SimpleNamespace(headers={"x-aip-token": m["token"]}, state=SimpleNamespace()),
-                    gateway.PayRequest(amount_paise=6_000, cart=CART, context="restocking paper"))
+        paying.pay(SimpleNamespace(headers={"x-aip-token": m["token"]}, state=SimpleNamespace()),
+                    shapes.PayRequest(amount_paise=6_000, cart=CART, context="restocking paper"))
     rail = gw.state.rail
 
     restarted = Gateway()                    # same file, nothing else shared
@@ -333,7 +334,7 @@ def test_a_leaf_whose_outcome_is_unknown_is_held_not_refused(gw):
     node = SimpleNamespace(token=leaf, budget_paise=7_000, id="leaf-1",
                            description="toner for the studio", supplier=None)
     with pytest.raises(funnel.Escalated) as caught:
-        gateway._pay_internal(node, m["mandate_id"])
+        runs._pay_internal(node, m["mandate_id"])
     assert "not known" in str(caught.value)
 
 

@@ -18,6 +18,7 @@ from tests._operator import OPERATOR_HEADERS
 from agent.nodes import inspect_cart
 from agent.tools import ToolSurface
 from merchant import offers
+from pocketchange import running
 from pocketchange import gateway, token
 from pocketchange.monitor import ScriptedMonitor, Verdict
 from pocketchange.policy import RUPEE
@@ -29,8 +30,8 @@ BASKET = {"LAP-STD-1": 4, "MON-27Q-1": 2, "CHR-ERG-1": 1, "KVM-DCK-1": 1}
 def client(monkeypatch):
     monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
-    gateway.state = gateway.State()
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned")
+    running.state = running.State()
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned")
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -160,7 +161,7 @@ def test_is_broker_reads_the_signed_block(client, mandate):
                            to="aip:web:pocketchange.dev/broker").json()["token"]
     payer_raw = _delegate(client, mandate["token"], ["pay"], 120_000 * RUPEE,
                           to="aip:web:pocketchange.dev/payer/anand").json()["token"]
-    pub = gateway.state.root_public_key
+    pub = running.state.root_public_key
     assert token.is_broker(token.deserialize(broker_raw, pub))
     assert not token.is_broker(token.deserialize(payer_raw, pub))
 

@@ -32,6 +32,7 @@ if __name__ == "__main__":
     os.environ.update({"POCKETCHANGE_NO_DOTENV": "1", "POCKETCHANGE_EPHEMERAL_KEYS": "1",
                        "POCKETCHANGE_OPERATOR_TOKEN": OPERATOR_TOKEN})
 
+from pocketchange.routes import runs
 from pocketchange import access, gateway  # noqa: E402
 from pocketchange.memory import ReorderRule, new_order  # noqa: E402
 from pocketchange.monitor import Verdict  # noqa: E402
@@ -54,7 +55,7 @@ CART = {"lines": [{"sku": "STA-A4-5", "qty": 40}], "deliver": {"to": "the studio
 def answers(gw: Gateway) -> dict[str, Any]:
     """What the gateway says to everything the console asks, in one short afternoon."""
     me, said = gw.operator, {}
-    gateway._REPLAYABLE.clear()                  # it is not part of a gateway's state
+    runs.REPLAYABLE.clear()                  # it is not part of a gateway's state
 
     def ask(name: str, response) -> Any:
         said[name] = {"status": response.status_code, "body": response.json()}
@@ -130,7 +131,7 @@ def answers(gw: Gateway) -> dict[str, Any]:
     said["GET /stream"] = {"status": 200, "body": [
         e for e in events if e["run_id"] == run["mandate_id"]]}
     ask("GET /mandates/{id}", me.get(f"/mandates/{run['mandate_id']}"))
-    ask("POST /replay/{seq}", me.post(f"/replay/{max(gateway._REPLAYABLE)}"))
+    ask("POST /replay/{seq}", me.post(f"/replay/{max(runs.REPLAYABLE)}"))
     ask("POST /replay/{seq}, not here", me.post("/replay/0"))
 
     for path in ("/status", "/facts", "/audit?limit=100", "/audit/verify", "/counterparties",

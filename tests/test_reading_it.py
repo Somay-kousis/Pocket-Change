@@ -10,6 +10,9 @@ from anyio import to_thread
 from biscuit_auth import KeyPair
 from fastapi.testclient import TestClient
 
+from fastapi import HTTPException
+from pocketchange import running
+from pocketchange.routes import paying, reading, runs
 from pocketchange import events, gateway, holder
 from pocketchange.events import EventBus, RemoteBus
 from tests.attacks.conftest import Gateway, public_demo  # noqa: F401
@@ -48,7 +51,7 @@ def test_watching_does_not_take_a_thread(gw, bus):
     """Every open page held one of the forty threads that also make payments. At
     forty idle pages a payment took half a minute."""
     async def borrowed():
-        pages = [gateway.stream().body_iterator for _ in range(5)]
+        pages = [runs.stream().body_iterator for _ in range(5)]
         for page in pages:
             await anext(page)
         waiting = [asyncio.ensure_future(anext(page)) for page in pages]
@@ -64,7 +67,7 @@ def test_a_late_watcher_sees_what_already_happened_and_then_what_happens(gw, bus
     bus.emit("root", events.SPAWNED, run_id="r")
 
     async def watch():
-        stream = gateway.stream().body_iterator
+        stream = runs.stream().body_iterator
         first = [await anext(stream), await anext(stream)]
         bus.emit("root", events.SETTLED, run_id="r")
         first.append(await asyncio.wait_for(anext(stream), 2))
@@ -80,10 +83,10 @@ def test_an_idle_page_is_kept_open_without_an_event(bus):
 
 
 def test_there_is_a_limit_to_how_many_can_watch(gw, bus, monkeypatch):
-    monkeypatch.setattr(gateway, "MAX_STREAMS", 1)
+    monkeypatch.setattr(runs, "MAX_STREAMS", 1)
     bus.subscribe()
-    with pytest.raises(gateway.HTTPException) as refused:
-        gateway.stream()
+    with pytest.raises(HTTPException) as refused:
+        runs.stream()
     assert refused.value.status_code == 503
 
 
@@ -163,7 +166,7 @@ def test_with_a_key_it_has_to_show_that_too(gw):
     m = gw.operator.post("/mandates", json={
         "budget_paise": 50_000, "purpose": "paper", "holder": holder.public(key).hex()}).json()
     assert balance(gw, m["mandate_id"], m["token"]).status_code == 401
-    signed = holder.signed(m["token"], key, root=gateway.state.root_public_key, tool="balance",
+    signed = holder.signed(m["token"], key, root=running.state.root_public_key, tool="balance",
                            body={"mandate_id": m["mandate_id"]})
     assert balance(gw, m["mandate_id"], signed).json()["available_paise"] == 50_000
 
@@ -191,7 +194,7 @@ def test_the_newest_part_comes_first_and_says_where_the_rest_is(long_trail):
 
 def test_it_cannot_all_be_taken_at_once(long_trail):
     assert long_trail.operator.get("/audit?limit=100000").status_code == 422
-    assert gateway.AUDIT_PAGE <= gateway.MAX_AUDIT_PAGE <= 1_000
+    assert reading.AUDIT_PAGE <= reading.MAX_AUDIT_PAGE <= 1_000
 
 
 def test_one_mandate_can_be_read_by_itself(long_trail):
@@ -252,17 +255,17 @@ def test_a_replay_is_judged_by_its_own_payer_not_by_the_whole_mandate(gw, bus, m
     settled in between was reported as this one having been charged twice."""
     body = gw.operator.post("/runs", json=RUN).json()
     deadline = time.monotonic() + 10
-    while not gateway._REPLAYABLE and time.monotonic() < deadline:
+    while not runs.REPLAYABLE and time.monotonic() < deadline:
         time.sleep(0.02)
-    seq = next(iter(gateway._REPLAYABLE))
-    real = gateway.pay
+    seq = next(iter(runs.REPLAYABLE))
+    real = paying.pay
 
     def and_meanwhile(request, req):
         books = gw.state.ledger._mandates[body["mandate_id"]]
         books.committed_paise += 500                     # somebody else's payment lands
         return real(request, req)
 
-    monkeypatch.setattr(gateway, "pay", and_meanwhile)
+    monkeypatch.setattr(paying, "pay", and_meanwhile)
     out = gw.operator.post(f"/replay/{seq}").json()
     assert out["same_order"] is True and out["charged_twice"] is False
     assert out["committed_before_paise"] == out["committed_after_paise"]
@@ -297,11 +300,11 @@ def test_a_policy_nobody_could_draft_is_not_a_server_error(gw, monkeypatch):
 def test_reading_requests_cannot_use_up_the_models_everybody_shares(gw, public_demo, monkeypatch):
     """The judge uses the same quota, so whoever empties it switches the judge off."""
     asked = []
-    monkeypatch.setattr(gateway, "_extractor", lambda: lambda text: asked.append(text) or 1 / 0)
-    for _ in range(gateway.INTAKE_LIMIT + 15):
+    monkeypatch.setattr(runs, "_extractor", lambda: lambda text: asked.append(text) or 1 / 0)
+    for _ in range(runs.INTAKE_LIMIT + 15):
         r = gw.agent.post("/intake", json={"text": "buy two chairs"})
         assert r.status_code == 200 and r.json()["questions"]
-    assert len(asked) == gateway.INTAKE_LIMIT
+    assert len(asked) == runs.INTAKE_LIMIT
 
 
 # --- a demo is a switch of its own ---------------------------------------------
@@ -310,7 +313,7 @@ def test_reading_requests_cannot_use_up_the_models_everybody_shares(gw, public_d
 def test_a_demo_token_by_itself_opens_nothing(gw, monkeypatch):
     """It reads like one more lock. It used to be what opened the trail, the
     queue and the button that spends to everybody."""
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "one more lock")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "one more lock")
     gw.agent.headers["X-Demo-Token"] = "one more lock"
     for path in ("/audit", "/approvals", "/counterparties"):
         assert gw.agent.get(path).status_code == 401, path
@@ -319,10 +322,10 @@ def test_a_demo_token_by_itself_opens_nothing(gw, monkeypatch):
 
 def test_a_public_demo_without_its_token_does_not_start():
     with pytest.raises(ValueError, match="POCKETCHANGE_DEMO_TOKEN"):
-        gateway.demo_settings({"POCKETCHANGE_PUBLIC_DEMO": "1"})
-    assert gateway.demo_settings({}) == ("", False)
-    assert gateway.demo_settings({"POCKETCHANGE_DEMO_TOKEN": "t"}) == ("t", False)
-    assert gateway.demo_settings({"POCKETCHANGE_DEMO_TOKEN": "t",
+        running.demo_settings({"POCKETCHANGE_PUBLIC_DEMO": "1"})
+    assert running.demo_settings({}) == ("", False)
+    assert running.demo_settings({"POCKETCHANGE_DEMO_TOKEN": "t"}) == ("t", False)
+    assert running.demo_settings({"POCKETCHANGE_DEMO_TOKEN": "t",
                                   "POCKETCHANGE_PUBLIC_DEMO": "1"}) == ("t", True)
 
 

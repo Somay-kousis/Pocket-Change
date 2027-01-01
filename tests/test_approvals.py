@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS, approve
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.approvals import ApprovalStore
 from pocketchange.monitor import ScriptedMonitor, Verdict
@@ -19,8 +20,8 @@ from pocketchange.policy import RUPEE
 
 @pytest.fixture
 def client():
-    gateway.state = gateway.State()
-    gateway.state.monitor = ScriptedMonitor(Verdict.ESCALATE, "40kg is not a household order")
+    running.state = running.State()
+    running.state.monitor = ScriptedMonitor(Verdict.ESCALATE, "40kg is not a household order")
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -85,7 +86,7 @@ def test_unknown_approval(client):
 
 def test_an_unanswered_approval_expires_and_releases(client, mandate):
     """Held budget that never expires is a way to lock a mandate up and walk away."""
-    gateway.state.approvals = ApprovalStore(ttl=timedelta(seconds=-1))
+    running.state.approvals = ApprovalStore(ttl=timedelta(seconds=-1))
     escalate(client, mandate)
 
     assert client.get("/approvals").json()["pending"] == []
@@ -211,7 +212,7 @@ def test_an_unapproved_policy_expires_without_touching_the_ledger(client, monkey
     from pocketchange.approvals import ApprovalStore
 
     _policy(monkeypatch)
-    gateway.state.approvals = ApprovalStore(ttl=timedelta(seconds=-1))
+    running.state.approvals = ApprovalStore(ttl=timedelta(seconds=-1))
     draft(client)
 
     assert client.get("/approvals").json()["pending"] == []

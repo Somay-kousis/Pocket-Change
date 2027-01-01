@@ -19,6 +19,7 @@ from time import perf_counter
 
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.monitor import ScriptedMonitor, Verdict
 from pocketchange.policy import RUPEE
@@ -28,13 +29,13 @@ ROUNDS = 50
 
 
 def measure() -> dict:
-    gateway.state = gateway.State()
+    running.state = running.State()
     # Pinned, not inherited. State() takes the live rail when there are keys, and this
     # makes fifty orders.
-    gateway.state.rail = FakeRail()
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "a stand-in that answers at once")
+    running.state.rail = FakeRail()
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "a stand-in that answers at once")
 
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
     mandate = client.post("/mandates", json={
         "budget_paise": 100_000 * RUPEE, "purpose": "latency measurement",
         "ttl_seconds": 3600,

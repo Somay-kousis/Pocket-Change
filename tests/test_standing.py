@@ -20,6 +20,7 @@ from agent.nodes.intake_node import IntakeCommands, IntakeOutput, intake_chain
 from agent.nodes.standing_node import PolicyLine, StandingPolicy, establish, standing_chain
 from merchant import stock
 from tests._operator import approve
+from pocketchange.routes import books
 from pocketchange.memory import StandingOrders, ReorderRule, new_order
 
 RUPEE = 100
@@ -562,14 +563,14 @@ def test_two_yeses_at_once_make_one_policy(desk, monkeypatch):
 
     monkeypatch.setattr(standing_node, "without_covered", lambda made, others: made)
     waiting = [desk.state.approvals.get(draft(desk).json()["approval_id"]) for _ in range(2)]
-    real = gateway._policies
+    real = books.policies
 
     def slowly(*args, **kwargs):
         found = real(*args, **kwargs)
         time.sleep(0.2)
         return found
 
-    monkeypatch.setattr(gateway, "_policies", slowly)
+    monkeypatch.setattr(books, "policies", slowly)
     said = []
     threads = [threading.Thread(target=lambda a=a: said.append(desk.operator.post(
         f"/approvals/{a.id}", json={"decision": "approve", "digest": a.digest}).status_code))

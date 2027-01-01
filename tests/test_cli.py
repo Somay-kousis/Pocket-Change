@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import access, cli, events, gateway
 from pocketchange.events import EventBus
 from tests._operator import OPERATOR_TOKEN
@@ -190,7 +191,7 @@ def test_and_the_live_view(capsys):
 
 
 def test_and_what_the_gateway_says_went_wrong(gw, capsys, monkeypatch):
-    monkeypatch.setattr(gateway.state.approvals, "pending", lambda: 1 / 0)
+    monkeypatch.setattr(running.state.approvals, "pending", lambda: 1 / 0)
     code, out, err = run(capsys, "approvals")
     assert code == 1 and "500" in err
     clean(out + err)

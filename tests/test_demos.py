@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from pocketchange import running
 from pocketchange import gateway, razorpay_client
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,4 +58,4 @@ def test_a_demo_with_a_real_model_still_has_a_rail_that_buys_nothing(script, run
     monkeypatch.setattr(module, runs, stop)
     with pytest.raises(Reached):
         asyncio.run(module.main())
-    assert isinstance(gateway.state.rail, razorpay_client.FakeRail) and asked == []
+    assert isinstance(running.state.rail, razorpay_client.FakeRail) and asked == []

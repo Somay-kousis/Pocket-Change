@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.policy import RUPEE
 
@@ -20,7 +21,7 @@ from pocketchange.policy import RUPEE
 def client(monkeypatch):
     monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
     monkeypatch.delenv("RAZORPAY_KEY_SECRET", raising=False)
-    gateway.state = gateway.State()
+    running.state = running.State()
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -78,7 +79,7 @@ def test_it_says_the_chain_is_intact_and_what_that_proves(client, paid):
 def test_a_tampered_log_is_reported_as_broken_rather_than_clean(client, paid):
     """The whole point. A quiet 'looks fine' over a rewritten log is the bug."""
     _, seq = paid
-    entries = gateway.state.audit.entries()
+    entries = running.state.audit.entries()
     victim = entries[seq]
     object.__setattr__(victim, "amount_paise", 1)
 
@@ -111,11 +112,11 @@ def test_the_view_changes_nothing(client, paid):
     """Read-only. An investigation tool that can move money is a second rail."""
     mandate, seq = paid
     before = client.get(f"/mandates/{mandate['mandate_id']}").json()
-    head_before = gateway.state.audit.head
+    head_before = running.state.audit.head
 
     client.get(f"/incident/{seq}")
     client.get(f"/incident/{seq}")
 
     after = client.get(f"/mandates/{mandate['mandate_id']}").json()
     assert after["committed_paise"] == before["committed_paise"]
-    assert gateway.state.audit.head == head_before
+    assert running.state.audit.head == head_before

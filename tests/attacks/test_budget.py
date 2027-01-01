@@ -10,6 +10,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
+from pocketchange.routes import shapes
 from pocketchange import gateway, token
 from pocketchange.policy import Grant
 from pocketchange.razorpay_client import PaymentError
@@ -69,7 +70,7 @@ def test_one_paisa_payments_cannot_walk_past_a_tiny_cap(gw):
 def test_largest_allowed_amount_against_a_small_mandate(gw):
     m = gw.mandate(budget=10_000)
     snap = gw.snapshot()
-    gw.blocked(gw.pay(m["token"], gateway.MAX_PAISE, {"SRV-RCK-1": 1}), 403, snap, audit="pay")
+    gw.blocked(gw.pay(m["token"], shapes.MAX_PAISE, {"SRV-RCK-1": 1}), 403, snap, audit="pay")
 
 
 @pytest.mark.agent

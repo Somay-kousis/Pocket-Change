@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.audit import Decision
 from pocketchange.monitor import ScriptedMonitor, Verdict
@@ -117,11 +118,11 @@ class Snapshot:
 class Gateway:
     """A fresh gateway, an agent with no operator credential, and an operator."""
 
-    state: gateway.State = field(default=None)  # type: ignore[assignment]
+    state: running.State = field(default=None)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
-        gateway.state = gateway.State()
-        self.state = gateway.state
+        running.state = running.State()
+        self.state = running.state
         # raise_server_exceptions=False: a 500 must arrive as a response the
         # assertion can name, not as an exception that reads like a test bug.
         self.agent = TestClient(gateway.app, raise_server_exceptions=False)
@@ -232,6 +233,6 @@ def gw() -> Gateway:
 @pytest.fixture
 def public_demo(gw, monkeypatch):
     """A public demo. Its token ships inside the page, so the attacker has it too."""
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "printed-in-the-page")
-    monkeypatch.setattr(gateway, "PUBLIC_DEMO", True)
+    monkeypatch.setattr(running, "DEMO_TOKEN", "printed-in-the-page")
+    monkeypatch.setattr(running, "PUBLIC_DEMO", True)
     gw.agent.headers["X-Demo-Token"] = gw.operator.headers["X-Demo-Token"] = "printed-in-the-page"

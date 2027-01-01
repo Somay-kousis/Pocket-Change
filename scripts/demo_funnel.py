@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 
 from agent import search as websearch
+from pocketchange import running
 from pocketchange import events, funnel, gateway, token as tokens
 from pocketchange.razorpay_client import FakeRail
 from pocketchange.monitor import ScriptedMonitor, Verdict
@@ -63,15 +64,15 @@ def scripted(node):
 
 
 def main():
-    gateway.state = gateway.State()
+    running.state = running.State()
     # Pinned, not inherited: State() reads .env, so on a configured machine this
     # would create real Razorpay test orders while the README lists it as running
     # offline with no credentials.
-    gateway.state.rail = FakeRail()
+    running.state.rail = FakeRail()
     # Pinned so this runs without quota. The monitor is exercised by
     # demo_injection and by its own tests; the subject here is the funnel.
-    gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    running.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     heading("THE MANDATE")
     r = client.post("/mandates", json={
@@ -85,7 +86,7 @@ def main():
     print(f"  mandate     {root['mandate_id'][:24]}...")
     print(f"  max_depth   8   (the ceiling nothing below can widen)")
 
-    root_token = tokens.deserialize(root["token"], gateway.state.root_public_key)
+    root_token = tokens.deserialize(root["token"], running.state.root_public_key)
 
     searched = []
 

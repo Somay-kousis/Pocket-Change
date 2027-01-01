@@ -14,6 +14,7 @@ import pytest
 from biscuit_auth import KeyPair
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import gateway, identity, keys, token
 from tests._operator import OPERATOR_HEADERS
 
@@ -163,12 +164,12 @@ def test_rotation_through_the_gateway(tmp_path, monkeypatch):
     monkeypatch.delenv("POCKETCHANGE_EPHEMERAL_KEYS", raising=False)
     monkeypatch.setenv("POCKETCHANGE_KEY_DIR", str(tmp_path / "keys"))
     monkeypatch.setenv("POCKETCHANGE_STORE", f"sqlite:{tmp_path / 'gateway.db'}")
-    gateway.state = gateway.State()
+    running.state = running.State()
     client = TestClient(gateway.app, headers=OPERATOR_HEADERS)
     m = client.post("/mandates", json={"budget_paise": 10_000, "purpose": "paper"}).json()
 
     keys.rotate(tmp_path / "keys")
-    gateway.state = gateway.State()                       # the restart after a rotation
+    running.state = running.State()                       # the restart after a rotation
     r = client.post("/pay", headers={"X-AIP-Token": m["token"]},
                     json={"amount_paise": 1_000, "cart": {"a": 1}, "context": "paper"})
     assert r.status_code == 200, r.text

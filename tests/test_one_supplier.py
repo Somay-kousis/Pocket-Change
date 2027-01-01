@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from merchant import sellers
+from pocketchange.routes import judging
 from pocketchange import gateway
 from pocketchange.monitor import Verdict
 from tests._operator import approve
@@ -75,7 +76,7 @@ def test_yesterday_does_not_count(gw, monkeypatch):
     pay(gw, 9_000)
     assert pay(gw, 9_000).status_code == 202
     tomorrow = datetime.now(timezone.utc) + timedelta(hours=25)
-    monkeypatch.setattr(gateway, "_this_hour", lambda: tomorrow.strftime("%Y-%m-%dT%H"))
+    monkeypatch.setattr(judging, "_this_hour", lambda: tomorrow.strftime("%Y-%m-%dT%H"))
     assert pay(gw, 9_000).status_code == 200
 
 

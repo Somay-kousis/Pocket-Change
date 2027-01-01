@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS, approve
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.audit import Decision
 from pocketchange.policy import RUPEE
@@ -32,7 +33,7 @@ CART = {"STA-A4-5": 3}
 def client(monkeypatch):
     monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
     monkeypatch.delenv("RAZORPAY_KEY_SECRET", raising=False)
-    gateway.state = gateway.State()
+    running.state = running.State()
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -164,7 +165,7 @@ def test_an_approved_repeat_is_not_recorded_as_a_monitor_escalation(client, mand
                   repurchase=True).json()["detail"]
     approve(client, pending['approval_id'], by="somay")
 
-    paid = [e for e in gateway.state.audit.entries()
+    paid = [e for e in running.state.audit.entries()
             if e.tool == "pay" and e.decision is Decision.ALLOWED][-1]
     assert paid.detail["held_by"] == "repurchase"
     assert paid.detail["monitor"] == "not-consulted"

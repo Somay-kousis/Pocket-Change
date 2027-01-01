@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from biscuit_auth import KeyPair
 
+from pocketchange import running
 from pocketchange import identity, token
 from pocketchange.policy import Grant
 
@@ -260,7 +261,7 @@ def test_datalog_injection_through_the_delegate_id(gw):
 def test_token_from_a_previous_gateway_instance(gw):
     from pocketchange import gateway as gw_module
 
-    old = gw_module.State()
+    old = running.State()
     root = token.mint(old.principal, budget_paise=10_000, max_depth=3,
                       expires=datetime.now(timezone.utc) + timedelta(hours=1))
     # gw.state is the current instance with a different root key.

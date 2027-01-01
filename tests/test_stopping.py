@@ -11,6 +11,7 @@ import pytest
 from biscuit_auth import KeyPair
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import gateway, holder, token
 from pocketchange.audit import Decision
 from pocketchange.monitor import Judgement, Verdict
@@ -36,7 +37,7 @@ def stop(gw, *, as_agent: str | None = None, **what):
 
 def narrowed_offline(raw: str) -> str:
     """What a holder can do alone, without the gateway ever hearing about it."""
-    parent = token.deserialize(raw, gateway.state.root_public_key)
+    parent = token.deserialize(raw, running.state.root_public_key)
     return token.serialize(token.attenuate(
         parent, to=PAYER, grant=Grant(("pay",), 2_000), context="handed on offline"))
 
@@ -128,7 +129,7 @@ def test_an_agent_with_a_key_has_to_sign_that_too(gw):
     body = {"token": m["token"], "reason": "I am done"}
     copied = gw.agent.post("/revoke", json=body, headers={"X-AIP-Token": m["token"]})
     assert copied.status_code == 401
-    signed = holder.signed(m["token"], key, root=gateway.state.root_public_key, tool="revoke",
+    signed = holder.signed(m["token"], key, root=running.state.root_public_key, tool="revoke",
                            body=body)
     assert gw.agent.post("/revoke", json=body, headers={"X-AIP-Token": signed}).status_code == 200
 
@@ -214,7 +215,7 @@ def test_it_is_still_stopped_after_a_restart(tmp_path, monkeypatch):
     gw = Gateway()
     raw = gw.mandate()["token"]
     gw.operator.post("/freeze", json={"reason": "overnight"})
-    gateway.state = gateway.State()
+    running.state = running.State()
     agent = TestClient(gateway.app, raise_server_exceptions=False)
     r = agent.post("/pay", headers={"X-AIP-Token": raw},
                    json={"amount_paise": 1_000, "cart": {"a": 1}, "context": "after the restart"})

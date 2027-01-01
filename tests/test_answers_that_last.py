@@ -7,6 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from pocketchange.routes import paying
+from pocketchange import running
+from pocketchange.routes import judging
 from pocketchange import gateway, token
 from pocketchange.ledger import LedgerUnavailable
 from pocketchange.monitor import Verdict
@@ -135,7 +138,7 @@ def test_no_time_to_check_is_not_a_refusal(gw, monkeypatch):
 def test_a_payment_that_breaks_off_is_written_down_and_lets_go(gw, monkeypatch):
     """"Every denial is written to the audit trail" was not true of this one."""
     m = gw.mandate()
-    monkeypatch.setattr(gateway, "_person_wanted", lambda *a: 1 / 0)
+    monkeypatch.setattr(paying, "person_wanted", lambda *a: 1 / 0)
     r = gw.pay(m["token"], 1_000)
     assert r.status_code == 500
     last = gw.state.audit.entries()[-1]
@@ -155,7 +158,7 @@ def test_slow_payments_cannot_keep_the_stop_button_waiting(gw):
     assert gw.operator.post("/freeze", json={"reason": "stop"}).status_code == 200
     waiting.join(timeout=10)
     assert refused[0].status_code == 503 and refused[0].headers["retry-after"]
-    assert gateway.THREADS - gateway.MAX_PAYING >= 30
+    assert gateway.THREADS - running.MAX_PAYING >= 30
 
 
 # --- and when its books are ----------------------------------------------------

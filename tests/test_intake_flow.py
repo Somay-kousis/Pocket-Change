@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS
 
+from pocketchange.routes import runs
 from pocketchange import intake
 from pocketchange.gateway import app
 
@@ -158,7 +159,7 @@ def test_intake_endpoint_proposes_a_runnable_request(client):
     assert body["proposal"]["budget_paise"] == 200_000 * 100
     assert body["expected_model_calls"] >= 0
     # The proposal must be postable to /runs verbatim.
-    from pocketchange.gateway import RunRequest
+    from pocketchange.routes.shapes import RunRequest
     RunRequest(**body["proposal"])
 
 
@@ -322,8 +323,8 @@ def test_past_its_limit_intake_goes_on_without_the_model(client, monkeypatch):
     """Nobody is turned away, and it does not claim that no model is configured."""
     from pocketchange import gateway
 
-    monkeypatch.setattr(gateway, "_too_soon", lambda recent, limit: 60)
-    monkeypatch.setattr(gateway, "_extractor", lambda: lambda text: 1 / 0)
+    monkeypatch.setattr(runs, "_too_soon", lambda recent, limit: 60)
+    monkeypatch.setattr(runs, "_extractor", lambda: lambda text: 1 / 0)
     body = client.post("/intake", json={"text": "buy two chairs"}).json()
     assert {q["id"] for q in body["questions"]} == {"ceiling_rupees", "sourcing"}
     assert body["notes"] == ["No model read this request, so every question is asked."]

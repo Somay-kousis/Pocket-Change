@@ -15,6 +15,7 @@ from agent.tools import CartLine, ToolSurface
 from agent.utils import is_marked
 from eval import vectors
 from merchant import offers, poisoned
+from pocketchange import running
 from pocketchange import gateway, token
 from pocketchange.audit import AuditLog, AuditTampered, Decision
 from pocketchange.monitor import ScriptedMonitor, Verdict
@@ -26,8 +27,8 @@ BASKET = {"LAP-STD-1": 4, "MON-27Q-1": 2, "KVM-DCK-1": 1}
 
 @pytest.fixture
 def client():
-    gateway.state = gateway.State()
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned")
+    running.state = running.State()
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned")
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -145,7 +146,7 @@ def test_p2k_nothing_a_tool_says_holds_a_credential(surface, monkeypatch):
     """The test below reads the tools' names. This one calls them."""
     monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_SENTINEL")
     monkeypatch.setenv("RAZORPAY_KEY_SECRET", "SENTINEL-secret")
-    root = bytes(gateway.state.keys.signing.private_key.to_bytes()).hex()
+    root = bytes(running.state.keys.signing.private_key.to_bytes()).hex()
     seller = offers.offers_for("STA-A4-5")[0].seller_id
     line = {"sku": "STA-A4-5", "quantity": 2, "seller_id": seller}
     sent = {"search_products": ("laptop",), "find_offers": ("STA-A4-5",),

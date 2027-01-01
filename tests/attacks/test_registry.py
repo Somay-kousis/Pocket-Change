@@ -6,6 +6,7 @@ and POST /agents used to accept them from anyone.
 
 import pytest
 
+from pocketchange.routes import runs
 from tests.attacks.conftest import LIMIT_DEMO_GATE
 
 SHOPPER = "aip:web:pocketchange.dev/shopper"
@@ -180,9 +181,9 @@ def test_anyone_starts_a_run_on_a_public_demo(gw, public_demo, monkeypatch):
     from pocketchange import gateway
 
     # The run itself is never started: only the mandate it opens is in question.
-    monkeypatch.setattr(gateway.threading, "Thread",
+    monkeypatch.setattr(runs.threading, "Thread",
                         lambda *a, **k: type("Idle", (), {"start": lambda self: None})())
-    monkeypatch.setattr(gateway.threading, "Timer",
+    monkeypatch.setattr(runs.threading, "Timer",
                         lambda *a, **k: type("Idle", (), {"start": lambda self: None,
                                                           "cancel": lambda self: None,
                                                           "daemon": False})())

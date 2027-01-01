@@ -24,6 +24,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from pocketchange import running
+from pocketchange.routes import runs, who
 from pocketchange import access, gateway, keys, providers
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -158,7 +160,7 @@ def test_a_secret_gets_a_new_version_only_when_it_changed(cloud):
 
 def test_it_runs_one_gateway_with_room_beside_the_live_views(deployed):
     assert deployed.flag("max-instances") == deployed.flag("min-instances") == "1"
-    assert int(deployed.flag("concurrency")) >= gateway.MAX_STREAMS + gateway.THREADS
+    assert int(deployed.flag("concurrency")) >= runs.MAX_STREAMS + gateway.THREADS
     assert deployed.settings["POCKETCHANGE_STORE"] == "firestore", (
         "the image keeps its books in a file, and here a file goes with the instance")
 
@@ -208,12 +210,12 @@ def test_a_gateway_takes_what_the_script_made(cloud, monkeypatch):
         if name != "GOOGLE_CLOUD_PROJECT":
             monkeypatch.setenv(name, value)
     monkeypatch.setenv("POCKETCHANGE_STORE", "memory")
-    state = gateway.State()
+    state = running.State()
     assert state.keys.kept
     assert state.keys.key_id == keys.from_env().key_id, "the same key at the next start"
-    assert gateway.demo_settings(given) == (cloud.secrets["pc-demo-token"], True)
+    assert running.demo_settings(given) == (cloud.secrets["pc-demo-token"], True)
     operator = cloud.secrets["pc-operator-token"]
-    assert access.whose(operator, gateway._operators()) == access.SHARED_OPERATOR
+    assert access.whose(operator, who.operators()) == access.SHARED_OPERATOR
 
 
 def test_no_secret_is_on_a_command_line_or_in_the_output(cloud):
