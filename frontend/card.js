@@ -27,7 +27,7 @@ function payment(item) {
       fact('Our record of them', record(item)),
       fact('Authorised for', item.purpose || 'No purpose is on record.'),
       fact('Being bought', outline(item.cart)),
-      fact('Budget', budget(item)),
+      fact('Budget', el('span', { class: 'budget' }, budget(item))),
       fact('Time left', timeLeft(item)),
       fact('Why it stopped', item.because || 'not stated'),
       fact('Asked by', handedThrough(item))),
@@ -56,7 +56,8 @@ function record({ payee_record: said = '' }) {
     el('span', { class: 'small' }, ', as it was when this stopped')]
 }
 
-function budget({ mandate, amount_paise: amount }) {
+/** What is spent and what is left. It is the one line that moves while the card is open. */
+export function budget({ mandate, amount_paise: amount }) {
   if (!mandate) return 'The ledger does not know this mandate.'
   const { cap_paise: cap, committed_paise: spent } = mandate
   return `${money(spent)} of ${money(cap)} is spent. Paying this leaves `

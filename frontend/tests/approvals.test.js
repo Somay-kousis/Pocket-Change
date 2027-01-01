@@ -426,3 +426,18 @@ test('on a public demo anybody can read it, and only the operator can answer', a
   assert.ok(page.shown('#sign-in'))
   assert.equal(page.asked('GET /unsettled').length, 0, 'that one is never open to everybody')
 })
+
+test('what is left follows the ledger while the card is open', async () => {
+  // Another payment under the same mandate is paid. This one is the same question with the same
+  // digest, and the sum on it was the old one for as long as the page was open.
+  const item = question({ amount_paise: 400_000, requested_paise: 400_000,
+    mandate: { cap_paise: 2_000_000, committed_paise: 0 } })
+  const page = await desk([item])
+  has(words(page.card()), '₹0 of ₹20,000 is spent', 'leaves ₹16,000')
+  const cart = page.card().querySelector('.outline')
+  page.queue[0] = { ...item, mandate: { cap_paise: 2_000_000, committed_paise: 500_000 } }
+  await running.look()
+  has(words(page.card()), '₹5,000 of ₹20,000 is spent', 'leaves ₹11,000')
+  assert.equal(page.card().querySelector('.outline'), cart, 'the rest was drawn again as well')
+  assert.equal(words(page.card().querySelector('.became')), '', 'it is the same question')
+})

@@ -4,7 +4,7 @@
 // a button. One that was answered elsewhere says so and stays where it is until it is cleared.
 
 import { done, failed } from './answers.js'
-import { facts } from './card.js'
+import { budget, facts } from './card.js'
 import { trouble } from './desk.js'
 import { el, fill } from './elements.js'
 import * as gateway from './gateway.js'
@@ -80,7 +80,15 @@ class Card {
   /** What the gateway has waiting under this id, as of now. */
   now(item) {
     this.waiting = true
-    if (item.digest === this.item.digest) return
+    if (item.digest === this.item.digest) {
+      // The same question. The digest does not cover what the mandate has spent, and that moves
+      // when another payment under it is paid. Only that line is drawn, so that nothing else
+      // moves under somebody who is reading.
+      this.item = item
+      const line = this.facts.querySelector('.budget')
+      if (line) fill(line, budget(item))
+      return
+    }
     this.read(item)
     this.changed = true
     if (this.state === 'open') this.say('It changed while it was on your screen. Read it again.')
