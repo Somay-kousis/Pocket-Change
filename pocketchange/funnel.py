@@ -14,23 +14,47 @@ Every edge is a Biscuit block appended to the parent's token, so a child holds a
 strict subset of its parent's authority and no holder anywhere in the tree can
 widen anything. That part is cryptography and needs no trust.
 
+A run goes in three steps, and no money moves before the third:
+
+  plan    the whole tree is worked out as plain data. No token exists yet.
+  check   every piece that would pay is held against what the rail accepts. If one
+          is too big, nothing in the run is bought.
+  pay     depth first. Each token is made when its turn comes, so its short life is
+          spent on its own payment and not on waiting for eighty others.
+
+It used to pay while it was still planning. Pens were bought, and then the server
+they were for turned out to be above the rail's limit. And tokens were made for a
+whole layer at once: with a payment taking 3.6 seconds, 61 of 81 had expired when
+their turn came.
+
 What needs care is *termination*. Unbounded recursion attached to a payment rail
-is a machine for spending money, so six bounds sit on it, deliberately
+is a machine for spending money, so seven bounds sit on it, deliberately
 overlapping so that no single bug disables stopping:
 
   1  depth        cryptographic - the token itself refuses past max_depth
-  2  budget floor the real terminator; budget strictly decreases, so depth is
-                  bounded by log(root / floor) whatever the depth cap says
+  2  budget floor the real terminator: below it a task is bought, not split
   3  fan-out      at most N children per node
   4  node budget  at most N nodes per run, and exhaustion REFUSES rather than
                   quietly returning a smaller tree
   5  cycles       a sub-task that restates an ancestor is a loop
   6  conservation children may not be allocated more than their parent holds
+  7  rail limit   the most that one order may be
 
-1 and 2 are ordinary termination: stop decomposing, do the work. 3-6 are faults
-- a decomposer misbehaving or being manipulated - and they refuse loudly. The
-difference matters, because a system that treats "finished" and "gave up" the
-same way reports success for work it never did.
+1 and 2 are ordinary termination: stop decomposing, do the work. 3-7 are faults
+- a decomposer misbehaving or being manipulated, or settings that cannot buy what
+was asked - and they refuse loudly. The difference matters, because a system that
+treats "finished" and "gave up" the same way reports success for work it never did.
+
+3-6 refuse one node, and the rest of the run goes on without it. 7 stops the run:
+it says the settings are wrong, and whoever corrects them and starts again would
+otherwise buy everything else a second time.
+
+One piece is not a division. It is how a model says "this is one item", so it is
+bought, and a chain of nodes with one child each cannot be made.
+
+Sourcing from the open web (`best`) looks and writes down what it found. It does
+not choose: nothing here reads the results, and a piece is bought from whoever it
+would have been bought from without them.
 
 Note what is NOT here: no model call. Splitting, allocating, attenuating and
 bounding are arithmetic. The model is asked one question per branch node - what
@@ -48,7 +72,7 @@ from typing import Any, Callable, Iterator
 
 from biscuit_auth import Biscuit, KeyPair
 
-from . import events, holder, token as tokens
+from . import events, holder, policy, token as tokens
 from .policy import Grant, Operation
 
 # --- sourcing: how a task finds what it is buying ---------------------------
@@ -57,7 +81,7 @@ from .policy import Grant, Operation
 
 CATALOGUE = "catalogue"   # our own SKUs
 SPECIFIC = "specific"     # a named supplier; no search
-BEST = "best"             # search the open web, compare, then buy
+BEST = "best"             # look on the open web first, and write down what was found
 SOURCINGS = frozenset({CATALOGUE, SPECIFIC, BEST})
 
 # How much seller-controlled text each sourcing exposes the tree to, ordered.
@@ -87,15 +111,45 @@ def narrowed(parent: str, child: str | None) -> str:
 
     So None means inherit, a narrower value is honoured, and a wider one is
     clamped back to the parent's rather than obeyed.
+
+    A named supplier is the exception: nothing narrows it. "Our own catalogue" is
+    less exposure than "only from Meridian", and it is also not what was asked for.
     """
-    if child is None:
+    if child is None or parent == SPECIFIC:
         return parent
     if EXPOSURE.get(child, 0) > EXPOSURE.get(parent, 0):
         return parent
     return child
 
+
+def sourced(parent: "TaskNode", piece: "SubTask") -> tuple[str, str | None]:
+    """Where a piece is bought, and from whom if that was said.
+
+    A supplier the person named stays, whatever the decomposer answers. Only under
+    `best` may a piece name one of its own, because only there did the person leave
+    it open.
+    """
+    if parent.sourcing == SPECIFIC:
+        return SPECIFIC, parent.supplier
+    sourcing = narrowed(parent.sourcing, piece.sourcing)
+    return sourcing, piece.supplier if sourcing == SPECIFIC else None
+
+
 PENDING, DECOMPOSED, EXECUTED, REFUSED, ESCALATED = (
     "pending", "decomposed", "executed", "refused", "escalated")
+
+# The shortest life a token is given, and the least its parent must have left when it
+# is made, because a child cannot outlive its parent. The second is what one payment
+# may take: a monitor has 25 seconds to answer, and the books take a few more.
+SHORTEST_LIFE = 60
+ENOUGH_LEFT = timedelta(seconds=45)
+
+# Longer than any real purchase, and short enough for the gateway to take it as the
+# reason for a payment. Found out here, and not when it is time to pay.
+MAX_DESCRIPTION_CHARS = 1_000
+
+NODE_BUDGET = "node budget"
+RAIL_LIMIT = "above the rail's per-order limit"
 
 
 @dataclass(frozen=True)
@@ -112,7 +166,7 @@ class Bounds:
 
     max_depth: int = 8
     max_fanout: int = 6
-    max_nodes: int = 128
+    max_nodes: int = 256                  # lookers included
     decompose_floor_paise: int = 500_000  # ₹5,000
     # The payment rail refuses orders above its own limit. Razorpay rejected a
     # Rs 6,00,000 leaf outright: "Amount exceeds maximum amount allowed."
@@ -142,7 +196,8 @@ class FunnelError(Exception):
 
 
 class BoundExceeded(FunnelError):
-    """A decomposition broke one of bounds 3-6. The node is refused, not trimmed."""
+    """A plan broke one of bounds 3-6, or the critic refused it. The node is refused,
+    not trimmed."""
 
     def __init__(self, bound: str, detail: dict[str, Any]) -> None:
         super().__init__(f"{bound}: {detail}")
@@ -159,18 +214,25 @@ class Escalated(FunnelError):
     it is not. Same distinction the bounds make between ordinary termination and
     a fault: collapsing the two is how a report becomes misleading while every
     individual number in it stays true.
+
+    `approval_id` is the question a person has to answer. There is none when it is
+    the rail that has not said what happened.
     """
+
+    def __init__(self, reason: str, *, approval_id: str | None = None) -> None:
+        super().__init__(reason)
+        self.approval_id = approval_id
 
 
 @dataclass(frozen=True)
 class CriticVerdict:
     """What a critic thought of one proposed decomposition.
 
-    Advisory, always. `approve=False` refuses the node the way any fault bound
-    does; a critic that raises, times out, or is absent leaves the run exactly as
-    it would have been. Judgement is a second layer here, never a prerequisite -
-    if it became one, a model outage would stop all spending, which is the
-    dependency this architecture exists to avoid.
+    It approves or it refuses, and there is nothing in between. `approve=False`
+    refuses the node the way any fault bound does; a critic that raises, times out,
+    or is absent leaves the run exactly as it would have been. Judgement is a second
+    layer here, never a prerequisite - if it became one, a model outage would stop
+    all spending, which is the dependency this architecture exists to avoid.
     """
 
     approve: bool
@@ -195,26 +257,39 @@ class SubTask:
     supplier: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.description.strip():
+        if not isinstance(self.description, str) or not policy.plain_text(self.description):
             raise ValueError("a sub-task with no description cannot be audited")
+        if len(self.description) > MAX_DESCRIPTION_CHARS:
+            raise ValueError(f"a description of {len(self.description)} characters")
+        self.description.encode()                # half a character cannot be signed
+        # Not a number is not less than nought, and it is not more than the budget
+        # either, so it used to pass every check there is.
+        if type(self.budget_paise) is not int:
+            raise ValueError(f"a budget is whole paise, not {self.budget_paise!r}")
         if self.budget_paise < 0:
             raise ValueError(f"negative budget: {self.budget_paise}")
         if self.sourcing is not None and self.sourcing not in SOURCINGS:
             raise ValueError(f"unknown sourcing {self.sourcing!r}")
         if self.sourcing == SPECIFIC and not self.supplier:
             raise ValueError("sourcing 'specific' must name a supplier")
+        if self.supplier is not None:
+            policy.payee_list((self.supplier,))
 
 
 @dataclass
 class TaskNode:
-    """One task, and the authority granted to carry it out."""
+    """One task, and the authority granted to carry it out.
+
+    It is planned first and has no token then. Most are given one when it is their
+    turn to pay, or to hand something on.
+    """
 
     id: str
     parent_id: str | None
     depth: int
     description: str
     budget_paise: int
-    token: Biscuit
+    token: Biscuit | None = None
     sourcing: str = CATALOGUE
     supplier: str | None = None
     # The key this node's token is made out to. Made for this node, used to sign
@@ -233,6 +308,10 @@ class TaskNode:
     is_helper: bool = False
     refusal: str | None = None
     result: Any = None
+    # A branch hands authority on, and a leaf uses it. Settled when it is planned.
+    hands_on: bool = False
+    context: str = ""
+    expires: datetime | None = None      # of this token, or of one above it if that is sooner
 
     def signed(self, tool: str, body: dict[str, Any]) -> str:
         """Its token, made good for exactly this request, to send along with it."""
@@ -305,11 +384,11 @@ def _normalise(text: str) -> str:
 
 
 class Funnel:
-    """Grows the tree, holds the bounds, narrates as it goes."""
+    """Plans the tree, holds the bounds, pays for it, narrates as it goes."""
 
     def __init__(
         self,
-        root_token: Biscuit,
+        root_token: Biscuit | None,
         *,
         description: str,
         budget_paise: int,
@@ -325,7 +404,8 @@ class Funnel:
         self.bounds = bounds or Bounds()
         # Optional: a node sourcing from the open web gets a zero-budget looker
         # first. Left unset, `best` behaves like `catalogue` rather than
-        # pretending to have searched.
+        # pretending to have searched. What a looker finds is kept on its node, and
+        # nothing chooses from it.
         self.search = search
         # Optional judgement on a decomposition, before any authority is minted
         # from it. A callable, like `decompose` and `search`, so this layer never
@@ -335,6 +415,10 @@ class Funnel:
         self.critiques: list[tuple[str, str]] = []
         # Plans that went ahead because the critic did not answer.
         self.unreviewed = 0
+        self.reviewed = 0
+        # Which bound stopped what. Not in `refusals` alone: a looker that there was
+        # no room for is not a refusal, and it did not happen all the same.
+        self.stopped: dict[str, list[str]] = {}
         self.bus = bus if bus is not None else events.bus
         # Stamped on every event this run emits. Node ids are tree-local, so
         # without it two concurrent runs on one gateway draw as one tree.
@@ -342,14 +426,17 @@ class Funnel:
         self.ttl_seconds = ttl_seconds
         self.refusals: list[tuple[str, str]] = []
         self.escalations: list[tuple[str, str]] = []
+        self.approvals: list[str] = []
         self._nodes = 1
         if sourcing == SPECIFIC and not (supplier or "").strip():
             raise ValueError("sourcing 'specific' must name a supplier")
         self.root = TaskNode(
             id="root", parent_id=None, depth=0, description=description,
             budget_paise=budget_paise, token=root_token, sourcing=sourcing,
-            supplier=(supplier or "").strip() or None,
+            supplier=(supplier or "").strip() or None, hands_on=True,
         )
+        self._by_id = {self.root.id: self.root}
+        self._looks_for: dict[str, TaskNode] = {}      # a leaf's id, and its looker
         self._emit(self.root, events.SPAWNED, budget_paise=budget_paise,
                    description=description, sourcing=sourcing,
                    supplier=self.root.supplier)
@@ -378,30 +465,22 @@ class Funnel:
             return False, "below the decomposition floor; too small to be worth splitting"
         return True, ""
 
-    def _parent_of(self, node: TaskNode) -> TaskNode:
-        """The branch a node hangs from - the root is its own branch."""
-        if not node.parent_id:
-            return node
-        for candidate in self.root.walk():
-            if candidate.id == node.parent_id:
-                return candidate
-        return self.root
+    def _above(self, node: TaskNode) -> TaskNode | None:
+        return self._by_id.get(node.parent_id) if node.parent_id else None
 
     def _ancestors(self, node: TaskNode) -> list[str]:
-        out, current = [], node
-        by_id = {n.id: n for n in self.root.walk()}
+        out: list[str] = []
+        current: TaskNode | None = node
         while current is not None:
             out.append(_normalise(current.description))
-            current = by_id.get(current.parent_id) if current.parent_id else None
+            current = self._above(current)
         return out
 
     def _check(self, node: TaskNode, subtasks: list[SubTask]) -> None:
         b = self.bounds
         if len(subtasks) > b.max_fanout:
             raise BoundExceeded("fan-out", {"asked": len(subtasks), "limit": b.max_fanout})
-        if self._nodes + len(subtasks) > b.max_nodes:
-            raise BoundExceeded("node budget", {
-                "used": self._nodes, "asked": len(subtasks), "limit": b.max_nodes})
+        self._check_room(len(subtasks))
         total = sum(s.budget_paise for s in subtasks)
         if total > node.budget_paise:
             # Cryptographically this cannot overspend - the chain caps each child
@@ -410,6 +489,8 @@ class Funnel:
             # a plan half-executes and stops.
             raise BoundExceeded("conservation", {
                 "allocated": total, "available": node.budget_paise})
+        if len(subtasks) == 1 and total == node.budget_paise:
+            return      # one item, and of course it is called what the task is called
         seen = set(self._ancestors(node))
         for s in subtasks:
             key = _normalise(s.description)
@@ -417,145 +498,87 @@ class Funnel:
                 raise BoundExceeded("cycle", {"description": s.description})
             seen.add(key)
 
-    # --- growing the tree --------------------------------------------------
+    def _check_room(self, wanted: int) -> None:
+        if self._nodes + wanted > self.bounds.max_nodes:
+            raise BoundExceeded(NODE_BUDGET, {
+                "used": self._nodes, "asked": wanted, "limit": self.bounds.max_nodes})
 
-    def split(self, node: TaskNode, subtasks: list[SubTask]) -> list[TaskNode]:
-        """Attenuate the node's token once per sub-task and hang the children off it."""
+    # --- the plan: plain data, no authority --------------------------------
+
+    def plan(self, decompose: Callable[[TaskNode], list[SubTask]]) -> None:
+        """Work out the whole tree, and refuse what cannot be paid for.
+
+        Breadth-first on purpose: it makes the live view legible (a layer appears at
+        a time rather than one deep spike), and it means the node budget is spent on
+        breadth near the root rather than exhausted inside the first branch it
+        wanders into.
+        """
+        queued: deque[TaskNode] = deque([self.root])
+        while queued:
+            node = queued.popleft()
+            try:
+                queued.extend(self._plan_one(node, decompose))
+            except BoundExceeded as exc:
+                if exc.bound != "critic":
+                    self.stopped.setdefault(exc.bound, []).append(node.id)
+                self._refuse(node, exc.bound, **exc.detail)
+        if self._check_the_rail():
+            self._plan_lookers()
+
+    def _plan_one(self, node: TaskNode,
+                  decompose: Callable[[TaskNode], list[SubTask]]) -> list[TaskNode]:
+        """Divide one node, or settle that it is one purchase. Returns what may still divide."""
+        splittable, why = self.can_split(node)
+        if not splittable:
+            self._emit(node, events.BOUND_HIT, reason=why, fault=False)
+            if node is self.root:
+                self._plan_payer(node)
+            return []
+        try:
+            subtasks = decompose(node)
+            if not isinstance(subtasks, (list, tuple)) \
+                    or not all(isinstance(s, SubTask) for s in subtasks):
+                raise ValueError("the answer is not a list of sub-tasks")
+            if any(s.budget_paise == 0 for s in subtasks):
+                raise ValueError("a sub-task with no budget cannot buy anything")
+        except Exception as exc:  # noqa: BLE001 - a decomposer is untrusted
+            self._refuse(node, f"decomposition failed: {exc}")
+            return []
+
         if not subtasks:
-            raise BoundExceeded("empty decomposition", {"node": node.id})
+            # Nothing to split into is a legitimate answer: the task is
+            # already atomic. Do it.
+            self._check_room(1)
+            self._emit(node, events.BOUND_HIT, fault=False,
+                       reason="decomposer returned no sub-tasks; task is atomic")
+            self._plan_payer(node)
+            return []
+        if len(subtasks) > 1:
+            return self._plan_children(node, list(subtasks))
+        self._approve(node, list(subtasks))
+        self._emit(node, events.BOUND_HIT, reason="it did not divide: one piece", fault=False)
+        self._plan_payer(node, subtasks[0])
+        return []
+
+    def _approve(self, node: TaskNode, subtasks: list[SubTask]) -> None:
         self._check(node, subtasks)
         self._criticise(node, subtasks)
 
-        child_ttl = max(60, self.ttl_seconds // (2 ** (node.depth + 1)))
-        expires = datetime.now(timezone.utc) + timedelta(seconds=child_ttl)
-        children: list[TaskNode] = []
-
+    def _plan_children(self, node: TaskNode, subtasks: list[SubTask]) -> list[TaskNode]:
+        self._approve(node, subtasks)
+        children = []
         for i, sub in enumerate(subtasks, start=1):
-            child_id = f"{node.id}.{i}"
-            child_depth = node.depth + 1
-            # A child that cannot split does not get `delegate`. Leaves are
-            # cryptographically unable to grow the tree, which means a
-            # compromised leaf cannot manufacture accomplices - it can only
-            # misspend the small budget it was handed.
-            sourcing = narrowed(node.sourcing, sub.sourcing)
-            # The supplier travels with `specific` and with nothing else: a
-            # child clamped back to the parent's sourcing must not keep a name
-            # the parent never had, and one narrowed to catalogue has no
-            # supplier to speak of.
-            if sourcing == SPECIFIC:
-                supplier = sub.supplier or node.supplier
-            else:
-                supplier = None
-            probe = TaskNode(child_id, node.id, child_depth, sub.description,
-                             sub.budget_paise, node.token, sourcing, supplier)
-            splittable, _ = self.can_split(probe)
-            # A BRANCH holds what its subtree may need to be granted; a LEAF is
-            # narrowed to exactly one capability.
-            #
-            # This is forced by monotonic attenuation, and getting it wrong is
-            # subtle. The looker used to hang off the paying node, so the payer
-            # had to hold `search` for its own child to inherit it - which put
-            # "reads supplier-written pages" and "can spend" in one token and
-            # quietly undid the separation the design is named for. A branch may
-            # confer both because it exercises neither: that is the same
-            # grant-without-use compromise documented in token.is_broker, and it
-            # is gateway policy rather than cryptography.
-            tools: tuple[str, ...] = ("delegate", "pay", "search") if splittable else ("pay",)
-
-            # A branch is named as a broker so the gateway refuses its payments.
-            #
-            # It must HOLD everything it confers - a parent without `pay` cannot
-            # grant `pay`, which is the monotonicity this project proved the hard
-            # way - so a branch necessarily carries pay and search together. That
-            # combination is exactly what must never execute, and the existing
-            # broker rule already refuses it. The consequence is deliberate: a
-            # node that was sized to split but produced no sub-tasks is REFUSED
-            # rather than quietly paying while holding `search`, which surfaces a
-            # badly-set floor instead of hiding it.
-            authority = "broker/" if splittable else ""
-            key = KeyPair()
-            child_token = tokens.attenuate(
-                node.token,
-                to=f"agent://pocketchange/{authority}{child_id}",
-                # A leaf that is for one supplier can pay that one and no other.
-                grant=Grant(tools=tools, budget_paise=sub.budget_paise, expires=expires,
-                            payees=(supplier,) if supplier and not splittable else None,
-                            holder=holder.public(key)),
-                context=f"sub-task of {node.id}: {sub.description}",
-                signer=node.key,
-            )
+            sourcing, supplier = sourced(node, sub)
             child = TaskNode(
-                id=child_id, parent_id=node.id, depth=child_depth,
-                description=sub.description, budget_paise=sub.budget_paise,
-                token=child_token, sourcing=sourcing, supplier=supplier, key=key,
-            )
+                f"{node.id}.{i}", node.id, node.depth + 1, sub.description, sub.budget_paise,
+                sourcing=sourcing, supplier=supplier,
+                context=f"sub-task of {node.id}: {sub.description}")
+            child.hands_on, _ = self.can_split(child)
             children.append(child)
-            self._nodes += 1
-            self._emit(child, events.SPAWNED, description=sub.description,
-                       sourcing=sourcing, supplier=supplier)
-            self._emit(child, events.GRANTED, budget_paise=sub.budget_paise,
-                       tools=list(tools), expires=expires.isoformat(),
-                       token_depth=tokens.depth_of(child_token),
-                       **_token_facts(child_token),
-                       # A branch holds `pay` and `search` in order to CONFER
-                       # them, and the gateway refuses it either. Without this
-                       # flag a reader sees the same chips on a broker and on an
-                       # agent that genuinely does both.
-                       broker=splittable)
-
-        node.children = children
-        node.state = DECOMPOSED
-        self._emit(node, events.DECOMPOSED, children=len(children),
-                   allocated=sum(s.budget_paise for s in subtasks))
+        self._divided(node, children)
         return children
 
-    def search_child(self, node: TaskNode) -> TaskNode:
-        """A looker with no money, SIBLING to the node it sources for.
-
-        Granted ("search",) and a budget of zero, so the agent that reads the
-        most hostile text in the system is, by construction, the one that cannot
-        spend. Datamarking the results is defence in depth; this is the defence.
-
-        Sibling, not child, and that word is the whole design. Attenuation is
-        monotonic: a child holds a subset of its parent. Hanging the looker off
-        the paying node therefore requires the PAYER to hold `search` before its
-        child can inherit it - which is the shopper/payer chain this project
-        already proved unsafe once, rebuilt by accident. Attenuating from the
-        parent branch instead keeps read and pay in two tokens that never meet.
-        """
-        branch = self._parent_of(node)
-        expires = datetime.now(timezone.utc) + timedelta(
-            seconds=max(60, self.ttl_seconds // (2 ** (node.depth + 1))))
-        sibling_id = f"{node.id}~search"
-        key = KeyPair()
-        child_token = tokens.attenuate(
-            branch.token,
-            to=f"agent://pocketchange/{sibling_id}",
-            grant=Grant(tools=("search",), budget_paise=0, expires=expires,
-                        holder=holder.public(key)),
-            context=f"sourcing for {node.id}: may look, may not spend",
-            signer=branch.key,
-        )
-        child = TaskNode(
-            id=sibling_id, parent_id=branch.id, depth=node.depth,
-            description=f"find the best source for: {node.description}",
-            budget_paise=0, token=child_token, sourcing=node.sourcing,
-            is_helper=True, key=key,
-        )
-        self._nodes += 1
-        # Flagged explicitly rather than left to be inferred from the id. A
-        # consumer matching on "ends with .search" broke silently the moment the
-        # looker became a sibling and its id gained a ~ instead of a dot.
-        self._emit(child, events.SPAWNED, description=child.description,
-                   sourcing=node.sourcing, helper=True, sources_for=node.id)
-        self._emit(child, events.GRANTED, budget_paise=0, tools=["search"],
-                   expires=expires.isoformat(),
-                   token_depth=tokens.depth_of(child_token),
-                   note="may look, may not spend",
-                   **_token_facts(child_token))
-        return child
-
-    def sole_payer(self, node: TaskNode) -> TaskNode:
+    def _plan_payer(self, node: TaskNode, piece: SubTask | None = None) -> None:
         """One narrowed child to carry out a task that did not divide.
 
         The mandate must never be the thing that pays. It is the human's own
@@ -565,52 +588,109 @@ class Funnel:
         that a task was atomic - the root paid the entire budget in one
         transaction with nothing narrowed and no leaf bound in sight.
 
-        So a node that will act and holds no narrowing gets exactly one child,
-        granted ("pay",) and its own budget. Deliberately a leaf whatever the
-        floor says: we have already decided this work is not being split, so the
-        thing that carries it out is a leaf by definition.
+        A branch further down is no different. It holds `delegate`, so the gateway
+        refuses its payments, and three laptops that did not divide could not be
+        bought at all.
+
+        So a node that will act and is not a leaf gets exactly one child, granted
+        ("pay",). Deliberately a leaf whatever the floor says: we have already
+        decided this work is not being split.
         """
-        child_id = f"{node.id}.1"
-        key = KeyPair()
-        expires = datetime.now(timezone.utc) + timedelta(
-            seconds=max(60, self.ttl_seconds // 2))
-        child_token = tokens.attenuate(
-            node.token,
-            to=f"agent://pocketchange/{child_id}",
-            grant=Grant(tools=("pay",), budget_paise=node.budget_paise, expires=expires,
-                        payees=(node.supplier,) if node.supplier else None,
-                        holder=holder.public(key)),
-            context=f"sole payer for {node.id}: the task did not divide",
-            signer=node.key,
-        )
-        child = TaskNode(
-            id=child_id, parent_id=node.id, depth=node.depth + 1,
-            description=node.description, budget_paise=node.budget_paise,
-            token=child_token, sourcing=node.sourcing, supplier=node.supplier, key=key,
-        )
-        node.children = [child]
+        sourcing, supplier = sourced(node, piece) if piece else (node.sourcing, node.supplier)
+        description = piece.description if piece else node.description
+        self._divided(node, [TaskNode(
+            f"{node.id}.1", node.id, node.depth + 1, description,
+            piece.budget_paise if piece else node.budget_paise,
+            sourcing=sourcing, supplier=supplier,
+            context=f"sole payer for {node.id}, which did not divide: {description}")])
+
+    def _divided(self, node: TaskNode, children: list[TaskNode]) -> None:
+        for child in children:
+            self._add(child, sourcing=child.sourcing, supplier=child.supplier)
+        node.children = children
+        node.state = DECOMPOSED
+        self._say_divided(node)
+
+    def _add(self, node: TaskNode, **detail: Any) -> None:
         self._nodes += 1
-        self._emit(child, events.SPAWNED, description=child.description,
-                   sourcing=child.sourcing, supplier=child.supplier)
-        self._emit(child, events.GRANTED, budget_paise=child.budget_paise,
-                   tools=["pay"], expires=expires.isoformat(),
-                   token_depth=tokens.depth_of(child_token), broker=False,
-                   note="the task did not divide; narrowed once so the mandate never pays",
-                   **_token_facts(child_token))
-        return child
+        self._by_id[node.id] = node
+        self._emit(node, events.SPAWNED, description=node.description,
+                   budget_paise=node.budget_paise, **detail)
+
+    def _say_divided(self, node: TaskNode) -> None:
+        self._emit(node, events.DECOMPOSED, children=len(node.children),
+                   allocated=sum(c.budget_paise for c in node.children))
+
+    def _check_the_rail(self) -> bool:
+        """True when the rail would take every order in this plan.
+
+        The floor and the depth cap both stop the recursion, and neither knows
+        what a payment processor will take: Razorpay refused a Rs 6,00,000 leaf
+        outright. Since the floor always sits below this cap, an oversized node
+        keeps splitting on its own - so it gets here by running out of depth, or by
+        being one item, and there is nothing left to try.
+
+        Then nothing is bought. The rail would refuse that one anyway, after its
+        siblings had been paid for, and what it takes to correct it is another run.
+        """
+        waiting = [n for n in self.root.walk() if n.state == PENDING]
+        too_big = [n for n in waiting if n.budget_paise > self.bounds.max_leaf_paise]
+        for node in too_big:
+            self.stopped.setdefault("rail limit", []).append(node.id)
+            self._refuse(
+                node, RAIL_LIMIT,
+                amount_paise=node.budget_paise, limit_paise=self.bounds.max_leaf_paise,
+                hint="raise max_depth or widen fan-out so the leaves come out smaller",
+            )
+        if not too_big:
+            return True
+        why = (f"not bought: {too_big[0].id} is above the rail's per-order limit, "
+               "so nothing in this run was paid for")
+        for node in waiting:
+            if node.state == PENDING:
+                node.state, node.refusal = REFUSED, why
+                self._emit(node, events.DENIED, reason=why)
+        return False
+
+    def _plan_lookers(self) -> None:
+        """A looker for each piece that is sourced from the open web, while there is room.
+
+        Last, so that looking never takes the place of something to buy. They used not
+        to be counted at all: a run held to 128 nodes had 202. Without one the piece is
+        bought just the same, since nothing chooses from what a looker finds.
+        """
+        if self.search is None:
+            return
+        for node in [n for n in self.root.walk() if n.state == PENDING and n.sourcing == BEST]:
+            if self._nodes < self.bounds.max_nodes:
+                self._plan_looker(node)
+            else:
+                self.stopped.setdefault(NODE_BUDGET, []).append(f"{node.id}~search")
+                self._emit(node, events.BOUND_HIT, fault=False, limit=self.bounds.max_nodes,
+                           reason="the run is full: this is bought without looking first")
+
+    def _plan_looker(self, node: TaskNode) -> TaskNode:
+        branch = self._above(node) or node
+        looker = TaskNode(
+            f"{node.id}~search", branch.id, node.depth,
+            f"look for a source for: {node.description}", 0,
+            sourcing=node.sourcing, is_helper=True,
+            context=f"sourcing for {node.id}: may look, may not spend")
+        branch.helpers.append(looker)
+        self._looks_for[node.id] = looker
+        # Flagged explicitly rather than left to be inferred from the id. A
+        # consumer matching on "ends with .search" broke silently the moment the
+        # looker became a sibling and its id gained a ~ instead of a dot.
+        self._add(looker, sourcing=node.sourcing, helper=True, sources_for=node.id)
+        return looker
 
     def _criticise(self, node: TaskNode, subtasks: list[SubTask]) -> None:
-        """Judge a decomposition before minting authority from it.
+        """Judge a decomposition before it becomes part of the plan.
 
         Placed after `_check` on purpose. The bounds are arithmetic, cheap and
         certain; a decomposition that breaks conservation is refused without
         spending a model call on it. Only a plan that is structurally sound gets
         the expensive question asked of it.
-
-        And placed before `tokens.attenuate`, because that is where authority
-        comes into existence. Judging at payment time - which is all this system
-        did until now - arrives after the tree has already been built and every
-        token handed out.
 
         What the bounds cannot see: whether the sub-tasks have anything to do
         with what the human authorised. A decomposer that drifts, or is steered,
@@ -629,6 +709,10 @@ class Funnel:
                        reason=f"critic unavailable, proceeding: {type(exc).__name__}")
             return
 
+        self.reviewed += 1
+        if not isinstance(verdict, CriticVerdict) or type(verdict.approve) is not bool:
+            # It answered, and there is no telling what. That is not a yes.
+            verdict = CriticVerdict(False, "the critic's answer could not be read")
         if verdict.approve:
             return
 
@@ -647,6 +731,109 @@ class Funnel:
         self.refusals.append((node.id, reason))
         self._emit(node, events.BOUND_HIT, reason=reason, fault=True, **detail)
 
+    # --- authority: one token at a time ------------------------------------
+
+    def split(self, node: TaskNode, subtasks: list[SubTask]) -> list[TaskNode]:
+        """Divide one node and give each child its token at once. A run does not do
+        this: it plans everything first."""
+        if not subtasks:
+            raise BoundExceeded("empty decomposition", {"node": node.id})
+        for child in self._plan_children(node, subtasks):
+            self._grant(child)
+        return node.children
+
+    def search_child(self, node: TaskNode) -> TaskNode:
+        """A looker with no money, SIBLING to the node it sources for.
+
+        Granted ("search",) and a budget of zero, so the agent that reads the
+        most hostile text in the system is, by construction, the one that cannot
+        spend. Datamarking the results is defence in depth; this is the defence.
+
+        Sibling, not child, and that word is the whole design. Attenuation is
+        monotonic: a child holds a subset of its parent. Hanging the looker off
+        the paying node therefore requires the PAYER to hold `search` before its
+        child can inherit it - which is the shopper/payer chain this project
+        already proved unsafe once, rebuilt by accident. Attenuating from the
+        parent branch instead keeps read and pay in two tokens that never meet.
+        """
+        looker = self._plan_looker(node)
+        self._grant(looker)
+        return looker
+
+    def _grant(self, node: TaskNode) -> None:
+        """Attenuate the parent's token for this node, now that it is needed.
+
+        A BRANCH holds what its subtree may need to be granted; a LEAF is narrowed
+        to exactly one capability. This is forced by monotonic attenuation, and
+        getting it wrong is subtle: a parent without `pay` cannot grant `pay`, so a
+        branch necessarily carries pay and search together. That combination is
+        exactly what must never execute. The gateway refuses whatever holds
+        `delegate`, which is policy rather than cryptography, and a branch is named
+        as a broker so that a person can see it.
+
+        A leaf does not get `delegate`. It is cryptographically unable to grow the
+        tree, which means a compromised leaf cannot manufacture accomplices - it can
+        only misspend the small budget it was handed.
+
+        A branch whose token is about to run out gets another one from its own
+        parent. Each block is an account of its own in the ledger, so a second block
+        with the same budget would be the same money twice. It carries only what has
+        not been handed on yet: the two together allow what was planned and no more,
+        except in the seconds that the first still has, and then the branch above is
+        the limit. The other way out was tokens that live longer, and a stolen one
+        is worth as much as the time it has. What this costs: withdrawing a branch's
+        first block does not withdraw its second. Nobody outside this process is
+        given a branch's token, and stopping the mandate stops all of them.
+        """
+        above = self._above(node) or self.root
+        self._ready_to_hand_on(above)
+        again = node.token is not None
+        tools = (("search",) if node.is_helper else
+                 ("delegate", "pay", "search") if node.hands_on else ("pay",))
+        budget = self._still_to_hand_on(node)
+        level = node.depth + 1 if node.is_helper else node.depth
+        expires = datetime.now(timezone.utc) + timedelta(
+            seconds=max(SHORTEST_LIFE, self.ttl_seconds // 2 ** level))
+        key = KeyPair()
+        node.token = tokens.attenuate(
+            above.token,
+            to=f"agent://pocketchange/{'broker/' if node.hands_on else ''}{node.id}",
+            # Whatever is for one supplier can pay that one and no other.
+            grant=Grant(tools=tools, budget_paise=budget, expires=expires,
+                        payees=(node.supplier,) if node.supplier else None,
+                        holder=holder.public(key)),
+            context=node.context, signer=above.key)
+        node.key = key
+        node.expires = min(expires, above.expires or expires)
+        self._emit(node, events.GRANTED, budget_paise=budget, tools=list(tools),
+                   expires=node.expires.isoformat(), token_depth=tokens.depth_of(node.token),
+                   # A branch holds `pay` and `search` in order to CONFER them, and
+                   # the gateway refuses it either. Without this flag a reader sees
+                   # the same chips on a broker and on an agent that does both.
+                   broker=node.hands_on,
+                   **({"note": "its token was running out; this is for what is left"}
+                      if again else {}),
+                   **_token_facts(node.token))
+        if node.children:
+            # Said again, because "granted" is the last thing anybody heard of it, and
+            # a console that goes by that shows a branch that never finishes.
+            self._say_divided(node)
+
+    def _ready_to_hand_on(self, node: TaskNode) -> None:
+        """A parent's token must outlast what its child is about to do."""
+        if node is self.root:
+            return                      # the person's own. Nothing here can renew it.
+        if node.expires is None or node.expires - datetime.now(timezone.utc) < ENOUGH_LEFT:
+            self._grant(node)
+
+    def _still_to_hand_on(self, node: TaskNode) -> int:
+        """What a node's next token has to cover: all of it, or what is not given out yet."""
+        if node.state == REFUSED:
+            return 0
+        if node.token is None:
+            return node.budget_paise
+        return sum(self._still_to_hand_on(child) for child in node.children)
+
     # --- running -----------------------------------------------------------
 
     def run(
@@ -654,100 +841,48 @@ class Funnel:
         decompose: Callable[[TaskNode], list[SubTask]],
         execute: Callable[[TaskNode], Any],
     ) -> "FunnelResult":
-        """Breadth-first, so the tree fills out layer by layer.
-
-        Breadth-first on purpose: it makes the live view legible (a layer appears
-        at a time rather than one deep spike), and it means the node budget is
-        spent on breadth near the root rather than exhausted inside the first
-        branch it wanders into.
-        """
-        queued: deque[TaskNode] = deque([self.root])
-        while queued:
-            node = queued.popleft()
-            splittable, why = self.can_split(node)
-
-            if not splittable:
-                self._emit(node, events.BOUND_HIT, reason=why, fault=False)
-                self._execute(node, execute)
-                continue
-
-            try:
-                subtasks = decompose(node)
-            except Exception as exc:  # noqa: BLE001 - a decomposer is untrusted
-                self._refuse(node, f"decomposition failed: {exc}")
-                continue
-
-            if not subtasks:
-                # Nothing to split into is a legitimate answer: the task is
-                # already atomic. Do it.
-                self._emit(node, events.BOUND_HIT,
-                           reason="decomposer returned no sub-tasks; task is atomic",
-                           fault=False)
-                self._execute(node, execute)
-                continue
-
-            try:
-                queued.extend(self.split(node, subtasks))
-            except BoundExceeded as exc:
-                self._refuse(node, exc.bound, **exc.detail)
-
+        """Plan, check, then pay, depth first: a branch is finished before the next
+        one is opened, so its token is needed for as short a time as possible."""
+        self.plan(decompose)
+        for node in [n for n in self.root.walk() if n.state == PENDING and not n.is_helper]:
+            self._buy(node, execute)
         return FunnelResult(root=self.root, refusals=list(self.refusals),
                             escalations=list(self.escalations),
                             critiques=list(self.critiques), unreviewed=self.unreviewed,
+                            reviewed=self.reviewed, stopped=dict(self.stopped),
+                            approvals=list(self.approvals),
                             nodes=self._nodes, bounds=self.bounds)
 
-    def _execute(self, node: TaskNode, execute: Callable[[TaskNode], Any]) -> None:
-        # A leaf the rail will not accept.
-        #
-        # The floor and the depth cap both stop the recursion, and neither knows
-        # what a payment processor will take: Razorpay refused a Rs 6,00,000 leaf
-        # outright. Since the floor always sits below this cap, an oversized node
-        # keeps splitting on its own - so the only way to arrive here is to run
-        # out of depth first, and at that point there is nothing left to try.
-        #
-        # Refuse rather than attempt it. The rail would reject it anyway, but a
-        # step later, after siblings have already paid: a half-executed tree that
-        # announces the problem only once money has moved.
-        if node.budget_paise > self.bounds.max_leaf_paise:
-            self._refuse(
-                node, "above the rail's per-order limit",
-                amount_paise=node.budget_paise, limit_paise=self.bounds.max_leaf_paise,
-                hint="raise max_depth or widen fan-out so the leaves come out smaller",
-            )
-            return
-
-        # The root holds the mandate. It delegates; it does not spend.
-        if node.parent_id is None and not node.children:
-            node.state = DECOMPOSED
-            self._emit(node, events.DECOMPOSED, children=1,
-                       allocated=node.budget_paise,
-                       reason="task did not divide; narrowed once before paying")
-            self._execute(self.sole_payer(node), execute)
-            return
-
-        if node.sourcing == BEST and self.search is not None:
-            looker = self.search_child(node)
-            self._emit(looker, events.SEARCHING, query=node.description)
-            try:
-                looker.result = self.search(looker)
-            except Exception as exc:  # noqa: BLE001 - the web is not ours
-                looker.state = REFUSED
-                looker.refusal = str(exc)
-                self._emit(looker, events.DENIED, reason=str(exc))
-            else:
-                looker.state = EXECUTED
-                self._emit(looker, events.SETTLED,
-                           result=f"{len(looker.result or [])} results")
-            self._parent_of(node).helpers.append(looker)
-
-        self._emit(node, events.PAYING, amount_paise=node.budget_paise,
-                   sourcing=node.sourcing, supplier=node.supplier)
+    def _look(self, looker: TaskNode) -> None:
+        """What it finds is kept and not used. A search that failed says that it failed:
+        "0 results" would say that somebody looked."""
         try:
+            self._grant(looker)
+            self._emit(looker, events.SEARCHING, query=looker.description)
+            looker.result = self.search(looker)
+            found = len(looker.result or [])
+        except Exception as exc:  # noqa: BLE001 - the web is not ours
+            looker.state = REFUSED
+            looker.refusal = f"the search failed: {exc}"
+            self._emit(looker, events.DENIED, reason=looker.refusal)
+            return
+        looker.state = EXECUTED
+        self._emit(looker, events.SETTLED, result=f"{found} results")
+
+    def _buy(self, node: TaskNode, execute: Callable[[TaskNode], Any]) -> None:
+        if node.id in self._looks_for:
+            self._look(self._looks_for[node.id])      # before its token, whose time is short
+        try:
+            self._grant(node)
+            self._emit(node, events.PAYING, amount_paise=node.budget_paise,
+                       sourcing=node.sourcing, supplier=node.supplier)
             node.result = execute(node)
         except Escalated as exc:
             node.state = ESCALATED
             node.refusal = str(exc)
             self.escalations.append((node.id, str(exc)))
+            if exc.approval_id:
+                self.approvals.append(exc.approval_id)
             self._emit(node, events.ESCALATED, reason=str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - the rail and the gateway both refuse
@@ -780,6 +915,11 @@ class FunnelResult:
     # How many plans the critic never answered about. Not a fault, and not a
     # review either.
     unreviewed: int = 0
+    reviewed: int = 0                    # and how many it did, the refused ones included
+    # Each bound that stopped something, and the nodes it stopped.
+    stopped: dict[str, list[str]] = field(default_factory=dict)
+    # The questions a person has to answer before the rest of this is paid.
+    approvals: list[str] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
@@ -799,6 +939,27 @@ class FunnelResult:
     def executed(self) -> list[TaskNode]:
         return [n for n in self.root.walk()
                 if n.state == EXECUTED and not n.is_helper]
+
+    @property
+    def not_bought(self) -> list[TaskNode]:
+        """Every piece that was planned and not paid for. `refusal` says why.
+
+        A branch that was refused is one piece here: what it would have been split
+        into was never worked out.
+        """
+        return [n for n in self.leaves if n.state != EXECUTED]
+
+    def orders(self) -> str:
+        """How many payments were made, and on how many mandates.
+
+        A count alone reads as a history. Thirty-four orders from one mandate are one
+        person's decision, not thirty-four.
+        """
+        made = self.executed
+        if len(made) < 2:
+            return f"{len(made)} order{'' if made else 's'}"
+        mandates = len({tokens.mandate_id(n.token) for n in made})
+        return f"{len(made)} orders from {mandates} mandate{'' if mandates == 1 else 's'}"
 
     def committed_paise(self) -> int:
         return sum(n.budget_paise for n in self.executed)

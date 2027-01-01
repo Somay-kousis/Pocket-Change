@@ -68,7 +68,7 @@ def test_a_hundred_node_tree_with_no_model_calls():
 
 
 def test_every_child_token_is_one_block_deeper_than_its_parent():
-    f, _ = make(bounds=funnel.Bounds(max_nodes=200))
+    f, _ = make(bounds=funnel.Bounds(max_nodes=500))
     result = f.run(even_split(2), noop_execute)
     by_id = {n.id: n for n in result.root.walk()}
     for node in result.root.walk():
@@ -79,7 +79,7 @@ def test_every_child_token_is_one_block_deeper_than_its_parent():
 
 def test_the_whole_tree_shares_one_mandate_id():
     """One budget pool covers 121 nodes exactly as it covers two."""
-    f, _ = make(bounds=funnel.Bounds(max_nodes=200))
+    f, _ = make(bounds=funnel.Bounds(max_nodes=500))
     result = f.run(even_split(3), noop_execute)
     ids = {tokens.mandate_id(n.token) for n in result.root.walk()}
     assert len(ids) == 1
