@@ -97,7 +97,7 @@ def test_every_extra_a_page_asks_for_exists(page):
 
 # --- the wheel itself ----------------------------------------------------------
 #
-# These two fetch packages, so they are left out of an ordinary run, which is
+# These fetch packages, so they are left out of an ordinary run, which is
 # offline. CI asks for them by name: pytest -m online.
 
 
@@ -126,17 +126,25 @@ def test_the_wheel_holds_every_module_and_nothing_else(elsewhere):
 def test_an_installed_gateway_starts_and_answers(elsewhere):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        url = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        port = str(probe.getsockname()[1])
+    # -I: nothing is taken from this checkout by way of a folder or a variable.
     gateway = subprocess.Popen(
-        [elsewhere / "env" / "bin" / "pocketchange", "--url", url, "serve"], cwd=elsewhere,
-        env={"HOME": str(elsewhere), "POCKETCHANGE_EPHEMERAL_KEYS": "1"},
+        [elsewhere / "env" / "bin" / "python", "-I", "-m", "uvicorn", "pocketchange.gateway:app",
+         "--port", port], cwd=elsewhere, env={"POCKETCHANGE_EPHEMERAL_KEYS": "1"},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        facts = _answer(f"{url}/facts", gateway)
+        facts = _answer(f"http://127.0.0.1:{port}/facts", gateway)
     finally:
         gateway.kill()
     assert facts["rail"] == "fake"
     assert facts["sok"]["total"], "read from eval, which was not there"
+
+
+@pytest.mark.online
+def test_the_command_is_installed_and_runs(elsewhere):
+    done = subprocess.run([elsewhere / "env" / "bin" / "pocketchange", "vectors"], cwd=elsewhere,
+                          env={}, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
 
 
 def _answer(url: str, server: subprocess.Popen) -> dict:
