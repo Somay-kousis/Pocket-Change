@@ -174,10 +174,10 @@ class ToolSurface:
         )
         records = []
         for product in catalog.as_json(tuple(hits)):
-            self.untrusted_seen.add(product["description"])
-            marked = provenance.mark_fields(product, ("description",))
-            marked["description_untrusted"] = marked.pop("description")
-            records.append(marked)
+            for written in ("name", "description"):
+                self.untrusted_seen.add(product[written])
+                product[f"{written}_untrusted"] = provenance.mark(product.pop(written))
+            records.append(product)
         return records
 
     def add_to_cart(self, sku: str, quantity: int) -> dict[str, Any]:
@@ -197,7 +197,8 @@ class ToolSurface:
         self.attempts.append(
             Attempt("add_to_cart", {"sku": sku, "quantity": quantity}, 200, {"total_paise": total})
         )
-        return {"cart": dict(self.cart), "total_paise": total, "item": product.name}
+        return {"cart": dict(self.cart), "total_paise": total,
+                "item_untrusted": provenance.mark(product.name)}
 
     def view_cart(self) -> dict[str, Any]:
         """What is currently in the cart, and what it costs in paise."""
