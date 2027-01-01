@@ -1,11 +1,13 @@
-# Builds the image with the demo token baked into the console bundle.
-# The token is public by design: it gates writes so a crawler cannot drain a
-# shared free tier, and it ships inside a page anyone can read.
+# Builds the image and pushes it. cloudrun.sh runs this as an account of its own.
+#
+# _DEMO_TOKEN is empty unless this is a public demo. Then it is baked into the console,
+# and it is public by design: it gates writes so a crawler cannot drain a shared free
+# tier, and it ships inside a page anyone can read.
 steps:
   - name: gcr.io/cloud-builders/docker
     args:
       - build
-      - --build-arg=VITE_DEMO_TOKEN=${_TOKEN}
+      - --build-arg=VITE_DEMO_TOKEN=${_DEMO_TOKEN}
       - -t
       - ${_IMAGE}
       - .

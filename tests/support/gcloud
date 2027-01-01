@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# A pretend gcloud for tests/test_deploy.py. It remembers what it is given in $CLOUD,
+# writes every call down, and refuses what the documentation says the real one would.
+# Nobody has compared the two: no test here talks to Google.
+#
+#   REFUSE=text     every call with that in it is refused
+#   SLOW=number     a new account is not known to anybody for that many calls
+
+set -u
+cd "$CLOUD" || exit 1
+printf '%s\n' "$*" >> calls
+
+no() { echo "ERROR: (gcloud) $*" >&2; exit 1; }
+flag() {
+  local name="$1" given; shift
+  for given in "$@"; do
+    case "$given" in --"$name"=*) printf '%s' "${given#*=}"; return ;; esac
+  done
+}
+[ -z "${REFUSE:-}" ] || case "$*" in *"$REFUSE"*) no "PERMISSION_DENIED: $REFUSE" ;; esac
+
+bind() {                                 # what, and then the arguments of the call
+  local what="$1" who role; shift
+  who="$(flag member "$@")"; role="$(flag role "$@")"
+  if [ -s slow ]; then
+    sed -i.was 1d slow
+    no "INVALID_ARGUMENT: Service account ${who#*:} does not exist."
+  fi
+  [ -f "account.${who#*:}" ] || no "INVALID_ARGUMENT: Service account ${who#*:} does not exist."
+  echo "${who#*:} $role $what" >> grants
+  echo "Updated IAM policy for [$what]." >&2
+}
+
+case "$*" in
+  "projects describe "*) echo 123456789012 ;;
+  "auth print-access-token") echo pretend-access-token ;;
+  "services enable "*) ;;
+  "projects add-iam-policy-binding "*) bind project "$@" ;;
+
+  "iam service-accounts describe "*) [ -f "account.$4" ] || no NOT_FOUND ;;
+  "iam service-accounts create "*)
+    touch "account.$4@$(flag project "$@").iam.gserviceaccount.com"
+    for ((i = 0; i < ${SLOW:-0}; i++)); do echo wait >> slow; done ;;
+
+  "firestore databases describe "*) [ -f database ] || no NOT_FOUND ;;
+  "firestore databases create "*) touch database ;;
+
+  "secrets describe "*) [ -f "secret.$3" ] || no NOT_FOUND ;;
+  "secrets create "*)
+    [ ! -f "secret.$3" ] || no ALREADY_EXISTS
+    cat > "secret.$3"; echo x > "versions.$3" ;;
+  "secrets versions add "*) cat > "secret.$4"; echo x >> "versions.$4" ;;
+  "secrets versions access latest "*) cat "secret.$(flag secret "$@")" ;;
+  "secrets versions describe latest "*)
+    name="$(flag secret "$@")"
+    echo "projects/1/secrets/$name/versions/$(grep -c x "versions.$name")" ;;
+  "secrets add-iam-policy-binding "*) bind "secret.$3" "$@" ;;
+
+  "artifacts repositories describe "*) [ -f "repository.$4" ] || no NOT_FOUND ;;
+  "artifacts repositories create "*) touch "repository.$4" ;;
+  "artifacts repositories add-iam-policy-binding "*) bind "repository.$4" "$@" ;;
+  "storage buckets describe "*) [ -f "bucket.${4#gs://}" ] || no NOT_FOUND ;;
+  "storage buckets create "*) touch "bucket.${4#gs://}" ;;
+  "storage buckets add-iam-policy-binding "*) bind "bucket.${4#gs://}" "$@" ;;
+
+  "builds submit "*) cat > build ;;
+  "artifacts docker images describe "*)
+    printf '%s@sha256:%064d\n' "${5%:*}" 7 ;;
+
+  "run services describe "*)
+    [ -f serving ] || no NOT_FOUND
+    case "$*" in *url*) echo https://pocket-change.example ;; *) cat serving ;; esac ;;
+  "run deploy "*)
+    who="$(flag service-account "$@")"
+    for pair in $(flag set-secrets "$@" | tr , ' '); do
+      name="${pair#*=}"
+      [ -f "secret.${name%:*}" ] || no "Secret ${name%:*} was not found"
+      [ "${name#*:}" -le "$(grep -c x "versions.${name%:*}")" ] || no "no such version: $name"
+      grep -q "^$who roles/secretmanager.secretAccessor secret.${name%:*}$" grants \
+        || no "Permission denied on secret ${name%:*} for Revision service account $who"
+    done
+    echo x >> revisions; latest="$3-$(grep -c x revisions)"; echo "$latest" > latest
+    case "$*" in
+      *--no-traffic*) [ -f serving ] || no "--no-traffic not supported for a new service" ;;
+      *) echo "$latest" > serving ;;
+    esac ;;
+  "run services update "*"--scaling="*) flag scaling "$@" > instances ;;
+  "run services update-traffic "*--to-latest*) cat latest > serving ;;
+  "run revisions delete "*)
+    for kept in "$(cat serving)" "$(cat latest)"; do
+      [ "$4" != "$kept" ] || no "$4 is the latest, or is serving traffic"
+    done ;;
+
+  *) no "the pretend one does not know: $*" ;;
+esac

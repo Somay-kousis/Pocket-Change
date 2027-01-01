@@ -1,0 +1,89 @@
+# A tag makes a release: the wheel, a list of what it brings with it, and a signed
+# statement that this workflow built it from this commit. It is not put on PyPI.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    # GitHub reads this from the tagged commit and never from a disk, which is what the
+    # ignored finding is about. actionlint does not know the newer way to write it yet.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  build:
+    name: build
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          python-version: "3.12"
+          enable-cache: false            # nothing another run left behind goes into a release
+      - name: The tag is the version in pyproject.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: test "$TAG" = "v$(uv version --short)"
+      - run: uv build --wheel
+      - name: What it brings with it
+        run: |
+          uv export --quiet --locked --extra gcp --extra agent --extra mcp --extra trace \
+            --format cyclonedx1.5 -o dist/pocketchange.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    # A job of its own, so that what may write to this repository runs none of its code.
+    name: attest and publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write                    # the release
+      id-token: write                    # who is signing
+      attestations: write                # what was signed
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.whl
+          sbom-path: dist/pocketchange.cdx.json
+      - name: Publish it complete, because it may be locked from then on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --draft --verify-tag --title "$TAG" --notes \
+          "What changed: https://github.com/$GH_REPO/blob/$TAG/CHANGELOG.md
+
+          To check that a file here was built by this repository:
+          gh attestation verify FILE --repo $GH_REPO"
+          gh release edit "$TAG" --draft=false
