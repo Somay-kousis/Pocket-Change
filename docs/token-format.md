@@ -123,7 +123,7 @@ in `GET /status`. Take it from somewhere you trust, once.
 ## How it travels
 
 `X-AIP-Token: <token>`, or `Authorization: AIP <token>`, or `aip_token` in the body. At most
-16,384 characters. A mandate is about 650, and each delegation adds about 300, or 600 when it
+16,384 characters. A mandate is about 700 to 900, and each delegation adds 300 to 500, or 600 when it
 is signed.
 
 ## Differences from AIP

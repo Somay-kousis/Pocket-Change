@@ -158,7 +158,7 @@ class AuditLog:
         self._tree = av.Tree()
         for line in self.lines():
             self._tree.add(av.leaf_hash(line))
-        self._note = ""
+        self._note, self._failed = "", False
         self._looked, self._held = float("-inf"), True          # see intact()
         self.verify()
         if records is not None:
@@ -211,6 +211,7 @@ class AuditLog:
             )
             entry = replace(draft, entry_hash=draft.compute_hash())
             if self._records is not None:
+                self._failed = True
                 try:
                     create(self._records, self.KIND, f"{entry.seq:012d}", entry.as_dict())
                 except RecordExists as exc:
@@ -220,6 +221,7 @@ class AuditLog:
                         f"entry {entry.seq} was written by another process") from exc
                 except StoreUnavailable as exc:
                     raise AuditUnavailable(str(exc)) from exc
+            self._failed = False
             self._entries.append(entry)
             self._tree.add(av.leaf_hash(entry.line()))
             self._note = ""
@@ -234,6 +236,25 @@ class AuditLog:
         if self.listener is not None:
             self.listener(entry)
         return entry
+
+    def check(self) -> None:
+        """Can the next entry be written? Raises AuditUnavailable if not.
+
+        A payment is written down after it is made, when it is too late to say no. So this
+        is asked before. Another gateway on the same store has moved the end of the log,
+        and everything this one writes from then on is refused.
+        """
+        if self._records is None:
+            return
+        if self._failed:
+            self.append(mandate_id="gateway", actor="gateway", tool="audit",
+                        decision=Decision.ALLOWED, reason="writing works again")
+        try:
+            taken = self._records.get(self.KIND, f"{len(self._entries):012d}")
+        except StoreUnavailable as exc:
+            raise AuditUnavailable(str(exc)) from exc
+        if taken is not None and len(self) <= taken["seq"]:
+            raise AuditUnavailable(f"entry {taken['seq']} was written by another process")
 
     def _signed(self) -> str:
         if not self._note:

@@ -151,8 +151,8 @@ GUARDS = [
     Guard("not-a-number is under every limit",
           "if type(amount) is not int:", "if False:", "tests/test_ledger_contract.py"),
     Guard("a delegated budget is checked and never used up",
-          "return running.state.ledger.reserve(mid, amount, key, exclusive=True, envelopes=envelopes)",
-          "return running.state.ledger.reserve(mid, amount, key, exclusive=True)",
+          "mid, amount, key, exclusive=True, envelopes=envelopes)",
+          "mid, amount, key, exclusive=True)",
           "tests/attacks tests/test_gateway.py"),
     Guard("a late copy of a paid request is charged again",
           '''    if prior.settled:
@@ -206,6 +206,14 @@ GUARDS = [
           "tests/test_rail_outcomes.py tests/test_settlement.py"),
     Guard("two people approve one payment and it is charged twice",
           "books.ledger.begin_charge(payment.reservation_id)", "pass", "tests/test_settlement.py"),
+    Guard("budget is given back while it is being spent",
+          """            books.ledger.begin_charge(hold.id)
+""", """            pass
+""", "tests/test_between_two_steps.py"),
+    Guard("payments go on with nowhere to write them down",
+          "    books.audit.check()\n", "    pass\n", "tests/test_between_two_steps.py"),
+    Guard("leaving the name out pays twice while the first one is open",
+          "if same is not None:", "if False:", "tests/test_between_two_steps.py"),
     Guard("an open question is closed because the rail was slow to find it",
           "if payment.empty >= EMPTY_ANSWERS and age >= GIVE_UP_AFTER:",
           "if payment.empty:", "tests/test_settlement.py"),

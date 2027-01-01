@@ -70,7 +70,7 @@ class State:
         self.audit = AuditLog(
             self.records if stores.durable else None,
             AuditKey(keys.audit_seed(), os.environ.get("POCKETCHANGE_AUDIT_ORIGIN", "").strip()))
-        self.audit.listener = notify.from_env()
+        self.audit.listener = notify.from_env(lambda: len(self.approvals.pending()))
         self.rail = from_env()
         self.monitor = monitor_from_env()
         self.intents = Intents(self.records)

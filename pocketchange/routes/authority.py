@@ -209,7 +209,7 @@ def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
         else:
             require_operator(request, tool="revoke", mandate_id=target.mandate_id,
                              context=req.reason)
-            by = "operator"
+            by = who_decided(request, "operator")
         mandate_id = target.mandate_id
     else:
         require_operator(request, tool="revoke", context=req.reason)
@@ -218,7 +218,7 @@ def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
             running.state.ledger.state(mandate_id)
         except UnknownMandate as exc:
             raise HTTPException(404, str(exc)) from exc
-        by = "operator"
+        by = who_decided(request, "operator")
     return stop(block_id, mandate_id=mandate_id, by=by, reason=req.reason)
 
 

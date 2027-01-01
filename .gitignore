@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 .keys/
+*.token
+*.key
 service-account*.json
 *.db
 *.db-shm

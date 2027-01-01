@@ -14,14 +14,15 @@ person. `--to` is the list of suppliers that may be paid. Without it, anybody ma
 
 ## An agent that speaks MCP
 
-Claude, and most others. Install the extra (`pip install 'pocketchange[mcp]'`) and add this to
-the client's list of servers:
+Claude, and most others. Install the extra in the checkout (`pip install -e ".[mcp]"`; the package
+is not on PyPI, so take nothing by that name from there) and add this to the client's list of
+servers:
 
 ```json
 {
   "mcpServers": {
     "pocket-change": {
-      "command": "pocketchange",
+      "command": "/full/path/to/Pocket-Change/.venv/bin/pocketchange",
       "args": ["mcp"],
       "env": {"POCKETCHANGE_TOKEN_FILE": "/full/path/to/studio.token"}
     }
@@ -29,8 +30,12 @@ the client's list of servers:
 }
 ```
 
-It gets two tools, `pay` and `what_is_left`. The token stays in that process. The model never
-sees it, so it cannot repeat it to anybody.
+It gets two tools, `pay` and `what_is_left`. The token stays in that process and
+out of the conversation.
+
+That holds for an agent that can only use its tools. One that can run commands or read files as
+your user can read the token, and the operator's credential in `.keys/` as well, and sign itself
+another limit. Then run the gateway as another user, in its container, or on another machine.
 
 ## Python
 
@@ -41,13 +46,14 @@ purse = Purse("http://localhost:8080", open("studio.token").read().strip())
 done = purse.pay(45_000, {"A4 paper": 3}, to="Apex Traders", why="three reams for the studio")
 ```
 
-Money is in paise: `45_000` is ₹450. `done.status` is one of four things, and an agent should do
+Money is in paise: `45_000` is ₹450. `done.status` is one of five things, and an agent should do
 something different about each:
 
 | | What happened | What to do |
 |---|---|---|
-| `paid` | There is an order. `done.again` says it was last time's | Go on |
+| `paid` | There is an order. `done.again` says it was last time's. `done.paid_paise` can be less than you asked for, when the judge thought less was right | Go on |
 | `refused` | The same request gets the same answer | Ask for something else, or stop |
+| `not_now` | Nothing was done. Everything is stopped, it is too busy, or it cannot be reached | Send the same again later |
 | `waiting` | A person has to look at it | Say so, and leave it alone |
 | `not_known` | It may have been paid | Send exactly the same again. It is not paid twice |
 
@@ -60,8 +66,13 @@ curl localhost:8080/pay -H "X-AIP-Token: $(cat studio.token)" -H "Content-Type: 
   -d '{"amount_paise": 45000, "cart": {"A4 paper": 3}, "counterparty": "Apex Traders", "context": "three reams"}'
 ```
 
-200 is paid, 202 is waiting for a person, 504 is not known, and the rest is refused, with the
-reason in `detail.denied`.
+200 is paid, for `amount_paise`. 202 is waiting for a person, and so is a 409 whose `detail.status`
+says `pending_approval`. 504 is not known. 429 and 503 are not now. A 422 is a request we could
+not read, and `detail` is a list of what is wrong with it. The rest is refused, with the reason in
+`detail.denied`.
+
+To buy the same thing twice on purpose, send `"repurchase": true` with it. A person is asked. The
+Python client and the MCP server do not offer that.
 
 ## So that a copy of the token is no use
 

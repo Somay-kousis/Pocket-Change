@@ -309,3 +309,28 @@ def test_a_credential_short_enough_to_guess_is_not_one(gw, stranger, monkeypatch
 def test_an_operator_credential_in_the_headers_still_works_everywhere(gw):
     client = TestClient(gateway.app, headers=OPERATOR_HEADERS)
     assert client.get("/audit").status_code == 200
+
+
+def test_a_cookie_does_not_buy_the_next_cookie(gw):
+    """A session ends after eight hours. Whoever had a copy of one could keep renewing it,
+    past that and past the owner signing out."""
+    browser = TestClient(gateway.app)
+    assert browser.post("/session", headers=OPERATOR_HEADERS).status_code == 200
+    again = browser.post("/session", headers={"X-Console": "1"})
+    assert again.status_code == 401 and "set-cookie" not in again.headers
+
+
+def test_a_wrong_credential_is_written_down_here_as_everywhere(gw):
+    before = len(gw.state.audit)
+    assert gw.agent.get("/session", headers={"X-Operator-Token": "x" * 30}).status_code == 401
+    assert len(gw.state.audit) == before + 1
+    assert gw.agent.get("/session").status_code == 200 and len(gw.state.audit) == before + 1
+
+
+def test_who_stopped_it_is_named(gw, monkeypatch):
+    monkeypatch.setenv("POCKETCHANGE_OPERATORS", f"asha:{access.hash_credential('a' * 24)}")
+    m = gw.mandate()
+    r = gw.agent.post("/revoke", headers={"X-Operator-Token": "a" * 24},
+                      json={"mandate_id": m["mandate_id"], "reason": "x"})
+    assert r.status_code == 200
+    assert gw.state.audit.entries()[-1].actor == "asha"

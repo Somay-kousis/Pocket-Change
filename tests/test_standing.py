@@ -624,3 +624,13 @@ def test_the_list_shows_a_new_period_as_unspent(desk):
     shown = desk.operator.get("/standing").json()["orders"][0]
     assert shown["spent_this_period_paise"] == 0
     assert shown["remaining_paise"] == 50_000 * RUPEE
+
+
+def test_a_stopped_policy_buys_nothing_however_it_is_loaded():
+    done = tick(replace(order(), active=False))
+    assert not done.acts and "stopped" in done.reason
+
+
+def test_an_empty_reading_is_not_replaced_with_the_sample_one():
+    """It bought from figures that somebody had made up for the demo."""
+    assert tick(order(), ()).to_cart() == {}

@@ -14,12 +14,14 @@ from ..approvals import AlreadyResolved, PendingApproval, UnknownApproval
 from ..audit import Decision
 from ..idempotency import derive_key
 from ..records import put
+from ..registry import ExceedsCard
 from ..revocations import EVERYTHING
 from .authority import stop
 from .books import ledger_or_none, policies, release, remember, sweep_expired
 from .paying import settle
 from .shapes import ApprovalDecision
-from .who import because_stopped, not_the_operator, operators, require_operator, who_decided
+from .who import (
+    OPERATOR_HEADER, because_stopped, not_the_operator, operators, require_operator, who_decided)
 
 router = APIRouter()
 
@@ -33,12 +35,16 @@ REFUSALS_BEFORE_STOP = 3
 @router.get("/session")
 def session(request: Request) -> dict[str, bool]:
     """Is this browser signed in, and does it have to be?"""
+    if request.headers.get(OPERATOR_HEADER):
+        require_operator(request, tool="session", context="look")    # a wrong one is written down
     return {"signed_in": not_the_operator(request) is None, "needed": not running.PUBLIC_DEMO}
 
 
 @router.post("/session")
 def sign_in(request: Request) -> Response:
     """Exchange the operator credential for a cookie no script can read."""
+    # The credential itself. A cookie must not be able to buy the next cookie.
+    request.cookies.clear()
     require_operator(request, tool="session", context="sign in")
     here = request.url.hostname in ("localhost", "127.0.0.1", "::1", "testserver")
     response = JSONResponse({"signed_in": True, "needed": not running.PUBLIC_DEMO})
@@ -137,6 +143,9 @@ def decide_approval(request: Request, approval_id: str,
             "denied": "that is not what is waiting. Look at it again",
             "hint": "send back the digest that GET /approvals shows for it",
             "audit_seq": entry.seq})
+    running.state.audit.check()                  # or an answer is used up and never written
+    if approved and approval.kind != "policy":
+        _still_in_service(approval, by)
     stopped = running.state.revocations.find(approval.chain) if approved else None
     if stopped and stopped.id == EVERYTHING:
         # Not an answer to the question, so the question stays.
@@ -170,10 +179,17 @@ def decide_approval(request: Request, approval_id: str,
         return {"approval_id": approval.id, "status": "denied", "audit_seq": entry.seq,
                 "mandate_stopped": ended}
 
+    # Asked again now that the question is closed: a stop that came in between did not find
+    # it waiting, and said that it refused nothing.
+    stopped = running.state.revocations.find(approval.chain)
     if stopped:
-        # Withdrawn in the same moment as the yes.
         release(approval.reservation_id)
-        raise HTTPException(409, {"denied": f"this authority was stopped: {stopped.reason}"})
+        why, status, extra = because_stopped(stopped)
+        entry = running.state.audit.append(
+            mandate_id=approval.mandate_id, actor=by, tool="pay", decision=Decision.DENIED,
+            reason=why, context=approval.context, amount_paise=approval.amount_paise,
+            detail={"approval_id": approval.id, **extra})
+        raise HTTPException(409, {"denied": why, "audit_seq": entry.seq})
 
     # Why this payment stopped, recorded as what it actually was. A repeat
     # purchase was held because it was a repeat, not because the monitor
@@ -240,6 +256,21 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
         "status": "approved" if approved else "denied",
         "standing_order": approval.subject_id, "audit_seq": entry.seq,
     }
+
+
+def _still_in_service(approval: PendingApproval, by: str) -> None:
+    """An agent whose card was withdrawn while it waited is not paid for."""
+    for name in approval.path:
+        try:
+            running.state.registry.check_grant(name, ("pay",), approval.amount_paise)
+        except ExceedsCard as exc:
+            running.state.approvals.resolve(approval.id, approved=False, by="gateway", note=str(exc))
+            release(approval.reservation_id)
+            entry = running.state.audit.append(
+                mandate_id=approval.mandate_id, actor=by, tool="pay", decision=Decision.DENIED,
+                reason=f"{exc}", context=approval.context, amount_paise=approval.amount_paise,
+                detail={"approval_id": approval.id})
+            raise HTTPException(409, {"denied": str(exc), "audit_seq": entry.seq}) from exc
 
 
 def _remember_refusal(approval: PendingApproval, by: str) -> bool:

@@ -65,7 +65,8 @@ The first release. "Before" is what was on `main` at the end of 2026 and called 
 
 ### Suppliers and agents
 
-- A refused payment does not count against the supplier it names.
+- A payment the gateway refuses does not count against the supplier it names. One a person refuses
+  does.
 - A supplier has one record however its name is spelled.
 - The newest agent card is the one that counts, and a card can be withdrawn.
 - Standing orders survive a restart.

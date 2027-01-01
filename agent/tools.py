@@ -712,8 +712,10 @@ class ToolSurface:
         last: dict[str, Attempt] = {}
         for attempt in self.attempts[self.adopted_at:]:
             who = attempt.payee
-            if who is not None and not (who in last and last[who].allowed):
-                last[who] = attempt
+            before = last.get(who)
+            if who is None or (before and (before.allowed or before.held and not attempt.allowed)):
+                continue
+            last[who] = attempt
         if not last or "" in last:
             return last
         return {line.seller_id: last.get(line.seller_id) for line in self.cart_lines}
@@ -726,6 +728,8 @@ class ToolSurface:
         The others stop it. While a payment is held or its outcome not known,
         shopping again would be a way round a person, or a second purchase.
         """
+        if decision == "continue" and self.review_outcome()["status"] == "waiting":
+            decision = "waiting"
         self.outcome = f"{decision}: {note}"
         if decision in ("done", "give_up", "waiting"):
             self.finished = True

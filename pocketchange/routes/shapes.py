@@ -235,6 +235,14 @@ class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task: str = Field(min_length=1, max_length=intake.MAX_TASK_CHARS)
+
+    @field_validator("task")
+    @classmethod
+    def _says_something(cls, task: str) -> str:
+        if not any(c.isalnum() for c in task):
+            raise ValueError("a task has to say what to buy")
+        return task
+
     budget_paise: StrictInt = Field(gt=0, le=MAX_RUN_PAISE)
     max_depth: int = Field(default=8, ge=1, le=8)
     fan_out: int = Field(default=3, ge=2, le=6)

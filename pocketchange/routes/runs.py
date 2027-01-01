@@ -339,7 +339,13 @@ def start_run(req: RunRequest) -> dict[str, Any]:
 
     def drive() -> None:
         try:
-            _write_down_run(mid, req.task, run.run(decompose, execute))
+            result = run.run(decompose, execute)
+            try:
+                _write_down_run(mid, req.task, result)
+            except Exception as exc:  # noqa: BLE001
+                events.bus.emit("root", events.BOUND_HIT, depth=0, fault=True, run_id=mid,
+                                reason=f"{result.orders()} made, and the run's own entry could "
+                                       f"not be written: {type(exc).__name__}")
         except Exception as exc:  # noqa: BLE001 - a thread that dies silently is worse
             events.bus.emit("root", events.DENIED, depth=0, run_id=mid,
                             reason=f"run failed: {exc}")
@@ -486,7 +492,7 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     })
     leaf = _Leaf(node.token, getattr(node, "key", None), {
         "amount_paise": node.budget_paise,
-        "cart": {"node": node.id, "for": node.description},
+        "cart": {"node": node.id, "for": node.description[:500]},
         "context": f"leaf of the funnel: {node.description}",
         # Named only when the task actually names one. A `catalogue` leaf has no
         # counterparty to speak of, and inventing one would put fiction into the

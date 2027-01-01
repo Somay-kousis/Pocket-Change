@@ -23,6 +23,7 @@ Two rules carry it.
 
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,8 @@ from .ledger import (
     UnknownReservation)
 from .razorpay_client import Order, PaymentError, PaymentRail, PaymentUnknown, receipt_for
 from .records import Records, StoreUnavailable, delete, put
+
+log = logging.getLogger("pocketchange")
 
 NOTES = "payments"
 
@@ -110,6 +113,8 @@ class Payment:
 
 def charge(books: Books, payment: Payment) -> dict[str, Any]:
     """Ask the rail, once. Returns the receipt, or raises Refused or Unsettled."""
+    # Before anything is asked: with nowhere to write it down, nothing is paid.
+    books.audit.check()
     payment = _dated(payment)
     put(books.records, NOTES, payment.reservation_id, asdict(payment))
     try:
@@ -182,7 +187,10 @@ def _resume(books: Books, hold: Reservation, ask_again: bool, look_now: bool) ->
     if receipt is not None:
         # Paid and written down. Only the ledger is behind.
         if not hold.settled:
-            books.ledger.commit(hold.id, order_id=receipt.result["order_id"])
+            try:
+                books.ledger.commit(hold.id, order_id=receipt.result["order_id"])
+            except UnknownReservation:
+                pass                             # whoever made it got here first
         delete(books.records, NOTES, hold.id)
         return "settled"
     if hold.settled:
@@ -193,6 +201,15 @@ def _resume(books: Books, hold: Reservation, ask_again: bool, look_now: bool) ->
     age = now() - datetime.fromisoformat(payment.started_at)
     if hold.phase == HELD:
         if age < ABANDONED_AFTER:
+            return "running"
+        try:
+            # Taken the way a payment takes it, so that only one of the two gets it. Looked
+            # at and then let go, it could be in the middle of being charged by now, and
+            # the order would stand with no budget behind it.
+            books.ledger.begin_charge(hold.id)
+        except LedgerUnavailable:
+            raise
+        except LedgerError:
             return "running"
         _give_back(books, payment, "held for a payment that was never made")
         return "released"
@@ -251,7 +268,12 @@ def recover(books: Books, *, look_now: bool = False) -> dict[str, int]:
             else:
                 delete(books.records, NOTES, key)
     for hold in holds.values():
-        counts[resume(books, hold, look_now=look_now)] += 1
+        try:
+            counts[resume(books, hold, look_now=look_now)] += 1
+        except (LedgerUnavailable, StoreUnavailable):
+            raise
+        except Exception:  # noqa: BLE001 - one of them may not keep the rest waiting
+            log.exception("hold %s could not be looked into", hold.id[:12])
     return counts
 
 
@@ -292,7 +314,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
         if "ledger" not in extra:
             delete(books.records, NOTES, payment.reservation_id)
     except (AuditUnavailable, StoreUnavailable):
-        pass                                     # the note stays, and so does the work
+        return result                            # the note stays, and so does the work
 
     # Recorded only for money that actually cleared. A reservation that was
     # released, or a payment the rail refused, is not a dealing with anybody.

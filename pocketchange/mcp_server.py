@@ -26,7 +26,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from .client import NOT_KNOWN, PAID, REFUSED, Purse, read_key
+from .client import NOT_KNOWN, NOT_NOW, PAID, REFUSED, Purse, read_key
 from .intake import indian
 
 INSTRUCTIONS = """\
@@ -81,12 +81,19 @@ def build(purse: Purse) -> MCPServer:
     ) -> str:
         """Pay a supplier once. Sending exactly the same payment again does not pay twice."""
         whole, _, part = amount_rupees.partition(".")
-        done = purse.pay(int(whole) * 100 + int(part.ljust(2, "0") or 0), items, to=to, why=why)
+        asked = int(whole) * 100 + int(part.ljust(2, "0") or 0)
+        done = purse.pay(asked, items, to=to, why=why)
         if done.status == PAID:
-            return (f"{'This was already paid' if done.again else 'Paid'}. Order {done.order_id}. "
+            less = ("" if done.paid_paise in (None, asked) else
+                    f"Only {_rupees(done.paid_paise)} of the {_rupees(asked)} you asked for. ")
+            return (f"{'This was already paid' if done.again else 'Paid'}. {less}"
+                    f"Order {done.order_id}. "
                     f"{_rupees(done.left_paise)} is left.")
         if done.status == REFUSED:
             raise ToolError(f"Refused: {done.said}. Asking again gets the same answer.")
+        if done.status == NOT_NOW:
+            raise ToolError(f"Not now: {done.said}. Nothing was paid. Exactly the same payment may "
+                            "work later.")
         if done.status == NOT_KNOWN:
             return (f"Nobody knows yet whether this was paid: {done.said}. Sending exactly the same "
                     "payment again is safe. Sending a different one is not.")

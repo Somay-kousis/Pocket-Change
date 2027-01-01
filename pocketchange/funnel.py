@@ -150,6 +150,7 @@ ENOUGH_LEFT = timedelta(seconds=45)
 # reason for a payment. Found out here, and not when it is time to pay.
 MAX_DESCRIPTION_CHARS = 1_000
 
+SMALLEST_ORDER_PAISE = 100         # Razorpay takes nothing under a rupee
 NODE_BUDGET = "node budget"
 RAIL_LIMIT = "above the rail's per-order limit"
 
@@ -647,17 +648,20 @@ class Funnel:
         siblings had been paid for, and what it takes to correct it is another run.
         """
         waiting = [n for n in self.root.walk() if n.state == PENDING]
-        too_big = [n for n in waiting if n.budget_paise > self.bounds.max_leaf_paise]
+        too_big = [n for n in waiting if n.budget_paise > self.bounds.max_leaf_paise
+                   or n.budget_paise < SMALLEST_ORDER_PAISE]
         for node in too_big:
+            small = node.budget_paise < SMALLEST_ORDER_PAISE
             self.stopped.setdefault("rail limit", []).append(node.id)
             self._refuse(
                 node, RAIL_LIMIT,
                 amount_paise=node.budget_paise, limit_paise=self.bounds.max_leaf_paise,
-                hint="raise max_depth or widen fan-out so the leaves come out smaller",
+                hint=("an order is at least one rupee" if small else
+                      "raise max_depth or widen fan-out so the leaves come out smaller"),
             )
         if not too_big:
             return True
-        why = (f"not bought: {too_big[0].id} is above the rail's per-order limit, "
+        why = (f"not bought: {too_big[0].id} is outside what the rail takes in one order, "
                "so nothing in this run was paid for")
         for node in waiting:
             if node.state == PENDING:

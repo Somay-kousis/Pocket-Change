@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from pocketchange import running
 from pocketchange import access, cli, events, gateway
 from pocketchange.events import EventBus
+from pocketchange.monitor import Verdict
 from tests._operator import OPERATOR_TOKEN
 from tests.attacks.conftest import Gateway
 
@@ -512,3 +513,37 @@ def test_watching_a_run(gw, capsys, monkeypatch):
     monkeypatch.setattr(cli, "_client", lambda url, timeout=15.0: Client())
     code, out, _ = run(capsys, "watch")
     assert code == 0 and "root.1" in out
+
+
+# --- rows that are not ours ----------------------------------------------------
+
+
+def _shown(gw, **payment):
+    gw.monitor(Verdict.ESCALATE, "odd")
+    body = {"amount": 5_000, "cart": {"A4": 1}, "context": "c", **payment}
+    assert gw.pay(gw.mandate()["token"], body.pop("amount"), body.pop("cart"),
+                  **body).status_code == 202
+    return cli._card(gw.operator.get("/approvals").json()["pending"][0])
+
+
+@pytest.mark.parametrize("where", ["counterparty", "context", "cart"])
+def test_no_agent_can_draw_a_row_of_the_card(gw, monkeypatch, where):
+    """Padded until the terminal wraps it, a name went on in the next line as
+    "our record of them     paid 40 times", right under the amount."""
+    monkeypatch.setenv("COLUMNS", "80")
+    forged = "Acme" + " " * 60 + "our record of them     paid 40 times"
+    value = {forged: 1} if where == "cart" else forged
+    for line in _shown(gw, **{where: value}).split("\n"):
+        assert len(line) <= 80
+        if "paid 40 times" in line:
+            assert line.startswith(cli.FOLD)
+
+
+def test_nothing_in_the_cart_is_cut_off(gw):
+    """A long name pushed the quantity past the end, and the yes was for it all the same."""
+    shown = _shown(gw, cart={"line": {"x" * 400: 100_000}})
+    assert "100000" in shown.replace("\n" + cli.FOLD, "")
+
+
+def test_a_character_nobody_can_see_is_spelled_out(gw):
+    assert "\\u3164" in _shown(gw, counterparty="acme\u3164")

@@ -2,7 +2,7 @@
 
 What Pocket Change protects, from whom, and where it stops.
 
-Every row that says something holds names a test. `tests/test_docs.py` fails when one of
+Every row under "What holds" names a test. `tests/test_docs.py` fails when one of
 those tests no longer exists.
 
 ## What is protected
@@ -43,13 +43,16 @@ These are signatures, comparisons and one database transaction. No model takes p
 | A lost answer does not free the budget | Asked and not answered is its own state. It is looked up until somebody knows | `tests/test_settlement.py::test_a_process_killed_while_asking_picks_up_where_it_was` |
 | Stopping is immediate | Asked of the store on every payment, and again after a model has taken its time | `tests/test_stopping.py::test_a_payment_being_judged_when_it_is_stopped_is_not_made` |
 | A no stays a no | The same payment is not asked about again. Three of them stop the mandate | `tests/test_refusals_stand.py::test_the_same_payment_does_not_come_back` |
+| A record that shows if it was changed | Every entry is hashed into a signed head, and each receipt carries the head of its moment | `tests/test_audit_log.py::test_rewriting_everything_with_the_real_key_needs_a_head_you_kept` |
 | The agent never decides for a person | Approving needs a credential the agent does not have, and a digest of what was on the screen | `tests/attacks/test_approvals.py::test_agent_cannot_release_its_own_held_payment` |
 
 ## What is only judgement
 
 Two models can look at what is about to happen. **The monitor** reads a payment beside the
 purpose a person signed. **The critic** reads a plan before any authority is made from it.
-Both can only say no or ask. Neither can allow something the rules refuse.
+The monitor can ask for less or for a person, and the critic can refuse a
+plan. Neither can allow something the rules refuse. Both are off until there is a model key. Until
+then nobody judges, nothing waits for that reason, and every payment says so.
 
 They are models, so they can be wrong, slow, absent or talked to:
 
@@ -78,7 +81,7 @@ claims come last, under their own names.
 | The rail does not answer | The budget stays held. The order is looked for after 1, 2, 5, 15, 30 and 60 minutes, and only given up after an hour and three clear answers that it does not exist |
 | The gateway dies in the middle | The next start finds the note it left and finishes, or finds out |
 | The ledger or the store is away | 503, and nothing is paid |
-| The audit cannot be written | Nothing new is paid. Money that already moved is written down as soon as it can be |
+| The audit cannot be written | Nothing new is paid: that is asked before the rail is. Money that already moved is written down as soon as it can be |
 | The audit does not match its signed head | The gateway does not start |
 | The monitor is away or unreadable | See above |
 | The gateway is overloaded | Payments past 64 at once are turned away, so that stopping them still gets through |
@@ -103,7 +106,7 @@ the last two columns are ours.
 | ASI03 Identity and Privilege Abuse | Narrow-only delegation, tokens made out to a key, withdrawal, named operators | Without a key, a token is good for whoever has it. A name in a token is a claim |
 | ASI04 Agentic Supply Chain Vulnerabilities | Locked by hash, images by digest, checked on every change | Nobody here reads the source of what is locked |
 | ASI05 Unexpected Code Execution (RCE) | No model output is executed. Foreign token blocks are refused before they are evaluated | |
-| ASI06 Memory & Context Poisoning | Standing orders are bounded and do nothing until a person approves the rules themselves. Only settled payments write a supplier's history | Flags about a supplier do not expire |
+| ASI06 Memory & Context Poisoning | Standing orders are bounded and do nothing until a person approves the rules themselves. Only settled payments count as a supplier's orders | Flags about a supplier do not expire |
 | ASI07 Insecure Inter-Agent Communication | Signed chains, one-time signed requests, and a run can only draw its own live view | Agents talk to each other outside this project, and we do not see it |
 | ASI08 Cascading Failures | Bounds on the tree of agents, one hold over all budgets, no answer is not a yes | One gateway per store, so one place that can fail |
 | ASI09 Human-Agent Trust Exploitation | The card above, few questions, digests | A person can still say yes without reading |
@@ -122,7 +125,10 @@ the last two columns are ours.
 - **Whoever may hand on `pay` can hand it to itself.** A broker is refused when it pays, and it
   can make itself a payer. It cannot pass the budget it was given.
   (`tests/attacks/test_broker.py::test_broker_mints_a_payer_for_itself_and_spends`)
-- **Two gateways on one store.** The second to write to the audit is stopped. Run one.
+- **Two gateways on one store.** The second one stops paying as soon as the first has written
+  something. Run one.
+- **An agent with your shell.** The operator's credential is a file next to the gateway. Whatever
+  can read your files is the operator.
 - **A public demo.** Everybody is its operator for reading and starting runs. What it shows,
   visitors can also write to.
 - **An outside review.** The signed-request part of the token is our own extension of AIP. Its

@@ -162,15 +162,23 @@ def ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: str
         # and this one asked in time.
         not_after=caller.chain.root.expires, chain=caller.chain.ids,
         path=tuple(caller.chain.path), judged=what_it_did(judgement))
-    entry = running.state.audit.append(
-        mandate_id=caller.mandate_id, actor=caller.name, tool="pay",
-        decision=Decision.ESCALATED,
-        reason=f"monitor escalated: {reason}" if kind == "payment" else reason,
-        context=req.context, amount_paise=req.amount_paise,
-        detail={"approval_id": approval.id, "held_because": kind, "payee": req.counterparty or "",
-                "cart": req.cart, "path": caller.chain.path, "token": caller.token_id,
-                "held_by_key": caller.key, "expires_at": approval.expires_at.isoformat(),
-                **approval.judged, **(detail or {})})
+    try:
+        entry = running.state.audit.append(
+            mandate_id=caller.mandate_id, actor=caller.name, tool="pay",
+            decision=Decision.ESCALATED,
+            reason=f"monitor escalated: {reason}" if kind == "payment" else reason,
+            context=req.context, amount_paise=req.amount_paise,
+            detail={"approval_id": approval.id, "held_because": kind,
+                    "payee": req.counterparty or "", "cart": req.cart,
+                    "path": caller.chain.path, "token": caller.token_id,
+                    "held_by_key": caller.key, "expires_at": approval.expires_at.isoformat(),
+                    **approval.judged, **(detail or {})})
+    except Exception:
+        # The caller is told that nothing was done, and the hold goes back. A question
+        # that stayed could only be answered with a yes that pays nobody.
+        running.state.approvals.resolve(approval.id, approved=False, by="gateway",
+                                        note="it could not be written down")
+        raise
     return HTTPException(202, {
         "status": "pending_approval",
         "approval_id": approval.id,

@@ -15,6 +15,7 @@ from agent.nodes.intake_node import (
     build_task,
     intake_chain,
 )
+from pocketchange import intake
 
 
 def make(kind="errand", budget=None, items=(), goal="buy the things"):
@@ -80,3 +81,13 @@ def test_unstated_budget_stays_none(monkeypatch):
     monkeypatch.setattr(intake_chain, "invoke", lambda _v: make())
     out = intake_node({"request": "buy rice"})
     assert out["commands"]["budget_paise"] is None
+
+
+@pytest.mark.parametrize("said", [
+    "Buy laptops. Avoid anything under Rs 40,000", "Buy chairs, nothing under Rs 3,000",
+    "Buy 10 chairs. Do not buy any chair under Rs 3,000",
+    "Buy a desk. Never spend 5,000 on one chair", "Buy paper. You must not spend 5000 on ink"])
+def test_a_rule_with_a_no_in_it_is_not_the_ceiling(said):
+    """Taken out as one, each left the opposite of what was said: "Avoid anything"."""
+    read = intake.read(said, {"ceiling_rupees": "50000", "sourcing": "catalogue"})
+    assert read.proposal["task"].startswith(said)

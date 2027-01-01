@@ -7,6 +7,7 @@ the database and a refused payment never reaches the rail. The order is in gatew
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import replace
 from datetime import datetime, timezone
 from time import perf_counter
@@ -318,6 +319,36 @@ def _ask_to_repeat(caller: Caller, req: PayRequest, *, base_key: str, deny: Deny
         detail={"occurrence": occurrence, "idempotency_key": key[:16]})
 
 
+# One gateway per store, so a lock in this process is enough.
+_one_claim = threading.Lock()
+
+
+def _under_another_name(key: str) -> Reservation | None:
+    """An open hold for this cart at this price, where one of the two names nobody.
+
+    Once it is paid, a resend that adds or drops the name gets the receipt. Before that
+    the ledger sees two keys, and a lost answer followed by such a resend was two orders.
+    """
+    cart, _, name = key.partition("@")
+    if "#" in key:
+        return None                              # a repeat a person is asked about
+    if name:
+        found = running.state.ledger.find(cart)
+        return found if found and not found.settled else None
+    return next((hold for hold in running.state.ledger.open_holds()
+                 if hold.idempotency_key.startswith(f"{cart}@") and "#" not in hold.idempotency_key),
+                None)
+
+
+def _what_the_first_is_doing(hold: Reservation | None) -> dict[str, str]:
+    """So that sending a payment again that waits for a person is not read as a no. An
+    agent told no goes and buys something else, and then the person says yes."""
+    waiting = next((a for a in running.state.approvals.pending()
+                    if hold and a.reservation_id == hold.id), None)
+    return ({"status": "pending_approval", "approval_id": waiting.id} if waiting
+            else {"status": "in_flight"})
+
+
 def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
            deny) -> Reservation | None:
     """Hold the budget for this exact payment, or say why not.
@@ -333,7 +364,13 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
     swept = False
     for _ in range(3):
         try:
-            return running.state.ledger.reserve(mid, amount, key, exclusive=True, envelopes=envelopes)
+            with _one_claim:
+                same = _under_another_name(key)
+                if same is not None:
+                    raise InFlight("this payment was sent before, with the name added or left "
+                                   "out", same)
+                return running.state.ledger.reserve(
+                    mid, amount, key, exclusive=True, envelopes=envelopes)
         except InsufficientBudget as exc:
             if not swept and sweep_expired():
                 swept = True                     # a question nobody answered had some of it
@@ -354,7 +391,9 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
                 raise _unsettled("the rail has still not said what became of this payment",
                                  None) from exc
             if outcome != "released":
-                raise deny(f"ledger refused: {exc}", 409) from exc
+                refusal = deny(f"ledger refused: {exc}", 409)
+                refusal.detail.update(_what_the_first_is_doing(exc.reservation))
+                raise refusal from exc
         except LedgerUnavailable:
             raise
         except LedgerError as exc:

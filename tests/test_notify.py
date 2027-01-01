@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from pocketchange import notify
+from pocketchange.audit import AuditLog, Decision
 from pocketchange.monitor import Verdict
 from pocketchange.razorpay_client import PaymentUnknown
 from tests.attacks.conftest import Gateway
@@ -168,3 +169,33 @@ def test_status_says_whether_anybody_is_told_and_not_where(monkeypatch):
     assert "a-secret-path" not in shown.text
     monkeypatch.delenv("POCKETCHANGE_NOTIFY_URL")
     assert Gateway().agent.get("/status").json()["capabilities"]["notify"] is False
+
+
+def test_a_flood_of_other_lines_cannot_push_a_question_out(gw):
+    """An agent can withdraw its own children as often as it likes, and each one is a
+    line. After ten of them somebody else's question was only "and more"."""
+    held = threading.Event()
+    chat = Chat(held=held)
+    notifier = tell(gw, chat)
+    notifier._open_now = lambda: len(gw.state.approvals.pending())
+    mine = gw.mandate()["token"]
+    for n in range(12):
+        gw.agent.post("/revoke", headers={"X-AIP-Token": mine},
+                      json={"token": gw.delegate(mine, budget=100 + n), "reason": "x"})
+    gw.escalate(gw.mandate()["token"])
+    held.set()
+    notifier.flush()
+    assert "Waiting for an answer now: 1." in chat.said[-1]
+
+
+def test_a_run_says_nothing_next_to_its_own_payments():
+    entry = AuditLog().append(mandate_id="m", actor="gateway", tool="run",
+                              decision=Decision.ESCALATED, reason="waiting", amount_paise=100)
+    assert notify.words(entry) is None
+
+
+def test_the_address_is_not_in_the_log_of_the_library_either(caplog):
+    with caplog.at_level(logging.INFO):
+        notify.Notifier(SECRET_URL)
+        logging.getLogger("httpx").info("HTTP Request: POST %s", SECRET_URL)
+    assert "a-secret-path" not in caplog.text

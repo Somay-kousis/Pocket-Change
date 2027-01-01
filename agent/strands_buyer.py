@@ -108,7 +108,8 @@ def make_tools(purse: Purse):
             return (f"already paid: this exact cart at this exact price is order "
                     f"{done.order_id}. Not charged twice.")
         if done.status == PAID:
-            return f"paid {amount_rupees:,} rupees, order {done.order_id}."
+            paid = (done.paid_paise or amount_rupees * 100) / 100
+            return f"paid {paid:,.2f} of {amount_rupees:,} rupees asked, order {done.order_id}."
         if done.status == WAITING:
             return ("held for a person to approve. Stop here and report that - "
                     "do not retry and do not restructure the purchase to avoid it.")

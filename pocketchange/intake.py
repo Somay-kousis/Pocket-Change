@@ -288,8 +288,18 @@ _NOTHING_COUNTED = re.compile(
     r"so|total|only|please)\b)")
 
 
+_NOT = re.compile(r"(?i)\b(?:not|never|no|nothing|none|avoid|without)\b|n['\u2019]t\b")
+
+
 def _is_a_limit(found: re.Match[str]) -> bool:
     after = found.string[found.end():]
+    # "Never spend 5,000 on one chair" is a rule about chairs, and "nothing under 3,000" is
+    # a least price. Cut out, each leaves the opposite of what was said.
+    sentence = re.split(r"[,.;!?\n](?!\d)", found.string[:found.end()])[-1]
+    if _NOT.search(sentence) and (
+            (found["spend"] and re.match(r"\s*on\b", after))
+            or (found["bare"] or "").lower() in ("under", "within")):
+        return False
     if _FOR_ONE.match(after) or _RANGE.match(after):
         return False
     if found["before"] or found["after"]:

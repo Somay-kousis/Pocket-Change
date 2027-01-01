@@ -15,7 +15,7 @@ from pocketchange.routes import paying
 from pocketchange import running
 from pocketchange.routes import authority, runs, shapes
 from pocketchange import events, funnel, gateway, token as tokens
-from pocketchange.audit import Decision
+from pocketchange.audit import AuditUnavailable, Decision
 from pocketchange.funnel import SubTask
 from pocketchange.monitor import Judgement, Verdict
 from pocketchange.policy import RUPEE, Operation
@@ -368,3 +368,33 @@ def test_every_bound_that_is_a_fault_is_shown_stopping_something(capsys):
     for reason in ("fan-out", "node budget", "cycle", "conservation",
                    "above the rail's per-order limit"):
         assert f"refused: {reason}" in said
+
+
+@pytest.mark.parametrize("task", [" ", "\u200b", "\U0001f600" * 20])
+def test_a_task_says_something(gw, task):
+    assert start(gw, task=task).status_code == 422
+
+
+def test_a_run_that_paid_and_could_not_write_its_entry_did_not_fail(gw, monkeypatch):
+    """"Run failed" makes a person start it again, and everything is bought twice."""
+    real = gw.state.audit.append
+
+    def full(**entry):
+        if entry["tool"] == "run":
+            raise AuditUnavailable("full")
+        return real(**entry)
+
+    bus = events.EventBus(history=1_000)
+    monkeypatch.setattr(events, "bus", bus)
+    monkeypatch.setattr(gw.state.audit, "append", full)
+    scripted(monkeypatch, ways(2))
+    assert start(gw).status_code == 200
+    last = bus.history()[-1]
+    assert last.kind == events.BOUND_HIT and "2 orders" in last.detail["reason"]
+
+
+def test_a_piece_too_small_for_the_rail_is_found_before_anything_is_paid(gw, monkeypatch):
+    scripted(monkeypatch, lambda node: [] if node.depth else [
+        SubTask("most of it", node.budget_paise - 99), SubTask("the rest", 99)])
+    start(gw)
+    assert gw.state.rail.orders == []

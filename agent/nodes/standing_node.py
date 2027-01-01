@@ -266,8 +266,12 @@ def tick(order: StandingOrder, levels: tuple[stock.StockLevel, ...] | None = Non
         return TickResult(order.id, (), 0, order.remaining_paise, False,
                           "this policy has not been approved by anyone yet")
 
+    if not order.active:
+        return TickResult(order.id, (), 0, order.remaining_paise, False,
+                          "this policy was stopped")
+
     order = order.this_period()
-    on_hand = {level.sku: level for level in (levels or stock.levels())}
+    on_hand = {level.sku: level for level in (stock.levels() if levels is None else levels)}
     coming: Counter[str] = Counter()
     for ordered in order.on_the_way():
         coming[ordered.sku] += ordered.quantity

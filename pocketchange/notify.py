@@ -40,6 +40,8 @@ def rupees(paise: int) -> str:
 
 def words(entry: AuditEntry) -> str | None:
     """What to say about this entry, or None for the many that need nobody."""
+    if entry.tool == "run":
+        return None                              # each payment in it has spoken for itself
     amount = rupees(entry.amount_paise)
     if entry.decision is Decision.ESCALATED:
         if entry.tool == "standing":
@@ -60,7 +62,10 @@ class Notifier:
     """Sends from a thread of its own, so a chat that is slow slows nobody down."""
 
     def __init__(self, url: str, *, link: str = "", post: Callable[..., Any] = httpx.post,
-                 wait: tuple[float, ...] = WAIT) -> None:
+                 wait: tuple[float, ...] = WAIT, open_now: Callable[[], int] | None = None) -> None:
+        # httpx writes the whole address of every request at INFO, and this one is a secret.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        self._open_now = open_now
         self._url, self._link, self._post, self._wait = url, link, post, wait
         self._waiting: queue.Queue[str] = queue.Queue(maxsize=200)
         threading.Thread(target=self._work, daemon=True, name="notify").start()
@@ -93,6 +98,12 @@ class Notifier:
         text = "\n".join(lines[:LINES])
         if len(lines) > LINES:
             text += f"\nAnd {len(lines) - LINES} more."
+        if self._open_now:
+            # Counted when it is sent, so no number of other lines can push a question out.
+            try:
+                text += f"\nWaiting for an answer now: {self._open_now()}."
+            except Exception:  # noqa: BLE001 - the store is down, and the rest is still true
+                text += "\nHow many wait for an answer could not be read."
         if self._link:
             text += f"\n{self._link}"
         trouble = ""
@@ -110,7 +121,7 @@ class Notifier:
         log.warning("nobody was told that %d things need a person: %s", len(lines), trouble)
 
 
-def from_env() -> Notifier | None:
+def from_env(open_now: Callable[[], int] | None = None) -> Notifier | None:
     url = os.environ.get("POCKETCHANGE_NOTIFY_URL", "").strip()
     if not url:
         return None
@@ -118,4 +129,4 @@ def from_env() -> Notifier | None:
     if not parts.hostname or not (
             parts.scheme == "https" or parts.scheme == "http" and parts.hostname in _LOCAL):
         raise ValueError("POCKETCHANGE_NOTIFY_URL has to be an https address")
-    return Notifier(url, link=os.environ.get("POCKETCHANGE_URL", "").strip())
+    return Notifier(url, link=os.environ.get("POCKETCHANGE_URL", "").strip(), open_now=open_now)

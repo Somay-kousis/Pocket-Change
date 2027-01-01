@@ -3,10 +3,11 @@
     purse = Purse("http://localhost:8080", token)
     done = purse.pay(45_000, {"STA-A4-5": 3}, to="Apex Traders", why="three reams for the studio")
 
-A payment can end four ways, and an agent has to do something different about each:
+A payment can end five ways, and an agent has to do something different about each:
 
     paid        there is an order. `again` says it was the one from last time
     refused     the same request gets the same answer. Ask for something else, or stop
+    not_now     nothing was done, and the same may work later: stopped, too busy, not reachable
     waiting     a person has to look. Sending it again, or some other way, helps nobody
     not_known   it may have been paid. Sending exactly the same again is safe
 
@@ -25,7 +26,8 @@ from biscuit_auth import Algorithm, KeyPair, PrivateKey, PublicKey
 
 from . import holder
 
-PAID, REFUSED, WAITING, NOT_KNOWN = "paid", "refused", "waiting", "not_known"
+PAID, REFUSED, WAITING, NOT_KNOWN, NOT_NOW = (
+    "paid", "refused", "waiting", "not_known", "not_now")
 
 
 def read_key(where: str | Path) -> KeyPair:
@@ -39,6 +41,7 @@ class Outcome:
     status: str
     said: str = ""                      # the gateway's words, for whoever reads the log
     order_id: str = ""
+    paid_paise: int | None = None       # less than was asked, when a judge thought so
     left_paise: int | None = None
     again: bool = False                 # the receipt of an earlier, identical payment
     approval_id: str = ""
@@ -64,7 +67,7 @@ class Purse:
         try:
             answer = self._send("POST", "/pay", body, tool="pay")
         except (httpx.ConnectError, httpx.ConnectTimeout):
-            return Outcome(REFUSED, "the gateway could not be reached, so nothing was sent")
+            return Outcome(NOT_NOW, "the gateway could not be reached, so nothing was sent")
         except httpx.HTTPError as exc:
             return Outcome(NOT_KNOWN, f"the gateway did not answer ({type(exc).__name__})")
         return _outcome(answer)
@@ -117,13 +120,16 @@ def _outcome(answer: httpx.Response) -> Outcome:
     if answer.status_code == 200:
         if not isinstance(said.get("order_id"), str) or not said["order_id"]:
             return Outcome(NOT_KNOWN, "the gateway answered with something that is not a receipt")
-        return Outcome(PAID, order_id=said["order_id"], left_paise=said.get("remaining_paise"),
+        return Outcome(PAID, order_id=said["order_id"], paid_paise=said.get("amount_paise"),
+                       left_paise=said.get("remaining_paise"),
                        again=said.get("replayed") is True)
     detail = said.get("detail")
     detail = detail if isinstance(detail, dict) else {"denied": str(detail or "no reason given")}
     why = str(detail.get("denied") or detail.get("reason") or "no reason given")
-    if answer.status_code == 202:
+    if answer.status_code == 202 or detail.get("status") == "pending_approval":
         return Outcome(WAITING, why, approval_id=str(detail.get("approval_id", "")))
-    if detail.get("status") == "unsettled" or answer.status_code in (500, 502, 504) and not said:
+    if detail.get("status") == "unsettled" or answer.status_code in (500, 502, 503, 504) and not said:
         return Outcome(NOT_KNOWN, why)
+    if answer.status_code in (429, 503) or detail.get("status") == "in_flight":
+        return Outcome(NOT_NOW, why)
     return Outcome(REFUSED, why)

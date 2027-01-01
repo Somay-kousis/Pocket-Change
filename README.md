@@ -56,7 +56,11 @@ curl localhost:8080/pay -H "X-AIP-Token: $TOKEN" -H "Content-Type: application/j
 | stop the gateway, start it, send it again | The mandate still works, and what was spent is still spent |
 | `pocketchange stop --everything --why testing` | Nothing is paid until `pocketchange start` |
 
-The console is at [localhost:8080](http://localhost:8080). `pocketchange --help` has the rest.
+The limit is good for an hour (`--hours` changes that), and amounts in requests are in paise, a
+hundredth of a rupee. Without Razorpay test keys the orders are made up here.
+
+The console is at [localhost:8080](http://localhost:8080), and `pocketchange serve` prints what
+to sign in with the first time it runs. `pocketchange --help` has the rest.
 
 For the whole idea at once, `python scripts/demo_funnel.py` splits a ₹6,00,000 task between 81
 paying agents and then lets one more of them try to go over.
@@ -67,7 +71,7 @@ paying agents and then lets one more of them try to go over.
 |---|---|
 | **One limit over the whole tree** | One hold in the ledger covers the mandate and every budget handed down under it, or none of them. Eighty agents racing get the same answer as one |
 | **Only narrower** | Every delegation is a signed block. Any agent can add one offline, and no agent can take one away |
-| **Paid once** | The same cart, amount and supplier is one payment, whoever sends it again and however often |
+| **Paid once** | Under one mandate the same cart, amount and supplier is one payment, whoever sends it again and however often |
 | **A lost answer is not a no** | When the rail does not answer, the budget stays held until somebody knows |
 | **A copied token is no use** | If it is made out to a key, each request has to be signed by that key, and works once |
 | **Stop** | One token, one branch or everything, at the next payment |
@@ -113,24 +117,37 @@ allow, and the whole plan is checked before anything in it is paid.
 ## Give it to your agent
 
 An agent that speaks MCP gets two tools, `pay` and `what_is_left`. The token stays out of the
-conversation, so the model cannot repeat it to anybody.
+conversation.
 
 ```bash
 pip install -e ".[mcp]"
 pocketchange sign --rupees 2,000 --for "stationery for the studio" > studio.token
-POCKETCHANGE_TOKEN_FILE=$PWD/studio.token pocketchange mcp
+chmod 600 studio.token
 ```
 
-The client's settings, Python, plain HTTP and another language are in
-[giving an agent some money](docs/agents.md). Set `POCKETCHANGE_NOTIFY_URL` to a Slack or
-Discord webhook and it tells you when a payment waits for your answer.
+```json
+{"mcpServers": {"pocket-change": {
+  "command": "/full/path/to/Pocket-Change/.venv/bin/pocketchange", "args": ["mcp"],
+  "env": {"POCKETCHANGE_TOKEN_FILE": "/full/path/to/studio.token"}}}}
+```
+
+**If your agent can run commands or read your files, this is not enough.** It can read the
+operator's credential next to the gateway and sign itself a limit. Run the gateway as another
+user, in its container, or on another machine.
+
+Python, plain HTTP and other languages are in [giving an agent some money](docs/agents.md). Set
+`POCKETCHANGE_NOTIFY_URL` to a Slack webhook, or a Discord one with `/slack` at the end, and it
+tells you when a payment waits for your answer.
 
 ## The second opinion
 
 Two models can look at what is about to happen: one at each payment, beside what the person
-authorised, and one at each plan, before any authority is made from it. Both can say no or ask
-a person. Neither can allow what the rules refuse, so a payment is never made because a model
+authorised, and one at each plan, before any authority is made from it. The first can ask for
+less, or for a person. The second can refuse a plan. Neither can allow what the rules refuse, so a payment is never made because a model
 liked it.
+
+Both are off until there is a model key: `pip install -e ".[agent]"` and `GEMINI_API_KEY` in `.env`.
+Until then nobody judges, nothing waits for that reason, and every payment says so.
 
 Models are wrong, slow, away, and can be talked to. When the monitor does not answer, a tenth
 of a mandate may go through unjudged and the rest waits for a person. Every payment says
@@ -179,6 +196,8 @@ two with nothing here to act on, by our own reading.
 ## Limits
 
 - **No real money.** Test keys only. An order counts as spent whether or not anybody pays it.
+- **An agent with your shell is you.** It can read the operator's credential. Keep the gateway
+  where the agent is not.
 - **A name is a claim.** Who is being paid is what the agent says. A mandate that lists its
   suppliers limits the names it can say.
 - **No price list.** Nothing checks that three reams cost ₹450.

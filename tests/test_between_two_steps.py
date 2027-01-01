@@ -1,0 +1,260 @@
+"""What can happen between two steps that each look right by themselves.
+
+Found by a last review: a hold given back while it was being charged, a resend that
+looked like another payment until the first one had a receipt, and payments that went on
+with nowhere to write them down.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from pocketchange import running, settlement
+from pocketchange.audit import AuditLog, AuditUnavailable
+from pocketchange.monitor import Verdict
+from pocketchange.razorpay_client import PaymentUnknown
+from pocketchange.records import MemoryRecords
+from tests._operator import approve
+from tests.attacks.conftest import Gateway
+
+CART = {"STA-A4-5": 2}
+
+
+@pytest.fixture
+def gw():
+    return Gateway()
+
+
+# --- the sweep and the yes -----------------------------------------------------
+
+
+def test_a_hold_is_not_given_back_while_it_is_being_charged(gw, monkeypatch):
+    """The sweep looked at a hold nobody had asked about for five minutes. Before it let
+    go, a person said yes and the rail was asked. It let go all the same: the order stood,
+    the budget was free again, and a limit of 100 was good for 170."""
+    m = gw.mandate(budget=10_000)
+    held = gw.escalate(m["token"], amount=8_000, cart=CART)
+    ledger = gw.state.ledger
+    hold, = ledger.open_holds()
+    ledger._holds[hold.id] = replace(hold, created_at=hold.created_at - timedelta(minutes=10))
+    monkeypatch.setattr(gw.state.approvals, "pending", lambda: [])       # answered just now
+    looking, asked, swept = gw.state.replays.get, threading.Event(), threading.Event()
+    order, answers = gw.state.rail.create_order, []
+
+    def slow_rail(**kw):
+        asked.set()
+        swept.wait(5)
+        return order(**kw)
+
+    def and_then_a_person_says_yes(key):
+        if not asked.is_set():
+            yes.start()
+            asked.wait(5)
+        return looking(key)
+
+    seen = gw.state.approvals.get(held).digest
+    yes = threading.Thread(target=lambda: answers.append(
+        approve(gw.operator, held, digest=seen).status_code))
+    monkeypatch.setattr(gw.state.rail, "create_order", slow_rail)
+    monkeypatch.setattr(gw.state.replays, "get", and_then_a_person_says_yes)
+    settlement.recover(gw.state)
+    swept.set()
+    yes.join(10)
+    monkeypatch.undo()
+    assert answers == [200]
+    orders = sum(o.amount_paise for o in gw.state.rail.orders)
+    books = ledger.state(m["mandate_id"])
+    assert books.committed_paise + books.reserved_paise >= orders, "an order nobody counts"
+    gw.monitor(Verdict.ALLOW)
+    gw.pay(m["token"], 9_000, {"n": 1})
+    assert sum(o.amount_paise for o in gw.state.rail.orders) <= 10_000
+
+
+def test_one_payment_the_sweep_trips_over_does_not_stop_the_rest(gw, monkeypatch):
+    m = gw.mandate()
+    for n in range(3):
+        gw.state.ledger.reserve(m["mandate_id"], 100 + n, f"k{n}")
+    for hold in gw.state.ledger.open_holds():
+        gw.state.ledger._holds[hold.id] = replace(
+            hold, created_at=hold.created_at - timedelta(minutes=10))
+    real = settlement.resume
+
+    def trips(books, hold, **kw):
+        if hold.idempotency_key == "k0":
+            raise RuntimeError("something about this one")
+        return real(books, hold, **kw)
+
+    monkeypatch.setattr(settlement, "resume", trips)
+    assert settlement.recover(gw.state)["released"] == 2
+
+
+# --- the same payment, with the name left out ----------------------------------
+
+
+@pytest.mark.parametrize("first,second", [({"counterparty": "apex"}, {}), ({}, {"counterparty": "apex"})],
+                         ids=["dropped", "added"])
+def test_a_resend_that_drops_or_adds_the_name_waits_for_the_first(gw, first, second):
+    """Once there is a receipt it gets that. Until then the ledger saw two keys, and a
+    lost answer followed by such a resend was two orders."""
+    m = gw.mandate()
+    asked = []
+
+    def lost(**order):
+        asked.append(order["receipt"])
+        raise PaymentUnknown("no answer")
+
+    real, gw.state.rail.create_order = gw.state.rail.create_order, lost
+    assert gw.pay(m["token"], 5_000, CART, **first).status_code == 504
+    gw.state.rail.create_order = real
+    again = gw.pay(m["token"], 5_000, CART, **second)
+    assert again.status_code in (200, 504), again.text
+    assert len({o.receipt for o in gw.state.rail.orders} | set(asked)) == 1
+
+
+def test_nor_while_it_waits_for_a_person(gw):
+    m = gw.mandate()
+    gw.escalate(m["token"], amount=5_000, cart=CART, counterparty="apex")
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(m["token"], 5_000, CART).status_code == 409
+    assert gw.state.rail.orders == []
+
+
+def test_two_suppliers_are_still_two_payments(gw):
+    m = gw.mandate()
+    gw.escalate(m["token"], amount=5_000, cart=CART, counterparty="apex")
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(m["token"], 5_000, CART, counterparty="northgate").status_code == 200
+
+
+# --- nowhere to write it down --------------------------------------------------
+
+
+def test_a_second_gateway_on_the_same_books_pays_nothing(gw):
+    """The pages said that it is stopped. It was stopped from refusing: a payment is only
+    written down after it is made, and the failure of that was nobody's business."""
+    records = MemoryRecords()
+    gw.state.audit = AuditLog(records)
+    m = gw.mandate()
+    gw.state.audit = second = AuditLog(records, gw.state.audit.key)
+    assert gw.pay(m["token"], 1_000, {"n": 1}).status_code == 200
+    first = AuditLog(records, second.key)
+    first.append(mandate_id="m", actor="the other gateway", tool="pay",
+                 decision=running.state.audit.entries()[-1].decision, reason="paid")
+    snap = gw.snapshot()
+    assert gw.pay(m["token"], 1_000, {"n": 2}).status_code == 503
+    assert len(gw.state.rail.orders) == snap.orders
+    held = gw.state.ledger.state(m["mandate_id"]).reserved_paise
+    assert held == 0
+
+
+def test_a_yes_is_not_used_up_when_it_cannot_be_written_down(gw, monkeypatch):
+    held = gw.escalate(gw.mandate()["token"])
+
+    def down():
+        raise AuditUnavailable("the disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.audit, "check", down)
+        assert approve(gw.operator, held).status_code == 503
+    assert gw.state.approvals.get(held).is_open and gw.state.rail.orders == []
+    assert approve(gw.operator, held).status_code == 200
+
+
+def test_after_a_write_that_failed_the_next_payment_waits_until_writing_works(monkeypatch):
+    records = MemoryRecords()
+    log = AuditLog(records)
+    down = [True]
+    real = records.update
+
+    def update(kind, key, change):
+        if down and kind == AuditLog.KIND:
+            from pocketchange.records import StoreUnavailable
+            raise StoreUnavailable("full")
+        return real(kind, key, change)
+
+    monkeypatch.setattr(records, "update", update)
+    from pocketchange.audit import Decision
+    with pytest.raises(AuditUnavailable):
+        log.append(mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED, reason="x")
+    with pytest.raises(AuditUnavailable):
+        log.check()
+    down.clear()
+    log.check()
+    assert log.entries()[-1].reason == "writing works again"
+
+
+# --- an agent taken out of service while it waited -----------------------------
+
+
+def test_a_withdrawn_card_counts_for_what_was_waiting(gw):
+    name = "aip:web:pocketchange.dev/buyer/studio"
+    card = {"name": "studio", "version": "1", "department": "ops", "owner": "asha",
+            "identity": name, "capabilities": ["pay"], "max_budget_paise": 50_000}
+    made = gw.operator.post("/agents", json=card)
+    assert made.status_code == 200, made.text
+    payer = gw.delegate(gw.mandate()["token"], budget=20_000, to=name)
+    held = gw.escalate(payer, amount=5_000)
+    assert gw.operator.post("/agents/studio/withdraw").status_code == 200
+    snap = gw.snapshot()
+    r = approve(gw.operator, held)
+    assert r.status_code == 409 and gw.snapshot().orders == snap.orders
+    assert gw.state.ledger.state(gw.state.approvals.get(held).mandate_id).reserved_paise == 0
+
+
+# --- a stop, and a yes, in the same moment -------------------------------------
+
+
+@pytest.mark.parametrize("stop", ["/revoke", "/freeze"])
+def test_a_stop_that_was_answered_has_stopped_it(gw, monkeypatch, stop):
+    """It came in after the authority was looked at and before the rail was asked. It said
+    that nothing was waiting, and then the payment went out."""
+    m = gw.mandate()
+    held = gw.escalate(m["token"])
+    real = gw.state.approvals.resolve
+
+    def and_then_somebody_stops_it(*args, **kw):
+        done = real(*args, **kw)
+        body = {"reason": "now"} if stop == "/freeze" else {
+            "reason": "now", "mandate_id": m["mandate_id"]}
+        assert gw.operator.post(stop, json=body).status_code == 200
+        return done
+
+    monkeypatch.setattr(gw.state.approvals, "resolve", and_then_somebody_stops_it)
+    assert approve(gw.operator, held).status_code == 409
+    assert gw.state.rail.orders == []
+    assert gw.state.ledger.state(m["mandate_id"]).reserved_paise == 0
+
+
+def test_a_question_that_could_not_be_written_down_is_not_left_waiting(gw, monkeypatch):
+    real = gw.state.audit.append
+
+    def full(**entry):
+        if entry["tool"] == "pay":
+            raise AuditUnavailable("the disk is full")
+        return real(**entry)
+
+    monkeypatch.setattr(gw.state.audit, "append", full)
+    gw.monitor(Verdict.ESCALATE, "odd")
+    assert gw.pay(gw.mandate()["token"], 5_000, CART).status_code == 503
+    assert gw.state.approvals.pending() == []
+
+
+def test_a_supplier_is_paid_once_in_its_record_too(gw, monkeypatch):
+    """The audit could not be written just after a payment. It was finished later, and the
+    supplier then had two orders for it."""
+    m = gw.mandate()
+    real = gw.state.audit.append
+
+    def full(**entry):
+        raise AuditUnavailable("full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.audit, "append", full)
+        assert gw.pay(m["token"], 5_000, CART, counterparty="apex").status_code == 200
+    assert gw.state.audit.append == real
+    settlement.recover(gw.state)
+    assert gw.state.counterparties.lookup("apex").orders == 1

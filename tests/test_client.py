@@ -74,7 +74,7 @@ def test_a_gateway_that_did_not_answer(broken):
         base_url="http://gateway", transport=httpx.MockTransport(handler)))
     done = mine.pay(1_000, CART, to="apex", why="w")
     never_arrived = isinstance(broken, httpx.ConnectError)
-    assert done.status == ("refused" if never_arrived else "not_known")
+    assert done.status == ("not_now" if never_arrived else "not_known")
     assert "nobody there" not in done.said
 
 
@@ -112,3 +112,35 @@ def test_the_token_is_not_in_what_it_prints(gw):
     raw = gw.mandate()["token"]
     mine = purse(gw, raw, key=KeyPair())
     assert raw[:40] not in repr(mine) + str(vars(mine.pay(1, CART, to="a", why="w")))
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_what_may_work_later_is_not_a_refusal(status):
+    """"Ask for something else" is the wrong thing to do while everything is stopped."""
+    mine = Purse("http://gateway", "a token", http=httpx.Client(
+        base_url="http://gateway", transport=httpx.MockTransport(
+            lambda request: httpx.Response(status, json={"detail": {"denied": "stopped"}}))))
+    assert mine.pay(1_000, CART, to="apex", why="w").status == "not_now"
+
+
+def test_asking_again_about_what_waits_still_says_that_it_waits(gw):
+    gw.monitor(Verdict.ESCALATE, "odd")
+    mine = Purse("http://testserver", gw.mandate()["token"], http=gw.agent)
+    first, second = (mine.pay(5_000, CART, to="apex", why="w") for _ in range(2))
+    assert first.status == second.status == "waiting"
+    assert first.approval_id == second.approval_id != ""
+
+
+def test_less_than_was_asked_is_said(gw):
+    from pocketchange.monitor import Judgement
+
+    class Less:
+        judges = True
+
+        def judge(self, situation):
+            return Judgement(Verdict.DEFER, "two would do", 0.9, suggested_amount_paise=2_000)
+
+    gw.state.monitor = Less()
+    done = Purse("http://testserver", gw.mandate()["token"], http=gw.agent).pay(
+        5_000, CART, to="apex", why="w")
+    assert (done.status, done.paid_paise) == ("paid", 2_000)

@@ -39,7 +39,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -62,12 +64,36 @@ OK, REFUSED, NOBODY_THERE, NOT_KNOWN = 0, 1, 2, 3
 # --- saying things -------------------------------------------------------------
 
 
-def text(value: Any, most: int = 300) -> str:
+def text(value: Any, most: int | None = 300) -> str:
     """Somebody else's words, as words. What a terminal would obey is spelled out
     instead, because that it is there says something."""
-    shown = "".join(c if c.isprintable() else c.encode("unicode_escape").decode()
-                    for c in str(value))
-    return shown if len(shown) <= most else shown[:most - 1] + "…"
+    shown = "".join(c if c.isprintable() and c not in BLANK
+                    else c.encode("unicode_escape").decode() for c in str(value))
+    return shown if most is None or len(shown) <= most else shown[:most - 1] + "…"
+
+
+# Printable, python says, and nobody can see them.
+BLANK = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
+
+
+def _columns(c: str) -> int:
+    return 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+
+
+def _folded(line: str, width: int) -> str:
+    """One row of a card, cut to the terminal by us. Left to the terminal, the rest of a
+    long value begins where our own labels do, and can be made to look like one."""
+    rows, used = [""], 0
+    for c in line:
+        if used + _columns(c) > width:
+            rows.append(FOLD)
+            used = len(FOLD)
+        rows[-1] += c
+        used += _columns(c)
+    return "\n".join(rows)
+
+
+FOLD = " " * 27 + "| "
 
 
 def rupees(paise: Any) -> str:
@@ -171,9 +197,9 @@ def _refusal(response: httpx.Response, headers: dict[str, str]) -> Failed:
 def _cart(cart: Any, indent: str) -> str:
     """What is being bought, whatever shape the agent put it in."""
     if isinstance(cart, dict) and all(isinstance(v, (int, str)) for v in cart.values()):
-        lines = [f"{text(name)}  x {text(amount)}" for name, amount in cart.items()]
+        lines = [f"{text(name, None)}  x {text(amount, None)}" for name, amount in cart.items()]
     else:
-        lines = [text(line) for line in json.dumps(
+        lines = [text(line, None) for line in json.dumps(
             cart, indent=2, ensure_ascii=False, default=str).split("\n")]
     return f"\n{indent}".join(lines) or "nothing"
 
@@ -208,8 +234,10 @@ def _card(item: dict[str, Any]) -> str:
         who = "a standing policy"
         rows = [r for r in rows if r[0] not in ("our record of them", "authorised for",
                                                 "left on the mandate")]
-    return "\n".join([f"  {text(item.get('approval_id'))}   {amount}  to  {who}",
+    card = "\n".join([f"  {text(item.get('approval_id'))}   {amount}  to  {who}",
                       *(f"    {name:<22} {value}" for name, value in rows)])
+    width = max(40, shutil.get_terminal_size().columns)
+    return "\n".join(_folded(line, width) for line in card.split("\n"))
 
 
 def _here(when: Any) -> datetime | None:

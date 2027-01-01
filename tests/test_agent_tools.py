@@ -297,3 +297,15 @@ def test_the_old_pair_of_agents_asks_its_model_like_everybody_else(tools, build)
     """Given a bare name, the framework opens a client of its own, and the first 429
     ends the errand."""
     assert build(tools, "gemini-x").model.retry_options == llm.RETRY
+
+
+def test_asking_twice_about_what_waits_does_not_make_it_refused(gw, tools):
+    """The second answer was "an identical payment holds this", and that was read as a no.
+    The next round bought something else, and then the person said yes to the first."""
+    adopt(tools, *two_sellers()[:1])
+    gw.monitor(Verdict.ESCALATE, "odd")
+    pay_each(tools)
+    pay_each(tools)
+    assert tools.review_outcome()["status"] == "waiting"
+    tools.finish("continue", "try something else")
+    assert tools.finished
