@@ -10,11 +10,12 @@ is evaluated.
 
 from __future__ import annotations
 
+import base64
 import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from biscuit_auth import BlockBuilder, KeyPair
+from biscuit_auth import Biscuit, BlockBuilder, KeyPair
 
 from pocketchange import identity, token
 from pocketchange.policy import Grant, Operation
@@ -252,6 +253,58 @@ def test_a_child_is_not_said_to_outlive_its_mandate(gw):
                                          "context": "x", "ttl_seconds": 3600})
     assert datetime.fromisoformat(r.json()["expires"]) <= datetime.fromisoformat(
         m["expires"].replace("Z", "+00:00")) + timedelta(seconds=1)
+
+
+def test_it_ends_with_the_first_of_its_blocks_to_end(root):
+    """Not with the last one, which is the only one its holder can choose."""
+    soon = datetime.now(timezone.utc) + timedelta(minutes=5)
+    broker = child(root, ("delegate", "pay"), 5_000, expires=soon)
+    payer = child(broker, budget=100, to="agent://payer", expires=LATER)
+    assert abs(token.read(payer).expires - soon) < timedelta(seconds=1)
+
+
+def test_a_child_of_a_child_is_not_said_to_outlive_either(gw):
+    broker = gw.delegate(gw.mandate(ttl=3600)["token"], ("delegate", "pay"), ttl=120)
+    told = gw.agent.post("/delegate", json={
+        "token": broker, "tools": ["pay"], "budget_paise": 100, "context": "x",
+        "ttl_seconds": 3000}).json()["expires"]
+    left = datetime.fromisoformat(told) - datetime.now(timezone.utc)
+    assert left < timedelta(seconds=121)
+
+
+def test_a_card_counts_for_a_block_that_never_came_past_the_gateway(gw):
+    """Blocks are added offline. Asked only at /delegate, a card said nothing about
+    the agent that simply wrote the block itself."""
+    shopper = "aip:web:pocketchange.dev/shopper"             # its card: never pay
+    mine = token.deserialize(gw.mandate()["token"], gw.state.keys.verify_with)
+    for name, status in (("agent://nobody-knows", 200), (shopper, 403)):
+        snap = gw.snapshot()
+        r = gw.pay(token.serialize(child(mine, to=name)), 100, {"STA-A4-5": 1})
+        assert r.status_code == status, r.text
+        if status == 403:
+            gw.blocked(r, 403, snap, audit="pay")
+    # and one further down in the chain, under a name that has no card
+    below = child(child(mine, ("delegate", "pay"), to=shopper), budget=100, to="agent://other")
+    snap = gw.snapshot()
+    gw.blocked(gw.pay(token.serialize(below), 50), 403, snap, audit="pay")
+
+
+@pytest.mark.parametrize("more", [b"\xa2\x06\x03abc", b"\xa0\x06\x01"], ids=["text", "a_number"])
+def test_a_token_has_one_spelling(gw, more):
+    """The signatures cover the blocks and not the envelope around them, so something
+    can be added out there and everything still verifies. Kept as text anywhere, in a
+    log or a list of stopped ones, that is another token."""
+    raw = gw.mandate()["token"]
+    plain = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    altered = base64.urlsafe_b64encode(plain + more).decode().rstrip("=")
+    key = gw.state.root_public_key
+    assert Biscuit.from_base64(altered, key).revocation_ids == \
+        Biscuit.from_base64(raw, key).revocation_ids, "or this is not the case to test"
+    with pytest.raises(token.Forged, match="altered outside its signed part"):
+        token.deserialize(altered, key)
+    snap = gw.snapshot()
+    gw.blocked(gw.pay(altered, 100), 401, snap, audit="pay")
+    assert gw.pay(raw, 100).status_code == 200
 
 
 def test_the_audit_says_which_agent_paid_and_which_was_refused(gw):
