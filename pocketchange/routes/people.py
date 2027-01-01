@@ -150,6 +150,11 @@ def decide_approval(request: Request, approval_id: str,
     if stopped and stopped.id == EVERYTHING:
         # Not an answer to the question, so the question stays.
         raise HTTPException(503, {"denied": because_stopped(stopped)[0]})
+    if approved and approval.kind != "policy" and approval.is_open:
+        settlement.about_to(running.state, settlement.Payment(
+            mandate_id=approval.mandate_id, reservation_id=approval.reservation_id,
+            idempotency_key=approval.idempotency_key, amount_paise=approval.amount_paise,
+            context=approval.context, counterparty=approval.counterparty, actor=approval.agent))
     if approval.kind == "policy":
         return _decide_policy(approval, approved=approved, by=by, note=req.note)
     try:
@@ -260,11 +265,15 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
 
 def _still_in_service(approval: PendingApproval, by: str) -> None:
     """An agent whose card was withdrawn while it waited is not paid for."""
-    for name in approval.path:
+    for name, tools, budget in approval.grants:
         try:
-            running.state.registry.check_grant(name, ("pay",), approval.amount_paise)
+            running.state.registry.check_grant(name, tools, budget)
         except ExceedsCard as exc:
-            running.state.approvals.resolve(approval.id, approved=False, by="gateway", note=str(exc))
+            try:
+                running.state.approvals.resolve(
+                    approval.id, approved=False, by="gateway", note=str(exc))
+            except AlreadyResolved as done:
+                raise HTTPException(409, str(done)) from done
             release(approval.reservation_id)
             entry = running.state.audit.append(
                 mandate_id=approval.mandate_id, actor=by, tool="pay", decision=Decision.DENIED,

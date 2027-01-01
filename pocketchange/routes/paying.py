@@ -376,6 +376,10 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
                 if same is not None:
                     raise InFlight("this payment was sent before, with the name added or left "
                                    "out", same)
+                # Once more. The one we looked for may have finished while we were looking: its
+                # receipt is written before its note goes, so it is in one of the two.
+                if running.state.replays.paid(key):
+                    return None
                 return running.state.ledger.reserve(
                     mid, amount, key, exclusive=True, envelopes=envelopes)
         except InsufficientBudget as exc:

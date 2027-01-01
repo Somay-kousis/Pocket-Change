@@ -8,16 +8,19 @@ with nowhere to write them down.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import replace
 from datetime import timedelta
 
+import httpx
 import pytest
 
 from pocketchange import running, settlement
-from pocketchange.audit import AuditLog, AuditUnavailable
+from pocketchange.audit import AuditLog, AuditUnavailable, Decision
+from pocketchange.client import _outcome
 from pocketchange.monitor import Verdict
 from pocketchange.razorpay_client import PaymentUnknown
-from pocketchange.records import MemoryRecords
+from pocketchange.records import MemoryRecords, StoreUnavailable
 from tests._operator import approve
 from tests.attacks.conftest import Gateway
 
@@ -172,12 +175,10 @@ def test_after_a_write_that_failed_the_next_payment_waits_until_writing_works(mo
 
     def update(kind, key, change):
         if down and kind == AuditLog.KIND:
-            from pocketchange.records import StoreUnavailable
             raise StoreUnavailable("full")
         return real(kind, key, change)
 
     monkeypatch.setattr(records, "update", update)
-    from pocketchange.audit import Decision
     with pytest.raises(AuditUnavailable):
         log.append(mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED, reason="x")
     with pytest.raises(AuditUnavailable):
@@ -290,3 +291,138 @@ def test_a_payment_is_written_down_once(gw, monkeypatch, who):
     assert len(gw.state.rail.orders) == 1
     assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 1
     assert gw.state.counterparties.lookup("apex").orders == 1
+
+
+# --- what the review before the merge found -------------------------------------
+
+
+def test_a_resend_without_the_name_while_the_first_one_finishes(gw, monkeypatch):
+    """first finishes between our look at the receipts and our look at the notes"""
+    m = gw.mandate()
+    L, R = gw.state.ledger, gw.state.replays
+    settled, looked, done = threading.Event(), threading.Event(), threading.Event()
+    rec, opened = R.record, L.open_holds
+    out = []
+    def slow_record(*a, **k):
+        settled.set()
+        looked.wait(5)
+        return rec(*a, **k)
+
+    def pay_first():
+        out.append(gw.pay(m["token"], 5_000, CART, counterparty="apex").status_code)
+        done.set()
+
+    first = threading.Thread(target=pay_first)
+
+    def holds():
+        r = opened()
+        if threading.current_thread() is not first:
+            looked.set()
+            done.wait(5)
+        return r
+    monkeypatch.setattr(R, "record", slow_record)
+    first.start()
+    settled.wait(5)
+    monkeypatch.setattr(L, "open_holds", holds)
+    r = gw.pay(m["token"], 5000, CART)
+    first.join(5)
+    assert len(gw.state.rail.orders) == 1
+
+
+def test_the_sweep_does_not_take_what_a_person_just_approved(gw, monkeypatch):
+    m = gw.mandate()
+    held = gw.escalate(m["token"], amount=5000, cart=CART)
+    L = gw.state.ledger
+    h, = L.open_holds()
+    L._holds[h.id] = replace(h, created_at=h.created_at - timedelta(minutes=10))
+    real = gw.state.approvals.resolve
+    def then_sweep(*a, **k):
+        d = real(*a, **k)
+        settlement.recover(gw.state)
+        return d
+    monkeypatch.setattr(gw.state.approvals, "resolve", then_sweep)
+    r = approve(gw.operator, held)
+    assert r.status_code == 200
+
+
+def test_an_answer_that_comes_after_a_minute_is_written_down_once(gw, monkeypatch):
+    m = gw.mandate()
+    real = gw.state.rail.create_order
+    def slow(**k):
+        o = real(**k)
+        later = settlement.now() + timedelta(seconds=70)
+        with monkeypatch.context() as p:
+            p.setattr(settlement, "now", lambda: later)
+        return o
+    monkeypatch.setattr(gw.state.rail, "create_order", slow)
+    assert gw.pay(m["token"], 5000, CART, counterparty="apex").status_code == 200
+    assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 1
+
+
+def test_a_receipt_that_failed_is_written_later_and_the_entry_is_not(gw, monkeypatch):
+    m = gw.mandate()
+    def down(*a, **k):
+        raise StoreUnavailable("x")
+    with monkeypatch.context() as p:
+        p.setattr(gw.state.replays, "record", down)
+        assert gw.pay(m["token"], 5000, CART, counterparty="apex").status_code == 200
+    settlement.recover(gw.state)
+    assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 1
+
+
+def test_nothing_says_that_writing_works_again_when_it_never_failed(monkeypatch):
+    rec = MemoryRecords()
+    log = AuditLog(rec)
+    real = rec.update
+    inside = threading.Event()
+    def slow(kind, key, change):
+        inside.set()
+        time.sleep(.2)
+        return real(kind, key, change)
+    monkeypatch.setattr(rec, "update", slow)
+    t = threading.Thread(target=lambda: log.append(
+        mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED, reason="x"))
+    t.start()
+    inside.wait(5)
+    log.check()
+    t.join()
+    assert [e.reason for e in log.entries()] == ["x"]
+
+
+def test_a_second_click_on_it_is_told_that_it_was_answered(gw):
+    name = "aip:web:pocketchange.dev/buyer/studio"
+    card = {"name": "studio", "version": "1", "department": "ops", "owner": "asha",
+            "identity": name, "capabilities": ["pay"], "max_budget_paise": 50_000}
+    gw.operator.post("/agents", json=card)
+    payer = gw.delegate(gw.mandate()["token"], budget=20_000, to=name)
+    held = gw.escalate(payer, amount=5_000)
+    d = gw.state.approvals.get(held).digest
+    gw.operator.post("/agents/studio/withdraw")
+    assert approve(gw.operator, held, digest=d).status_code == 409
+    assert approve(gw.operator, held, digest=d).status_code == 409
+
+
+def test_a_payment_under_way_is_not_called_nothing(gw, monkeypatch):
+    m = gw.mandate()
+    real = gw.state.rail.create_order
+    got = []
+    def order(**k):
+        got.append(gw.pay(m["token"], 5000, CART))   # the resend after a client timeout
+        return real(**k)
+    monkeypatch.setattr(gw.state.rail, "create_order", order)
+    assert gw.pay(m["token"], 5000, CART).status_code == 200
+    assert _outcome(httpx.Response(got[0].status_code, json=got[0].json())).status == "not_known"
+
+
+def test_a_lowered_card_counts_for_what_was_waiting(gw):
+    name = "aip:web:pocketchange.dev/buyer/studio"
+    card = {"name": "studio", "version": "1", "department": "ops", "owner": "asha",
+            "identity": name, "capabilities": ["pay"], "max_budget_paise": 50_000}
+    gw.operator.post("/agents", json=card)
+    payer = gw.delegate(gw.mandate()["token"], budget=20_000, to=name)
+    held = gw.escalate(payer, amount=5_000)
+    r = gw.operator.post("/agents", json={**card, "version": "2", "max_budget_paise": 10_000})
+    gw.monitor(Verdict.ALLOW)
+    direct = gw.pay(payer, 4_000, {"n": 9})
+    assert direct.status_code == 403
+    assert approve(gw.operator, held).status_code == 409 and gw.state.rail.orders == []

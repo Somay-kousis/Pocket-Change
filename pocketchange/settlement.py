@@ -118,6 +118,12 @@ class Payment:
     empty: int = 0                  # times the rail said there is none
 
 
+def about_to(books: Books, payment: Payment) -> None:
+    """A person is saying yes. From here on this hold belongs to somebody again, however
+    long the question had been open, and the sweep leaves it alone."""
+    put(books.records, NOTES, payment.reservation_id, asdict(_dated(payment)))
+
+
 def charge(books: Books, payment: Payment) -> dict[str, Any]:
     """Ask the rail, once. Returns the receipt, or raises Refused or Unsettled."""
     # Before anything is asked: with nowhere to write it down, nothing is paid.
@@ -130,7 +136,8 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
     except LedgerUnavailable:
         raise                                    # the rail was not asked. recover() has the hold
     except LedgerError as exc:
-        raise Refused(f"this payment is already being made: {exc}", None) from exc
+        reason = f"this payment is already being made: {exc}"
+        raise Refused(reason, _note(books, payment, Decision.DENIED, reason)) from exc
 
     try:
         order = _ask(books, payment)
@@ -143,7 +150,9 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
             f"the call to the rail broke: {type(exc).__name__}")
         raise Unsettled(*_leave_open(books, payment, reason)) from exc
     with _alone_with(payment.reservation_id):
-        return _finish(books, payment, order.id)
+        # An answer that took a minute comes after the sweep has found the order itself.
+        found = books.replays.get(payment.idempotency_key)
+        return dict(found.result) if found else _finish(books, payment, order.id)
 
 
 def _ask(books: Books, payment: Payment) -> Order:
@@ -310,8 +319,12 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
         "mandate_id": payment.mandate_id, "remaining_paise": remaining,
         "replayed": False, "audit_seq": None, "audit_head": None,
     }
+    # The entry may be there already, when it was the receipt that could not be written.
+    there = next((e.seq for e in books.audit.entries(payment.mandate_id)
+                  if e.reason == "paid" and e.detail.get("order_id") == order_id),
+                 None) if extra.get("recovered") else None
     try:
-        result["audit_seq"] = books.audit.append(
+        result["audit_seq"] = there if there is not None else books.audit.append(
             mandate_id=payment.mandate_id, actor=payment.actor, tool="pay",
             decision=Decision.ALLOWED, reason="paid", context=payment.context,
             amount_paise=payment.amount_paise,

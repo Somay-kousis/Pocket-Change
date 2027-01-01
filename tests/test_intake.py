@@ -91,3 +91,10 @@ def test_a_rule_with_a_no_in_it_is_not_the_ceiling(said):
     """Taken out as one, each left the opposite of what was said: "Avoid anything"."""
     read = intake.read(said, {"ceiling_rupees": "50000", "sourcing": "catalogue"})
     assert read.proposal["task"].startswith(said)
+
+
+@pytest.mark.parametrize("said", ["Buy paper, do not spend more than Rs 5,000 on it",
+                                  "Never spend over Rs 5,000 on paper for the studio"])
+def test_a_ceiling_said_with_a_no_is_still_the_ceiling(said):
+    read = intake.read(said, {"ceiling_rupees": "5000", "sourcing": "catalogue"})
+    assert "5,000" not in read.proposal["task"]

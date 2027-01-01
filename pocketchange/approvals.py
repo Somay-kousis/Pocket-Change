@@ -107,6 +107,8 @@ class PendingApproval:
     subject_id: str = ""            # policy only: the standing order id
     agent: str = ""                 # payment only: whose token asked
     path: tuple[str, ...] = ()      # payment only: everyone it was handed through
+    # And what each of them was given: (name, tools, budget). A card is held against that.
+    grants: tuple[tuple[str, tuple[str, ...], int], ...] = ()
     requested_paise: int = 0        # payment only: before the monitor reduced it
     # Every block of the token that asked, so that withdrawing any of them also
     # withdraws the question.
@@ -124,7 +126,8 @@ class PendingApproval:
         for name in ("created_at", "expires_at", "decided_at"):
             row[name] = row[name].isoformat() if row[name] else None
         return {**row, "status": self.status.value, "chain": list(self.chain),
-                "path": list(self.path)}
+                "path": list(self.path),
+                "grants": [[name, list(tools), budget] for name, tools, budget in self.grants]}
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "PendingApproval":
@@ -132,7 +135,9 @@ class PendingApproval:
         for name in ("created_at", "expires_at", "decided_at"):
             row[name] = datetime.fromisoformat(row[name]) if row[name] else None
         return cls(**{**row, "status": ApprovalStatus(row["status"]),
-                      "chain": tuple(row["chain"]), "path": tuple(row["path"])})
+                      "chain": tuple(row["chain"]), "path": tuple(row["path"]),
+                      "grants": tuple((name, tuple(tools), budget)
+                                      for name, tools, budget in row.get("grants", ()))})
 
     @property
     def is_open(self) -> bool:
@@ -198,6 +203,7 @@ class ApprovalStore:
         not_after: datetime | None = None, chain: tuple[str, ...] = (),
         agent: str = "", requested_paise: int = 0, path: tuple[str, ...] = (),
         payee_record: str = "", judged: dict[str, Any] | None = None,
+        grants: tuple[tuple[str, tuple[str, ...], int], ...] = (),
     ) -> PendingApproval:
         """Put a question in front of a person.
 
@@ -226,6 +232,7 @@ class ApprovalStore:
             chain=tuple(chain),
             agent=agent,
             path=tuple(path),
+            grants=tuple(grants),
             payee_record=payee_record,
             requested_paise=requested_paise,
             judged=dict(judged or {}),

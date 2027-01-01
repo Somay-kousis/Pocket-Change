@@ -650,7 +650,7 @@ class Funnel:
             small = node.budget_paise < SMALLEST_ORDER_PAISE
             self.stopped.setdefault("rail limit", []).append(node.id)
             self._refuse(
-                node, RAIL_LIMIT,
+                node, "below the rail's smallest order" if small else RAIL_LIMIT,
                 amount_paise=node.budget_paise, limit_paise=self.bounds.max_leaf_paise,
                 hint=("an order is at least one rupee" if small else
                       "raise max_depth or widen fan-out so the leaves come out smaller"),

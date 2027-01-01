@@ -130,6 +130,8 @@ def _outcome(answer: httpx.Response) -> Outcome:
         return Outcome(WAITING, why, approval_id=str(detail.get("approval_id", "")))
     if detail.get("status") == "unsettled" or answer.status_code in (500, 502, 503, 504) and not said:
         return Outcome(NOT_KNOWN, why)
-    if answer.status_code in (429, 503) or detail.get("status") == "in_flight":
+    if detail.get("status") == "in_flight":
+        return Outcome(NOT_KNOWN, "the same payment is being made right now")
+    if answer.status_code in (429, 503):
         return Outcome(NOT_NOW, why)
     return Outcome(REFUSED, why)

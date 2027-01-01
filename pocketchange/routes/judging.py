@@ -161,7 +161,9 @@ def ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: str
         # authority behind it. Not with the token that asked: those live for minutes,
         # and this one asked in time.
         not_after=caller.chain.root.expires, chain=caller.chain.ids,
-        path=tuple(caller.chain.path), judged=what_it_did(judgement))
+        path=tuple(caller.chain.path), grants=tuple(
+            (link.name, link.tools or (), link.budget_paise) for link in caller.chain.links),
+        judged=what_it_did(judgement))
     try:
         entry = running.state.audit.append(
             mandate_id=caller.mandate_id, actor=caller.name, tool="pay",

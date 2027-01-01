@@ -211,15 +211,16 @@ class AuditLog:
             )
             entry = replace(draft, entry_hash=draft.compute_hash())
             if self._records is not None:
-                self._failed = True
                 try:
                     create(self._records, self.KIND, f"{entry.seq:012d}", entry.as_dict())
                 except RecordExists as exc:
+                    self._failed = True
                     # Two gateways on one store would each keep their own idea of
                     # the last entry. The second to write is stopped here.
                     raise AuditUnavailable(
                         f"entry {entry.seq} was written by another process") from exc
                 except StoreUnavailable as exc:
+                    self._failed = True
                     raise AuditUnavailable(str(exc)) from exc
             self._failed = False
             self._entries.append(entry)
