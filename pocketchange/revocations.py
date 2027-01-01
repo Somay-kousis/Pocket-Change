@@ -7,6 +7,9 @@ ever narrowed from it, including what was handed on offline and never came past
 this gateway.
 
 An id only has to be remembered for as long as the longest token could have lived.
+
+And there is one switch for all of it. When something is wrong and nobody knows yet
+which mandate it is, finding out should not come first.
 """
 
 from __future__ import annotations
@@ -27,6 +30,9 @@ class Withdrawal:
     at: datetime
 
 
+EVERYTHING = "*"                 # no block id looks like this
+
+
 class Revocations:
     KIND = "revoked"
 
@@ -40,12 +46,27 @@ class Revocations:
             "reason": reason, "by": by, "at": now.isoformat(), "until": until.isoformat()})
         return Withdrawal(block_id, reason, by, now)
 
-    def find(self, ids: Sequence[str]) -> Withdrawal | None:
-        """The first withdrawn block in this chain, counted from the person down.
+    def freeze(self, *, reason: str, by: str) -> Withdrawal:
+        """Stop everything, until somebody says otherwise."""
+        now = datetime.now(timezone.utc)
+        put(self._records, self.KIND, EVERYTHING, {
+            "reason": reason, "by": by, "at": now.isoformat(), "until": None})
+        return Withdrawal(EVERYTHING, reason, by, now)
+
+    def thaw(self) -> bool:
+        """Start again. Returns whether anything was stopped."""
+        frozen = self._records.get(self.KIND, EVERYTHING) is not None
+        delete(self._records, self.KIND, EVERYTHING)
+        return frozen
+
+    def find(self, ids: Sequence[str] = ()) -> Withdrawal | None:
+        """What stops this chain: everything being stopped, or the first withdrawn
+        block in it, counted from the person down.
 
         Asked of the store on every payment and never cached. A stop that takes
         effect at the next restart is not a stop.
         """
+        ids = [EVERYTHING, *ids]
         rows = self._records.get_all(self.KIND, ids)
         for block_id in ids:
             if block_id in rows:
@@ -57,5 +78,5 @@ class Revocations:
     def purge(self) -> None:
         now = datetime.now(timezone.utc)
         for key, row in self._records.all(self.KIND):
-            if datetime.fromisoformat(row["until"]) <= now:
+            if row["until"] and datetime.fromisoformat(row["until"]) <= now:
                 delete(self._records, self.KIND, key)

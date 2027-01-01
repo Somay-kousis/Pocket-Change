@@ -5,13 +5,16 @@ catalogue nobody consults is documentation, so this one is load-bearing: the
 gateway refuses to grant an agent a capability its published card does not
 declare, and refuses a budget above its published ceiling.
 
-That gives a second, independent bound on authority. Attenuation already stops a
-token being widened; the registry stops one being *minted* wider than the agent
-was ever approved for. They fail differently, which is the point - a bug in one
-does not silently disable the other.
+That gives a second bound on authority, of another kind. Attenuation already stops
+a token being widened; the registry stops one being *minted* wider than the agent
+was ever approved for.
 
   attenuation   a token cannot exceed its parent          cryptographic
   registry      an agent cannot exceed its approved card  organisational
+
+It binds agents that go by their own name. A name in a token is a claim, and an
+agent nobody registered is let through, so somebody set on passing a card can use
+another name. What they cannot pass is the budget and the scope they were given.
 
 Versioning matters for the same reason it matters for any deployed software: an
 agent whose prompt changed is a different agent, and a procurement team needs to
@@ -29,6 +32,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from .identity import one_spelling, same
 from .records import MemoryRecords, RecordExists, Records, create
 
 
@@ -50,7 +54,7 @@ class ExceedsCard(RegistryError):
 
 @dataclass(frozen=True)
 class AgentCard:
-    """What an agent is, and the most it may ever be trusted with."""
+    """What an agent is, and the most any one grant to it may carry."""
 
     name: str
     version: str
@@ -58,7 +62,7 @@ class AgentCard:
     owner: str
     identity: str                       # aip:web:... - the cryptographic id
     capabilities: tuple[str, ...]       # tools it may ever be granted
-    max_budget_paise: int               # ceiling it may ever be granted
+    max_budget_paise: int               # the most one grant may carry, not a running total
     model: str = ""
     description: str = ""
     approved: bool = True
@@ -119,6 +123,8 @@ class AgentRegistry:
         overwriting a version in place would make the audit trail unable to say
         which one spent the money.
         """
+        if one_spelling(card.identity) != card.identity or not card.identity.startswith("aip:"):
+            raise ValueError("a card is for an agent, named aip:web:... or aip:key:...")
         seq = 1 + max((row["seq"] for _, row in self._records.all(self.KIND)), default=0)
         try:
             create(self._records, self.KIND, card.ref, {**_as_row(card), "seq": seq})
@@ -153,7 +159,7 @@ class AgentRegistry:
 
     def by_identity(self, identity: str) -> AgentCard | None:
         """The card that governs a token's delegate id. None if unregistered."""
-        cards = [c for c in self._all() if c.identity == identity]
+        cards = [c for c in self._all() if same(c.identity, identity)]
         return cards[-1] if cards else None
 
     def discover(

@@ -44,6 +44,8 @@ from .policy import RUPEE
 FLOOR_DIVISOR = 8
 MIN_FLOOR_RUPEES = 1_000
 
+MAX_SUPPLIER_CHARS = 120
+
 
 @dataclass(frozen=True)
 class Question:
@@ -117,6 +119,12 @@ def _rupees(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return amount if amount > 0 else None
+
+
+def _supplier_name(value: Any) -> str | None:
+    """A name from anything a console might send. None if it is not usable."""
+    name = value.strip() if isinstance(value, str) else ""
+    return name if 0 < len(name) <= MAX_SUPPLIER_CHARS else None
 
 
 def floor_rupees(ceiling_rupees: int) -> int:
@@ -301,8 +309,12 @@ def read(
     *,
     extract: Callable[[str], Any] | None = None,
     defaults: dict[str, Any] | None = None,
+    most_paise: int | None = None,
 ) -> Reading:
     """Read a request, and say what is still missing.
+
+    `most_paise` is the largest run whoever is asking would accept. A ceiling over
+    it is asked about again, instead of turned into a proposal that is refused.
 
     Called repeatedly with a growing `answers` map: the console shows the
     questions, collects replies, and asks again. When nothing is left, the
@@ -320,6 +332,9 @@ def read(
     questions: list[Question] = []
 
     ceiling = _rupees(answers.get("ceiling_rupees"))
+    if ceiling is not None and most_paise is not None and ceiling * RUPEE > most_paise:
+        notes.append(f"One run may spend at most \u20b9{indian(most_paise // RUPEE)}.")
+        ceiling = None
     if ceiling is None:
         questions.append(_ceiling_question(understood))
 
@@ -328,8 +343,10 @@ def read(
         questions.append(_sourcing_question())
         sourcing = None
 
-    supplier = (answers.get("supplier") or understood.get("supplier") or "").strip() or None
+    supplier = _supplier_name(answers.get("supplier") or understood.get("supplier"))
     if sourcing == "specific" and not supplier:
+        if answers.get("supplier"):
+            notes.append(f"A supplier is one name, up to {MAX_SUPPLIER_CHARS} characters.")
         questions.append(_supplier_question())
 
     # Ask everything that is missing in one pass rather than one at a time. A

@@ -9,7 +9,12 @@ It models the two properties the code relies on and a dict would hide:
     changed since. If something did, the whole function runs again.
   * Every read in a transaction comes before every write.
 
-`on_read` lets a test slip another writer in at an exact moment.
+`on_read` lets a test slip another writer in at an exact moment, and
+`lose_next_reply` makes a commit that happens look like one that did not.
+
+Contention that outlives the retries is a bare ValueError, because that is what the
+real client raises. This used to have an exception of its own for it, and so hid
+that the ledger took the real one for a refusal.
 """
 
 from __future__ import annotations
@@ -24,10 +29,6 @@ MAX_ATTEMPTS = 5
 
 class AlreadyExists(Exception):
     """create() on a document that is there."""
-
-
-class Aborted(Exception):
-    """Contention that outlived the retries."""
 
 
 class Increment:
@@ -131,6 +132,8 @@ class Client:
         self._clock = itertools.count(1)
         self.on_read: Callable[[Ref], None] | None = None
         self.down = False           # every call fails, as an outage would
+        self.contended = False      # every commit finds that something changed
+        self.lose_next_reply = False
 
     def collection(self, name: str) -> Collection:
         return Collection(self, name)
@@ -181,7 +184,11 @@ def transactional(fn):
         for _ in range(MAX_ATTEMPTS):
             transaction._begin()
             result = fn(transaction, *args, **kwargs)
-            if transaction._client._apply(transaction._writes, transaction._reads):
+            client = transaction._client
+            if not client.contended and client._apply(transaction._writes, transaction._reads):
+                if client.lose_next_reply:
+                    client.lose_next_reply = False
+                    raise ConnectionError("no reply from firestore")
                 return result
-        raise Aborted("too much contention")
+        raise ValueError(f"Failed to commit transaction in {MAX_ATTEMPTS} attempts.")
     return run

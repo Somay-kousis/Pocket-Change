@@ -23,7 +23,7 @@ from typing import Iterator, Sequence
 from .ledger import (
     CHARGING, HELD, SETTLED, UNKNOWN, Envelope, LedgerError, LedgerState,
     LedgerUnavailable, Reservation, UnknownMandate, UnknownReservation, check_cap,
-    check_cover, check_open, check_phase, check_reduction, check_request, new_reservation,
+    check_ceiling, check_cover, check_open, check_phase, check_reduction, check_request, new_reservation,
     refuse_repeat)
 
 SCHEMA = """
@@ -128,8 +128,7 @@ class SqliteLedger:
             raise LedgerUnavailable(f"ledger file: {type(exc).__name__}: {exc}") from exc
 
     def open(self, mandate_id: str, cap_paise: int) -> LedgerState:
-        if cap_paise < 0:
-            raise ValueError(f"negative cap: {cap_paise}")
+        check_ceiling(cap_paise)
         with self._write() as conn:
             conn.execute("INSERT OR IGNORE INTO accounts (id, cap_paise) VALUES (?, ?)",
                          (mandate_id, cap_paise))
@@ -139,7 +138,7 @@ class SqliteLedger:
 
     def reserve(self, mandate_id: str, amount_paise: int, idempotency_key: str, *,
                 exclusive: bool = False, envelopes: Sequence[Envelope] = ()) -> Reservation:
-        check_request(amount_paise, idempotency_key)
+        check_request(amount_paise, idempotency_key, envelopes)
         with self._write() as conn:
             prior = conn.execute(f"SELECT {_HOLD_COLUMNS} FROM holds WHERE idempotency_key = ?",
                                  (idempotency_key,)).fetchone()

@@ -84,7 +84,8 @@ _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
 _AMBIGUOUS_4XX = frozenset({408, 409, 425})
 
 # Two documented 400s that mean an order may exist: the first attempt is still
-# being handled, or the receipt already has one.
+# being handled, or the receipt already has one. Wording changes, so what counts
+# is the order named in the error. This is for answers that leave it out.
 _MAY_EXIST = ("another request in progress", "receipt should be unique")
 
 
@@ -136,7 +137,8 @@ class RazorpayClient:
         status = response.status_code
         if 400 <= status < 500 and status not in _AMBIGUOUS_4XX:
             said = _description(response)
-            if _is_their_trouble(response) or any(m in said.lower() for m in _MAY_EXIST):
+            if _is_their_trouble(response) or _names_an_order(response) \
+                    or any(m in said.lower() for m in _MAY_EXIST):
                 raise PaymentUnknown(f"Razorpay answered {status}: {said}")
             raise PaymentError(f"Razorpay rejected the order ({status}): {said}")
         if not 200 <= status < 300:
@@ -181,6 +183,14 @@ def _is_their_trouble(response: httpx.Response) -> bool:
         return error.get("code") in ("SERVER_ERROR", "GATEWAY_ERROR") \
             or error.get("source") == "internal"
     except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _names_an_order(response: httpx.Response) -> bool:
+    """A rejection with an order id in it is about an order that exists."""
+    try:
+        return bool(response.json()["error"]["metadata"]["order_id"])
+    except (ValueError, KeyError, TypeError):
         return False
 
 

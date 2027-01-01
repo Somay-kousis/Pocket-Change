@@ -15,9 +15,12 @@ hand it narrow authority without anyone provisioning anything first.
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass
 
 from biscuit_auth import KeyPair, PrivateKey, PublicKey
+
+from .policy import canonical_name
 
 WEB_PREFIX = "aip:web:"
 KEY_PREFIX = "aip:key:ed25519:"
@@ -58,6 +61,41 @@ class Identity:
         # is a private key that has been disclosed.
         held = "with key" if self.keypair else "public"
         return f"Identity({self.aip_id!r}, {held})"
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_WEB = re.compile(rf"{_LABEL}(?:\.{_LABEL})*(?:/(?!\.\.?(?:/|$))[A-Za-z0-9._~-]+)*")
+
+
+def one_spelling(name: str) -> str:
+    """The name itself, if it is written the one way that counts. Or ValueError.
+
+    Names are compared as text: by the registry, which decides what an agent may
+    hold, and by people reading the audit. A slash on the end, a capital in the
+    host or an encoded letter is the same address to a browser and another agent
+    to us, so any of them was a way round a card. Refused rather than repaired,
+    because repairing it would be deciding who was meant.
+
+    Anything that does not claim to be an AIP name is a label, and labels are free.
+    """
+    if not canonical_name(name).startswith("aip:"):
+        return name
+    if name.startswith(WEB_PREFIX) and _WEB.fullmatch(name[len(WEB_PREFIX):]):
+        return name
+    if name.startswith(KEY_PREFIX):
+        raw = name[len(KEY_PREFIX):]
+        if re.fullmatch(r"[A-Za-z0-9_-]{43}", raw) and _b64(
+                base64.urlsafe_b64decode(raw + "=")) == raw:
+            return name
+    raise ValueError(f"not how an AIP name is written: {name[:80]!r}")
+
+
+def same(one: str, other: str) -> bool:
+    """Do these name the same agent? Case does not make another one of a web name.
+    In a key it does."""
+    if one.startswith(WEB_PREFIX) and other.startswith(WEB_PREFIX):
+        return one.casefold() == other.casefold()
+    return one == other
 
 
 def web(host: str, path: str, *, keypair: KeyPair | None = None) -> Identity:

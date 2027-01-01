@@ -30,8 +30,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any
-
 from .razorpay_client import Order, PaymentError
 
 # Chains this is allowed to address. Test networks, deliberately.
@@ -100,6 +98,8 @@ class ChainRail:
         # see what the number meant.
         self.paise_per_unit = paise_per_unit
 
+    is_simulated = True             # it builds the transfer and nobody sends it
+
     @property
     def is_test_mode(self) -> bool:
         """Always. The constructor refuses every chain for which it is not."""
@@ -112,8 +112,7 @@ class ChainRail:
         the amount the ledger reserved. The remainder is lost to rounding, which
         is the correct direction for it to be lost in.
         """
-        units = amount_paise / self.paise_per_unit
-        return int(units * (10 ** self.decimals))
+        return amount_paise * 10 ** self.decimals // self.paise_per_unit
 
     def create_order(
         self, *, amount_paise: int, receipt: str, notes: dict[str, str]
@@ -158,6 +157,10 @@ class ChainRail:
             status="created",
             raw=intent,
         )
+
+    def find_order(self, receipt: str) -> Order | None:
+        """None, always. Nothing was ever sent, so nothing can be out there."""
+        return None
 
 
 def from_env() -> ChainRail | None:

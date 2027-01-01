@@ -52,6 +52,7 @@ class KeyRing:
     # key id -> (public key, when it stops being accepted). Only the public half
     # is kept: a retired key has nothing left to sign.
     retired: dict[int, tuple[PublicKey, datetime]] = field(default_factory=dict)
+    kept: bool = True               # False: it dies with the process, and so does every mandate
 
     @property
     def key_id(self) -> int:
@@ -147,7 +148,8 @@ def _kept_seed(path: Path) -> bytes:
     raw = path.read_bytes()
     if path.stat().st_mode & 0o077:
         raise DamagedKey(f"{path} can be read by other users of this machine. If nobody "
-                         f"has, run: chmod 600 {path}")
+                         f"has, run: chmod 600 {path}. If a secret store put it there, hand "
+                         "it over in POCKETCHANGE_ROOT_KEY or POCKETCHANGE_AUDIT_KEY instead")
     return _checked(raw, str(path))
 
 
@@ -217,5 +219,5 @@ def from_env() -> KeyRing:
         where = "POCKETCHANGE_ROOT_KEY"
         return KeyRing(_pair(_checked(_from_hex(handed_in, where), where)))
     if os.getenv("POCKETCHANGE_EPHEMERAL_KEYS") == "1":
-        return KeyRing(KeyPair())
+        return KeyRing(KeyPair(), kept=False)
     return load_or_create()

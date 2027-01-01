@@ -187,9 +187,23 @@ class Ledger(Protocol):
 # read and write atomically.
 
 
-def check_request(amount_paise: int, idempotency_key: str) -> None:
-    if amount_paise <= 0:
+def whole_paise(amount: int) -> int:
+    """An int, and nothing that only behaves like one.
+
+    Every limit here is a comparison, and not-a-number is not greater than any
+    cap: a hold of nan would pass all of them and then make every later sum nan.
+    """
+    if type(amount) is not int:
+        raise ValueError(f"money is whole paise, got {amount!r}")
+    return amount
+
+
+def check_request(amount_paise: int, idempotency_key: str,
+                  envelopes: Sequence[Envelope] = ()) -> None:
+    if whole_paise(amount_paise) <= 0:
         raise ValueError(f"reservation must be positive, got {amount_paise}")
+    for _, cap in envelopes:
+        check_ceiling(cap)
     if not idempotency_key.strip():
         raise ValueError("idempotency key is required")
 
@@ -202,6 +216,11 @@ def refuse_repeat(prior: Reservation, *, exclusive: bool) -> Reservation:
     if exclusive:
         raise InFlight(f"an identical payment holds key {prior.idempotency_key[:12]}", prior)
     return prior
+
+
+def check_ceiling(cap_paise: int) -> None:
+    if whole_paise(cap_paise) < 0:
+        raise ValueError(f"negative cap: {cap_paise}")
 
 
 def check_cap(account: str, existing_cap: int, asked_cap: int) -> None:
@@ -245,7 +264,7 @@ def check_phase(reservation: Reservation, wanted: str) -> None:
 def check_reduction(reservation: Reservation, amount_paise: int) -> int:
     """How much comes free. Down only, and only before the rail has been asked."""
     check_phase(reservation, HELD)
-    if not 0 < amount_paise < reservation.amount_paise:
+    if not 0 < whole_paise(amount_paise) < reservation.amount_paise:
         raise ValueError(
             f"a hold of {reservation.amount_paise}p cannot be reduced to {amount_paise}p")
     return reservation.amount_paise - amount_paise
@@ -274,8 +293,7 @@ class MemoryLedger:
 
     def open(self, mandate_id: str, cap_paise: int) -> LedgerState:
         """Register a ceiling. Safe to call repeatedly with the same cap."""
-        if cap_paise < 0:
-            raise ValueError(f"negative cap: {cap_paise}")
+        check_ceiling(cap_paise)
         with self._lock:
             existing = self._mandates.get(mandate_id)
             if existing is None:
@@ -300,7 +318,7 @@ class MemoryLedger:
         shared, because the gateway charges whatever reservation it is given and
         two requests holding the same one both reach the rail.
         """
-        check_request(amount_paise, idempotency_key)
+        check_request(amount_paise, idempotency_key, envelopes)
         with self._lock:
             prior = self._by_key.get(idempotency_key)
             if prior is not None:
@@ -458,17 +476,30 @@ class FirestoreLedger:
         return self._db.collection(f"{self._prefix}_keys").document(idempotency_key)
 
     def _run(self, fn: Any) -> Any:
-        """One transaction. Anything but our own refusal means it did not happen."""
+        """One transaction. Anything but our own refusal means we do not know that
+        it happened.
+
+        Ours are told apart by where they were raised, not by their type. The
+        client gives up on a contended document with a plain ValueError.
+        """
+        ours: list[Exception] = []
+
+        def txn(transaction: Any) -> Any:
+            try:
+                return fn(transaction)
+            except (LedgerError, ValueError) as exc:
+                ours.append(exc)
+                raise
+
         try:
-            return self._firestore.transactional(fn)(self._db.transaction())
-        except (LedgerError, ValueError):
-            raise
+            return self._firestore.transactional(txn)(self._db.transaction())
         except Exception as exc:  # noqa: BLE001 - the client raises many types
+            if ours and exc is ours[-1]:
+                raise
             raise LedgerUnavailable(f"ledger store: {type(exc).__name__}") from exc
 
     def open(self, mandate_id: str, cap_paise: int) -> LedgerState:
-        if cap_paise < 0:
-            raise ValueError(f"negative cap: {cap_paise}")
+        check_ceiling(cap_paise)
         ref = self._account(mandate_id)
 
         def txn(transaction: Any) -> LedgerState:
@@ -485,7 +516,7 @@ class FirestoreLedger:
 
     def reserve(self, mandate_id: str, amount_paise: int, idempotency_key: str, *,
                 exclusive: bool = False, envelopes: Sequence[Envelope] = ()) -> Reservation:
-        check_request(amount_paise, idempotency_key)
+        check_request(amount_paise, idempotency_key, envelopes)
         key_ref = self._key(idempotency_key)
         held = new_reservation(mandate_id, amount_paise, idempotency_key, envelopes)
 
@@ -523,7 +554,14 @@ class FirestoreLedger:
             transaction.set(key_ref, {"reservation_id": held.id})
             return held
 
-        return self._run(txn)
+        try:
+            return self._run(txn)
+        except LedgerUnavailable:
+            # It may have been stored and only the answer lost. Nobody else can
+            # have made a hold with this id.
+            if self._read(lambda: self._hold(held.id).get().to_dict()) is None:
+                raise
+            return held
 
     def reduce(self, reservation_id: str, amount_paise: int) -> Reservation:
         ref = self._hold(reservation_id)

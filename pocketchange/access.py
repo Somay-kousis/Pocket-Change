@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
@@ -27,7 +29,7 @@ OPEN = "open"            # anyone. Nothing here names an amount, a party or a ma
 HOLDER = "holder"        # the caller proves itself with an AIP token, in the handler
 OPERATOR = "operator"    # a person's decision. Never anyone else's, not even on a demo
 CONSOLE = "console"      # what the console shows and starts: the operator's, or
-                         # everyone's on a deployment that set a demo token
+                         # everyone's on a deployment that says it is a public demo
 
 ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/status"): OPEN,
@@ -44,17 +46,19 @@ ACCESS: dict[tuple[str, str], str] = {
     ("POST", "/payout"): HOLDER,
     ("POST", "/delegate"): HOLDER,
     ("POST", "/revoke"): HOLDER,         # or the operator
+    ("GET", "/mandates/{mandate_id}"): HOLDER,      # or the console
+    ("POST", "/events"): HOLDER,         # a run, for its own tree. Or the operator
 
+    ("POST", "/freeze"): OPERATOR,
+    ("DELETE", "/freeze"): OPERATOR,
     ("POST", "/mandates"): OPERATOR,
     ("POST", "/approvals/{approval_id}"): OPERATOR,
     ("POST", "/agents"): OPERATOR,
     ("POST", "/agents/{name}/withdraw"): OPERATOR,
     ("GET", "/unsettled"): OPERATOR,
     ("POST", "/unsettled"): OPERATOR,
-    # Not the console's, even on a demo. Anyone could draw payments nobody made
-    # into the run somebody is watching, or queue a policy that the approval card
-    # then called "your instruction".
-    ("POST", "/events"): OPERATOR,
+    # Not the console's, even on a demo. Anyone could queue a policy, and the
+    # approval card then called it "your instruction".
     ("POST", "/standing"): OPERATOR,
     ("GET", "/audit/lines"): OPERATOR,
 
@@ -62,7 +66,6 @@ ACCESS: dict[tuple[str, str], str] = {
     ("GET", "/audit/verify"): CONSOLE,
     ("GET", "/incident/{audit_seq}"): CONSOLE,
     ("GET", "/approvals"): CONSOLE,
-    ("GET", "/mandates/{mandate_id}"): CONSOLE,
     ("GET", "/counterparties"): CONSOLE,
     ("GET", "/agents"): CONSOLE,
     ("GET", "/agents/{name}"): CONSOLE,
@@ -246,6 +249,57 @@ class BodyLimit:
             return message
 
         await self.app(scope, counted, send)
+
+
+class DemoGate:
+    """On a deployment with a demo token, every write has to carry it.
+
+    Around the whole application rather than on each route, and that is the
+    point: gating routes one at a time left POST /approvals open on the first
+    pass. A rule that has to be remembered at each new route is a rule that will
+    be forgotten at one of them.
+    """
+
+    def __init__(self, app: ASGIApp, token: Callable[[], str]) -> None:
+        self.app, self.token = app, token
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        wanted = self.token() if scope["type"] == "http" else ""
+        if wanted and scope["method"] not in SAFE_METHODS:
+            offered = (Headers(scope=scope).get("x-demo-token") or "").strip()
+            # Bytes, not str: compare_digest raises TypeError on a non-ASCII str,
+            # so one accented character in the header was a 500 instead of a 401.
+            if not hmac.compare_digest(offered.encode(), wanted.encode()):
+                await JSONResponse({"detail": {
+                    "denied": "this deployment gates writes behind a demo token",
+                    "hint": "send X-Demo-Token"}}, 401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class OwnHosts:
+    """Answer only to our own names, when POCKETCHANGE_HOSTS lists them.
+
+    A page on another site can have its name point at 127.0.0.1. To the browser
+    that page and this gateway are then the same origin, and everything that
+    relies on them being different stops working. The name it was reached by is
+    still in the request.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        names = {n.strip().lower() for n in os.environ.get("POCKETCHANGE_HOSTS", "").split(",")}
+        names.discard("")
+        if scope["type"] == "http" and names:
+            asked = (Headers(scope=scope).get("host") or "").strip().lower()
+            name = asked if asked.endswith("]") else asked.rsplit(":", 1)[0]
+            if name not in names:
+                await JSONResponse({"detail": {"denied": "this gateway has another name"}},
+                                   421)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 # Everything the console needs comes from this origin, so nothing else is

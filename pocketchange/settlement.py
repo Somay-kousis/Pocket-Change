@@ -32,7 +32,9 @@ from .approvals import ApprovalStore
 from .audit import AuditLog, AuditUnavailable, Decision
 from .counterparties import CounterpartyBook
 from .idempotency import ReplayStore
-from .ledger import CHARGING, HELD, UNKNOWN, Ledger, LedgerError, Reservation, UnknownReservation
+from .ledger import (
+    CHARGING, HELD, UNKNOWN, Ledger, LedgerError, LedgerUnavailable, Reservation,
+    UnknownReservation)
 from .razorpay_client import Order, PaymentError, PaymentRail, PaymentUnknown, receipt_for
 from .records import Records, StoreUnavailable, delete, put
 
@@ -113,6 +115,8 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
     try:
         # Exactly one caller gets past this line for a given hold.
         books.ledger.begin_charge(payment.reservation_id)
+    except LedgerUnavailable:
+        raise                                    # the rail was not asked. recover() has the hold
     except LedgerError as exc:
         raise Refused(f"this payment is already being made: {exc}", None) from exc
 
@@ -272,6 +276,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
                 extra: dict[str, Any]) -> dict[str, Any]:
     result = {
         "order_id": order_id, "amount_paise": payment.amount_paise,
+        "payee": payment.counterparty,
         "mandate_id": payment.mandate_id, "remaining_paise": remaining,
         "replayed": False, "audit_seq": None, "audit_head": None,
     }

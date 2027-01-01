@@ -32,6 +32,17 @@ _INVISIBLE_SEPARATORS = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u
 _TAGS = {cp: None for cp in range(0xE0000, 0xE0080)}
 
 
+def mend(text: str) -> str:
+    """The same text, with any broken character replaced.
+
+    Half of a surrogate pair gets in through JSON and cannot leave through UTF-8.
+    Kept in the audit or in the queue, one of them makes every later read fail.
+    """
+    if text.isascii():
+        return text
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def mark(text: str) -> str:
     """Interleave the marker between words. Idempotent.
 

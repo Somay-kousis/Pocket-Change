@@ -27,9 +27,12 @@ from enum import Enum
 from typing import Any
 
 from .idempotency import canonical
-from .records import MemoryRecords, Records, create
+from .records import MemoryRecords, Records, create, delete
 
 DEFAULT_TTL = timedelta(minutes=15)
+# An answered question stays this long, so that answering it again says so. What
+# was decided is in the audit, which is where it is kept.
+KEEP_ANSWERED = timedelta(days=1)
 
 
 class ApprovalStatus(str, Enum):
@@ -99,6 +102,7 @@ class PendingApproval:
     idempotency_key: str = ""       # payment only
     subject_id: str = ""            # policy only: the standing order id
     agent: str = ""                 # payment only: whose token asked
+    path: tuple[str, ...] = ()      # payment only: everyone it was handed through
     requested_paise: int = 0        # payment only: before the monitor reduced it
     # Every block of the token that asked, so that withdrawing any of them also
     # withdraws the question.
@@ -112,7 +116,8 @@ class PendingApproval:
         row = asdict(self)
         for name in ("created_at", "expires_at", "decided_at"):
             row[name] = row[name].isoformat() if row[name] else None
-        return {**row, "status": self.status.value, "chain": list(self.chain)}
+        return {**row, "status": self.status.value, "chain": list(self.chain),
+                "path": list(self.path)}
 
     @classmethod
     def from_row(cls, row: dict[str, Any]) -> "PendingApproval":
@@ -120,7 +125,7 @@ class PendingApproval:
         for name in ("created_at", "expires_at", "decided_at"):
             row[name] = datetime.fromisoformat(row[name]) if row[name] else None
         return cls(**{**row, "status": ApprovalStatus(row["status"]),
-                      "chain": tuple(row["chain"])})
+                      "chain": tuple(row["chain"]), "path": tuple(row["path"])})
 
     @property
     def is_open(self) -> bool:
@@ -152,6 +157,7 @@ class PendingApproval:
             "requested_paise": self.requested_paise or self.amount_paise,
             "payee": self.counterparty,
             "agent": self.agent,
+            "path": list(self.path),
             "digest": self.digest,
             "cart": self.cart,
             "reason": self.reason,
@@ -182,7 +188,7 @@ class ApprovalStore:
         reservation_id: str = "", idempotency_key: str = "", subject_id: str = "",
         counterparty: str = "", ttl: timedelta | None = None,
         not_after: datetime | None = None, chain: tuple[str, ...] = (),
-        agent: str = "", requested_paise: int = 0,
+        agent: str = "", requested_paise: int = 0, path: tuple[str, ...] = (),
     ) -> PendingApproval:
         """Put a question in front of a person.
 
@@ -210,6 +216,7 @@ class ApprovalStore:
             expires_at=min(deadline, not_after) if not_after else deadline,
             chain=tuple(chain),
             agent=agent,
+            path=tuple(path),
             requested_paise=requested_paise,
         )
         create(self._records, self.KIND, approval.id, approval.as_row())
@@ -274,6 +281,14 @@ class ApprovalStore:
                 except AlreadyResolved:
                     pass                         # answered in the last instant
         return stale
+
+    def purge(self) -> None:
+        """Drop what was answered a while ago. Every look at the queue reads all
+        of it."""
+        old = datetime.now(timezone.utc) - KEEP_ANSWERED
+        for key, row in self._records.all(self.KIND):
+            if row["decided_at"] and datetime.fromisoformat(row["decided_at"]) <= old:
+                delete(self._records, self.KIND, key)
 
     def __len__(self) -> int:
         return len(self._records.all(self.KIND))

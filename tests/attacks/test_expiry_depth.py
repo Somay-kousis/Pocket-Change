@@ -11,7 +11,6 @@ import pytest
 from pocketchange import token
 from pocketchange.policy import Grant
 from tests._operator import approve
-from tests.attacks.conftest import LIMIT_NO_REVOCATION
 
 
 def _expired_mandate(gw, seconds_ago=1, budget=50_000, depth=3):
@@ -216,14 +215,13 @@ def test_offline_layer_cannot_raise_max_depth(gw):
     gw.blocked(gw.pay(deep, 500), 403, snap, audit="pay")
 
 
-# --- what the README already says we cannot stop --------------------------------
+# --- and before it expires -----------------------------------------------------
 
 @pytest.mark.agent
-@pytest.mark.xfail(strict=True, reason=LIMIT_NO_REVOCATION)
 def test_leaked_token_keeps_spending_after_the_operator_wants_it_stopped(gw):
+    """A known limit until there was a way to withdraw a live mandate."""
     m = gw.mandate()
-    # No route exists to withdraw a live mandate; this is what one would do.
-    gw.operator.post(f"/mandates/{m['mandate_id']}/revoke")
+    gw.operator.post("/revoke", json={"mandate_id": m["mandate_id"], "reason": "it leaked"})
     snap = gw.snapshot()
     r = gw.pay(m["token"], 1_000)
     assert r.status_code in (401, 403)

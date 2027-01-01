@@ -15,11 +15,12 @@ writes to both: the audit log for what happened, this for what is happening.
 
 from __future__ import annotations
 
+import asyncio
 import queue
 import threading
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any, AsyncIterator
 
 # The vocabulary. A closed set, because a free-text `kind` becomes unfilterable
 # within a week and the CLI has to render each of these differently.
@@ -132,22 +133,39 @@ class EventBus:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
-    def stream(self, *, replay: bool = True, timeout: float = 15.0) -> Iterator[Event | None]:
+    async def follow(self, *, replay: bool = True, keep_alive: float = 15.0,
+                     every: float = 0.1) -> AsyncIterator[Event | None]:
         """Yield events as they arrive; None on idle, so a caller can keep-alive.
 
         Replays history first by default. A dashboard opened halfway through a
         run should show the tree so far, not an empty screen and a rumour that
         something is happening.
+
+        It looks ten times a second and holds nothing while it waits. It used to
+        wait in a thread, and the threads it waited in are the ones that make
+        payments. Being woken instead would tie the bus to one event loop, and
+        what writes to it runs in threads of its own.
         """
-        q = self.subscribe()
+        q: queue.Queue[Event] = queue.Queue(maxsize=self._queue_size)
+        with self._lock:                         # both at once, so nothing is sent twice
+            self._subscribers.append(q)
+            so_far = list(self._history) if replay else []
         try:
-            if replay:
-                yield from self.history()
+            for event in so_far:
+                yield event
+            quiet = 0.0
             while True:
                 try:
-                    yield q.get(timeout=timeout)
+                    event = q.get_nowait()
                 except queue.Empty:
-                    yield None
+                    if quiet >= keep_alive:
+                        quiet = 0.0
+                        yield None
+                    await asyncio.sleep(every)
+                    quiet += every
+                else:
+                    quiet = 0.0
+                    yield event
         finally:
             self.unsubscribe(q)
 
@@ -163,16 +181,15 @@ class RemoteBus:
     could fail a payment would be worse than no progress line. It keeps a local
     history too, so a caller can still inspect what it tried to send.
 
-    NOTE, said plainly: POST /events is unauthenticated, so anything that can
-    reach the gateway can write to the live view. That is acceptable only because
-    the stream is explicitly not a record - nothing is reconciled against it, and
-    the audit log, which is authenticated and hash-linked, is untouched by it. If
-    this stream ever becomes evidence, this endpoint needs a token.
+    `token` is any token of the run being drawn. The gateway reads the run from
+    it, so a process can draw its own tree and no other. It is not the operator's
+    credential, which the agent's process must never hold.
     """
 
-    def __init__(self, url: str, *, timeout: float = 2.0) -> None:
+    def __init__(self, url: str, *, token: str = "", timeout: float = 2.0) -> None:
         self.url = url.rstrip("/")
         self.timeout = timeout
+        self._headers = {"X-AIP-Token": token} if token else {}
         self._local = EventBus()
         self.failures = 0
 
@@ -185,7 +202,8 @@ class RemoteBus:
         try:
             import httpx
 
-            httpx.post(f"{self.url}/events", json=event.as_dict(), timeout=self.timeout)
+            httpx.post(f"{self.url}/events", json=event.as_dict(), headers=self._headers,
+                       timeout=self.timeout)
         except Exception:  # noqa: BLE001 - never fail a run over a progress line
             self.failures += 1
         return event

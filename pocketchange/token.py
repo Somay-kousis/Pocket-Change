@@ -37,7 +37,7 @@ from biscuit_auth import (
 )
 
 from . import policy
-from .identity import Identity
+from .identity import Identity, one_spelling, same
 from .policy import Grant, Operation, canonical_name
 
 
@@ -52,6 +52,10 @@ class Forged(TokenError):
     the system working. Collapsing them into one error would make the audit log
     unable to tell those apart.
     """
+
+
+class NoTime(TokenError):
+    """Working out the answer took too long. That is not a no."""
 
 
 class Denied(TokenError):
@@ -89,6 +93,8 @@ def _why(exc: AuthorizationError) -> str:
 # valid payments were being refused at random under load. What bounds a hostile
 # token is that only the few check shapes in policy.py are ever evaluated.
 MAX_CHECK_TIME = timedelta(milliseconds=250)
+# The library says this for any of its limits, and has no type of its own for it.
+_OUT_OF_TIME = "Reached Datalog execution limits"
 
 
 # --- writing -------------------------------------------------------------------
@@ -167,8 +173,9 @@ def attenuate(token: Biscuit, *, to: Identity | str, grant: Grant, context: str,
     if not reason:
         raise ValueError("AIP requires a non-empty context on every delegation block")
 
+    name = one_spelling(policy.plain_name(to.aip_id if isinstance(to, Identity) else to))
     params: dict[str, object] = {
-        "delegate": policy.plain_name(to.aip_id if isinstance(to, Identity) else to),
+        "delegate": name,
         "context": reason,
         "tools": list(grant.tools),
         "budget": grant.budget_paise,
@@ -236,6 +243,12 @@ class Chain:
     @property
     def ids(self) -> tuple[str, ...]:
         return tuple(link.id for link in self.all)
+
+    @property
+    def path(self) -> list[str]:
+        """Every name it was handed to, in order. The last is the holder's own
+        claim. The ones before it were written by whoever handed it on."""
+        return [link.name for link in self.links]
 
     @property
     def depth(self) -> int:
@@ -358,6 +371,13 @@ def read(token: Biscuit) -> Chain:
         purpose=bytes.fromhex(first["purpose"]) if first["purpose"] else None,
         approve_above_paise=int(first["approve_above"]) if first["approve_above"] else None,
         request=request)
+    for place, link in enumerate(chain.links, start=1):
+        try:
+            one_spelling(link.name)
+        except ValueError:
+            raise Denied(f"block {place} names an agent in a way no agent is named") from None
+        if same(link.name, chain.root.name):
+            raise Denied(f"block {place} carries the name of whoever signed the first one")
     for index, link in enumerate(chain.links[:-1], start=1):
         if "delegate" not in (link.tools or ()):
             raise Denied(f"block {index + 1} was added by somebody who may not delegate")
@@ -400,6 +420,8 @@ def verify(token: Biscuit, op: Operation, *, asked: bytes | None = None) -> None
         # refusal too, and it used to surface as a server error.
         builder.build(token).authorize()
     except AuthorizationError as exc:
+        if str(exc) == _OUT_OF_TIME:
+            raise NoTime(f"{op.tool} could not be checked in time") from exc
         raise Denied(f"{op.tool} for {op.amount_paise}p at depth {op.depth}: {exc}",
                      _why(exc)) from exc
 

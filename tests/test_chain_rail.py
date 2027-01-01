@@ -114,3 +114,26 @@ def test_a_mainnet_id_in_the_environment_still_fails(monkeypatch):
     monkeypatch.setenv("POCKETCHANGE_CHAIN_ID", "1")
     with pytest.raises(ValueError):
         from_env()
+
+
+@pytest.mark.parametrize("decimals", [2, 6, 18])
+def test_the_amount_is_exact_to_the_last_digit(decimals):
+    """It went through a float, and a float has about sixteen digits. At eighteen
+    decimals one amount in ten was wrong, some of them upwards."""
+    rail = ChainRail(decimals=decimals)
+    for paise in range(1, 1_000):
+        assert rail.amount_in_base_units(paise) == paise * 10**decimals // 100
+
+
+@pytest.mark.parametrize("rate", [83, 87, 8_735])
+def test_what_does_not_divide_is_rounded_down(rate):
+    rail = ChainRail(paise_per_unit=rate)
+    for paise in (1, rate - 1, rate, rate + 1, 99_999_999_999):
+        units = rail.amount_in_base_units(paise)
+        assert units * rate <= paise * 10**6 < (units + 1) * rate
+
+
+def test_it_can_be_asked_about_an_order_like_any_other_rail():
+    """It sends nothing, so there is never one out there that we lost sight of."""
+    rail = ChainRail()
+    assert rail.find_order("idem-abc") is None and rail.is_simulated is True

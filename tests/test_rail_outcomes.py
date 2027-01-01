@@ -70,6 +70,24 @@ def test_a_rejection_that_means_the_order_may_exist(said):
         ask(lambda r: httpx.Response(400, json=body))
 
 
+@pytest.mark.parametrize("status", [400, 409, 500])
+def test_a_rejection_that_names_an_order_is_not_a_refusal(status):
+    """Razorpay's own guide: the sign of a duplicate is the order id in the error,
+    and the wording is not to be relied on."""
+    body = {"error": {"code": "BAD_REQUEST_ERROR", "description": "worded some other way",
+                      "metadata": {"order_id": "order_A"}}}
+    with pytest.raises(PaymentUnknown):
+        ask(lambda r: httpx.Response(status, json=body))
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"payment_id": "pay_A"}, "order_A", []])
+def test_a_rejection_that_names_no_order_still_is_one(metadata):
+    body = {"error": {"code": "BAD_REQUEST_ERROR", "description": "amount too small",
+                      "metadata": metadata}}
+    with pytest.raises(PaymentError):
+        ask(lambda r: httpx.Response(400, json=body))
+
+
 @pytest.mark.parametrize("error", [
     {"code": "SERVER_ERROR", "description": "We are facing some trouble"},
     {"code": "GATEWAY_ERROR", "description": "Payment failed"},

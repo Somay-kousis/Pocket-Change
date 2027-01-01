@@ -24,27 +24,26 @@ from __future__ import annotations
 import base64
 import contextvars
 import json
+import logging
 import math
 import os
-import re
-import sys
 import threading
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from hmac import compare_digest
 from time import perf_counter
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal, Mapping
 
+from anyio import to_thread
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import Request as _Request
 from pydantic import (
-    BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator)
+    BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_validator)
 
 from . import access, config, counterparties, events, funnel as funnels, holder, identity, intake
 from . import keys
@@ -54,22 +53,27 @@ from . import memory as memory_bank
 from . import settlement
 from .approvals import AlreadyResolved, ApprovalStore, PendingApproval, UnknownApproval
 from .audit import AuditKey, AuditLog, AuditTampered, AuditUnavailable, Decision
-from .idempotency import MAX_MANDATE_LIFETIME, ReplayStore, canonical, derive_key
+from .idempotency import MAX_MANDATE_LIFETIME, ReplayStore, canonical, derive_key, for_payee
 from .ledger import (
-    HELD, AlreadySettled, InFlight, InsufficientBudget, LedgerError, LedgerUnavailable,
-    Reservation, UnknownMandate, UnknownReservation)
+    HELD, AlreadySettled, InFlight, InsufficientBudget, LedgerError, LedgerState,
+    LedgerUnavailable, Reservation, UnknownMandate, UnknownReservation)
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
 from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation
-from .registry import AgentCard, AgentRegistry, ExceedsCard, UnknownAgent
-from .razorpay_client import FakeRail, from_env
+from .registry import AgentCard, AgentRegistry, ExceedsCard, RegistryError, UnknownAgent
+from .razorpay_client import from_env
 from .records import RecordExists, StoreUnavailable, create, delete, put
-from .revocations import Revocations
+from .revocations import EVERYTHING, Revocations, Withdrawal
 from .records import from_env as stores_from_env
+
+log = logging.getLogger("pocketchange")
 
 # How often the gateway goes through its own unfinished business.
 SWEEP_SECONDS = 30.0
+# Payments at one time, and threads for all requests together. See _lifespan.
+MAX_PAYING = 64
+THREADS = 100
 
 
 @asynccontextmanager
@@ -80,6 +84,9 @@ async def _lifespan(_: FastAPI):
     answer was lost all keep budget locked until something looks at them. That
     used to happen only when a person opened the approvals page.
     """
+    # Payments wait on a model and on the rail, and each one holds a thread while
+    # it does. There have to be threads left for whoever wants to stop them.
+    to_thread.current_default_thread_limiter().total_tokens = THREADS
     stop = threading.Event()
 
     def sweep() -> None:
@@ -90,9 +97,10 @@ async def _lifespan(_: FastAPI):
                 state.replays.purge()
                 state.sessions.purge()
                 state.revocations.purge()
+                state.approvals.purge()
                 _forget_old_signatures()
-            except Exception as exc:  # noqa: BLE001 - the next round tries again
-                print(f"sweep: {type(exc).__name__}: {exc}", file=sys.stderr)
+            except Exception:  # noqa: BLE001 - the next round tries again
+                log.exception("the sweep did not finish")
             if stop.wait(SWEEP_SECONDS):
                 return
 
@@ -111,9 +119,13 @@ async def _admit(request: Request) -> None:
     who = access.ACCESS.get((request.method, getattr(route, "path", "")))
     if who in (access.OPEN, access.HOLDER, access.OPERATOR):
         return
-    if who == access.CONSOLE and DEMO_TOKEN:
-        return                       # a public demo; gate_writes has the writes
-    require_operator(request, tool="console", context=f"{request.method} {request.url.path}")
+    _for_the_console(request)
+
+
+def _for_the_console(request: Request) -> None:
+    """The operator's, or everyone's on a public demo. See demo_settings."""
+    if not (PUBLIC_DEMO and DEMO_TOKEN):
+        require_operator(request, tool="console", context=f"{request.method} {request.url.path}")
 
 
 app = FastAPI(
@@ -134,7 +146,9 @@ MAX_BODY_BYTES = 64 * 1024
 
 # No CORS. The console is served by this gateway, and in development Vite passes
 # its calls through, so no other origin has a reason to read an answer.
+app.add_middleware(access.DemoGate, token=lambda: DEMO_TOKEN)
 app.add_middleware(access.BodyLimit, max_bytes=MAX_BODY_BYTES)
+app.add_middleware(access.OwnHosts)
 app.add_middleware(access.SafeHeaders)
 
 
@@ -176,6 +190,7 @@ class State:
         # outlive this process sits on the same one. See records.from_env.
         stores = stores_from_env()
         self.ledger, self.records = stores.ledger, stores.records
+        self.durable = stores.durable
         self.replays = ReplayStore(records=self.records)
         self.audit = AuditLog(
             self.records if stores.durable else None,
@@ -192,6 +207,7 @@ class State:
         self.revocations = Revocations(self.records)
         self.sessions = access.Sessions(self.records)
         self.strangers = access.Strangers()
+        self.paying = threading.BoundedSemaphore(MAX_PAYING)
 
 
 def _standard_fleet(records) -> AgentRegistry:
@@ -265,6 +281,10 @@ state = State()
 # --- entry points ----------------------------------------------------------
 
 
+def _shows_a_token(request: Request) -> bool:
+    return bool(request.headers.get("x-aip-token") or request.headers.get("authorization"))
+
+
 def bearer_token(request: Request) -> str:
     """Pull the token from whichever binding the caller used.
 
@@ -311,47 +331,34 @@ def bearer_token(request: Request) -> str:
 # shared link finding POST /runs and draining a 15-request-per-minute free tier
 # in the middle of judging.
 #
-# Reads stay open on purpose - a judge should be able to see the tree, the
-# ledger, the audit trail and the counterparty record without being asked for
-# anything. Only the routes that spend quota or mint authority are gated.
-#
-# Unset, nothing is gated: local development and the test suite behave exactly as
-# before, which is why every existing test still passes untouched.
+# Opening the console to everybody is a second switch, and has to be said. The
+# token alone used to do it, and a token reads like one more lock: somebody who
+# set one on a private gateway would have published its trail, its queue and the
+# button that spends. What a public demo shows, visitors can also write to, the
+# supplier book included. Do not point one at books that matter.
 
-DEMO_TOKEN = os.environ.get("POCKETCHANGE_DEMO_TOKEN", "").strip()
+
+def demo_settings(env: Mapping[str, str]) -> tuple[str, bool]:
+    """(the demo token, whether this is a public demo)"""
+    token = env.get("POCKETCHANGE_DEMO_TOKEN", "").strip()
+    public = env.get("POCKETCHANGE_PUBLIC_DEMO", "").strip() == "1"
+    if public and not token:
+        raise ValueError("POCKETCHANGE_PUBLIC_DEMO=1 opens the console to everybody, so it "
+                         "needs POCKETCHANGE_DEMO_TOKEN to slow them down")
+    return token, public
+
+
+DEMO_TOKEN, PUBLIC_DEMO = demo_settings(os.environ)
 
 # A sliding window, per process. Cloud Run may run several instances, so this is
 # a brake rather than a guarantee - and a brake is what the free tier needs.
 RUN_WINDOW_SECONDS = 600
 RUN_LIMIT = 8
 _recent_runs: list[float] = []
+# A run asks a model a few times and a question once, so there can be more of them.
+INTAKE_LIMIT = 40
+_recent_questions: list[float] = []
 _runs_lock = threading.Lock()
-
-
-@app.middleware("http")
-async def gate_writes(request: Request, call_next):
-    """Every write needs the token; every read is open.
-
-    Middleware rather than a per-route dependency, and that is the whole point:
-    gating routes one at a time left POST /approvals open on the first pass -
-    the endpoint where a person releases a held payment - along with /events,
-    /replay and /agents. A rule that has to be remembered at each new route is a
-    rule that will be forgotten at one of them.
-
-    So the shape is inverted: writes are refused by default, and there is no
-    per-route opt-in to leave off.
-    """
-    if DEMO_TOKEN and request.method not in ("GET", "HEAD", "OPTIONS"):
-        offered = (request.headers.get("x-demo-token") or "").strip()
-        # Bytes, not str: compare_digest raises TypeError on a non-ASCII str,
-        # so one accented character in the header was a 500 instead of a 401.
-        if not compare_digest(offered.encode(), DEMO_TOKEN.encode()):
-            return JSONResponse(status_code=401, content={"detail": {
-                "denied": "this deployment gates writes behind a demo token",
-                "hint": "send X-Demo-Token. Reads are open - try GET /audit "
-                        "or GET /counterparties.",
-            }})
-    return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)
@@ -502,20 +509,26 @@ def rate_limit_runs() -> None:
     shared free tier on a public URL. Locally, and in the test suite, there is
     nothing to protect and a cap is only noise.
     """
+    wait = _too_soon(_recent_runs, RUN_LIMIT)
+    if wait:
+        raise HTTPException(429, {
+            "denied": f"{RUN_LIMIT} runs per {RUN_WINDOW_SECONDS // 60} minutes",
+            "retry_after_seconds": wait,
+            "why": "a shared free tier, and a demo that has to survive judging",
+        })
+
+
+def _too_soon(recent: list[float], limit: int) -> int:
+    """Count one more in this window, or say how many seconds until there is room."""
     if not DEMO_TOKEN:
-        return
+        return 0
     now = perf_counter()
     with _runs_lock:
-        cutoff = now - RUN_WINDOW_SECONDS
-        _recent_runs[:] = [t for t in _recent_runs if t > cutoff]
-        if len(_recent_runs) >= RUN_LIMIT:
-            wait = int(RUN_WINDOW_SECONDS - (now - _recent_runs[0]))
-            raise HTTPException(429, {
-                "denied": f"{RUN_LIMIT} runs per {RUN_WINDOW_SECONDS // 60} minutes",
-                "retry_after_seconds": max(1, wait),
-                "why": "a shared free tier, and a demo that has to survive judging",
-            })
-        _recent_runs.append(now)
+        recent[:] = [t for t in recent if t > now - RUN_WINDOW_SECONDS]
+        if len(recent) >= limit:
+            return max(1, int(RUN_WINDOW_SECONDS - (now - recent[0])))
+        recent.append(now)
+    return 0
 
 
 # --- request and response shapes -------------------------------------------
@@ -564,9 +577,12 @@ def _bounded_json(value: Any, *, what: str, max_bytes: int, max_depth: int) -> A
 
     walk(value, 1)
     try:
-        size = len(canonical(value).encode("utf-8"))
+        # canonical() writes ASCII, so it accepts half a surrogate pair, and the
+        # first answer that quotes the cart cannot.
+        json.dumps(value, ensure_ascii=False, default=str).encode("utf-8")
     except UnicodeEncodeError as exc:
         raise ValueError(f"{what} is not valid unicode") from exc
+    size = len(canonical(value))
     if size > max_bytes:
         raise ValueError(f"{what} is {size} bytes, limit {max_bytes}")
     return value
@@ -705,9 +721,12 @@ class PayRequest(BaseModel):
 class PayResponse(BaseModel):
     order_id: str
     amount_paise: int
+    # As the request named them. "" when it named nobody.
+    payee: str = ""
     mandate_id: str
-    # None only when the money moved and our own books could not be written at
-    # that moment. A made-up figure would be worse than none.
+    # What the token that paid can still spend. None only when the money moved and
+    # our own books could not be read at that moment. A made-up figure would be
+    # worse than none.
     remaining_paise: int | None
     replayed: bool
     audit_seq: int | None
@@ -760,6 +779,8 @@ def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
     `asked` is the request, for a route where the token is being used. Left out,
     the token is only being looked at, and no proof of who holds it is needed.
 
+    While everything is stopped, a token can still be used to stop one thing more.
+
     Every route that takes a token comes through here, so a check added here is
     added to all of them. Returns the caller, and the one way to refuse it: with
     who it was, which token, and why, written down each time.
@@ -772,7 +793,7 @@ def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
                          detail={**(detail or {}), "why": str(exc)[:300]}) from exc
 
     ids = bearer.revocation_ids
-    who = "unknown"
+    who, path = "unknown", []
 
     def deny(reason: str, status: int, extra: dict[str, Any] | None = None) -> HTTPException:
         # The supplier this request names is not touched. Every refusal here is
@@ -782,19 +803,19 @@ def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
         entry = state.audit.append(
             mandate_id=ids[0], actor=who, tool=tool, decision=Decision.DENIED, reason=reason,
             context=context, amount_paise=amount_paise,
-            detail={**(detail or {}), "token": ids[-1][:32], **(extra or {})})
-        return HTTPException(status, {"denied": reason, "audit_seq": entry.seq})
+            detail={**(detail or {}), "path": path, "token": ids[-1][:32], **(extra or {})})
+        return HTTPException(status, {"denied": reason, "audit_seq": entry.seq},
+                             headers={"Retry-After": "30"} if status == 503 else None)
 
     try:
         chain = token.read(bearer)
     except token.Denied as exc:
         raise deny(f"unreadable token: {exc.why}", 403) from exc
-    who = chain.leaf.name
+    who, path = chain.leaf.name, chain.path
 
     stopped = state.revocations.find(chain.ids)
-    if stopped:
-        raise deny(f"this authority was stopped: {stopped.reason}", 403,
-                   {"stopped_by": stopped.by, "stopped_block": stopped.id[:32]})
+    if stopped and not (stopped.id == EVERYTHING and tool == "revoke"):
+        raise deny(*_because_stopped(stopped))
     for link in chain.links:
         # Every name in the chain, not only the newest. A block added offline
         # never came past /delegate, and a card withdrawn since then has to count
@@ -810,6 +831,15 @@ def _identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
         raise deny("empty context", 400)
     digest = _check_signature(chain, tool, asked, deny) if asked is not None else None
     return Caller(bearer, chain, digest), deny
+
+
+def _because_stopped(stopped: Withdrawal) -> tuple[str, int, dict[str, Any]]:
+    """Why, as what, and the detail. Stopped for everybody is ours to lift, and
+    worth asking again about later. Withdrawn is for good."""
+    extra = {"stopped_by": stopped.by, "stopped_block": stopped.id[:32]}
+    if stopped.id == EVERYTHING:
+        return "everything is stopped on this gateway", 503, extra
+    return f"this authority was stopped: {stopped.reason}", 403, extra
 
 
 # How old a signed request may be, and how far ahead a clock may run.
@@ -869,11 +899,15 @@ def _sent(req: BaseModel) -> dict[str, Any]:
     return req.model_dump(exclude_unset=True, exclude={"aip_token"})
 
 
-def _authorise(caller: Caller, op: Operation, deny: Deny) -> None:
+def _authorise(caller: Caller, op: Operation, deny: Deny,
+               because: Callable[[str], str] = "not allowed: {}".format) -> None:
+    """Does the token cover this? `because` puts the refusal into words."""
     try:
         token.verify(caller.bearer, op, asked=caller.asked)
+    except token.NoTime as exc:
+        raise deny("this gateway was too busy to check the token", 503) from exc
     except token.Denied as exc:
-        raise deny(f"not allowed: {exc.why}", 403) from exc
+        raise deny(because(exc.why), 403) from exc
 
 
 def _note_claimed_depth(caller: Caller, claimed: int | None, *, tool: str, context: str) -> None:
@@ -893,11 +927,18 @@ def _note_claimed_depth(caller: Caller, claimed: int | None, *, tool: str, conte
 
 
 def _release(reservation_id: str) -> None:
-    """Give a hold back. Already gone is as good as given back."""
+    """Give a hold back. Already gone is as good as given back.
+
+    It never fails whoever is calling, because what they have to say, usually no,
+    matters more. A hold that could not be released belongs to nobody, and
+    settlement.recover() releases those after a few minutes.
+    """
     try:
         state.ledger.release(reservation_id)
     except UnknownReservation:
         pass
+    except Exception:  # noqa: BLE001
+        log.warning("hold %s is still to be released", reservation_id[:12], exc_info=True)
 
 
 def _mount_console() -> None:
@@ -918,6 +959,9 @@ def _mount_console() -> None:
 # --- endpoints -------------------------------------------------------------
 
 
+MAX_RUN_PAISE = 100_000_000            # Rs 10 lakh, for one run from the console
+
+
 class RunRequest(BaseModel):
     """Start a funnel. The one thing the console could not do before this.
 
@@ -930,10 +974,10 @@ class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task: str = Field(min_length=1, max_length=400)
-    budget_paise: StrictInt = Field(gt=0, le=100_000_000)
+    budget_paise: StrictInt = Field(gt=0, le=MAX_RUN_PAISE)
     max_depth: int = Field(default=8, ge=1, le=8)
     fan_out: int = Field(default=3, ge=2, le=6)
-    floor_paise: StrictInt = Field(default=5_000 * 100, gt=0, le=100_000_000)
+    floor_paise: StrictInt = Field(default=5_000 * 100, gt=0, le=MAX_RUN_PAISE)
     decomposer: Literal["auto", "model", "departmental"] = Field(
         default="auto",
         description="auto uses the model when a key is configured, else departmental.",
@@ -961,7 +1005,7 @@ class RunRequest(BaseModel):
         ),
     )
     supplier: str | None = Field(
-        default=None, max_length=120,
+        default=None, max_length=intake.MAX_SUPPLIER_CHARS,
         description="Required when sourcing is 'specific'. Never invented.",
     )
     monitor: bool = Field(
@@ -1045,7 +1089,7 @@ def _expected_model_calls(req: RunRequest, using_model: bool) -> int:
     predicted at 5 calls made closer to 17. Reported alongside
     `model_calls_exact` so nothing downstream shows a lower bound as a total.
     """
-    layers, nodes, branches, leaves = 0, 1, 0, 0
+    layers, branches = 0, 0
     budget = req.budget_paise
     width = 1
     while layers < req.max_depth and budget // req.fan_out >= req.floor_paise:
@@ -1104,14 +1148,18 @@ def _extractor():
 def read_request(req: IntakeRequest) -> dict[str, Any]:
     """Read a plain-language request and say what is still missing.
 
-    Costs at most one model call, and answers without one. Deliberately not
-    rate-limited the way /runs is: asking a clarifying question must stay cheaper
-    than starting a run, or people will skip the questions.
+    Costs at most one model call, and answers without one. So on a public demo it
+    is never refused, and past a limit it stops asking the model: the judge draws
+    on the same quota, and whoever could use it up here could switch the judge off.
     """
+    extract = _extractor()
+    if extract and _too_soon(_recent_questions, INTAKE_LIMIT):
+        extract = None
     reading = intake.read(
         req.text,
         req.answers,
-        extract=_extractor(),
+        extract=extract,
+        most_paise=MAX_RUN_PAISE,
         defaults={"fan_out": req.fan_out, "max_depth": req.max_depth,
                   "monitor": req.monitor, "critic": req.critic},
     )
@@ -1141,6 +1189,10 @@ def start_run(req: RunRequest) -> dict[str, Any]:
     with the request is checked before anything is signed: a refused run used to
     leave its mandate behind, open and funded.
     """
+    frozen = state.revocations.find()
+    if frozen:
+        reason, status, _ = _because_stopped(frozen)
+        raise HTTPException(status, {"denied": reason})
     rate_limit_runs()
 
     if req.sourcing == "specific" and not (req.supplier or "").strip():
@@ -1365,8 +1417,8 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     return response.order_id
 
 
-# Each open stream holds a thread for as long as the browser stays.
-MAX_STREAMS = 32
+# What each open page costs is a queue and a connection, so this can be generous.
+MAX_STREAMS = 200
 
 
 @app.get("/stream")
@@ -1386,9 +1438,9 @@ def stream(replay: bool = True) -> StreamingResponse:
     if events.bus.subscribers >= MAX_STREAMS:
         raise HTTPException(503, {"denied": f"{MAX_STREAMS} consoles are already watching"})
 
-    def emit():
+    async def emit():
         yield ": connected\n\n"   # first byte, so buffering proxies let go
-        for event in events.bus.stream(replay=replay):
+        async for event in events.bus.follow(replay=replay):
             if event is None:
                 yield ": keep-alive\n\n"
                 continue
@@ -1415,9 +1467,9 @@ def recent_events(limit: Annotated[int, Query(ge=1, le=1_000)] = 200) -> dict[st
 class EventIn(BaseModel):
     """One event published by a funnel running outside this process.
 
-    Unauthenticated on purpose, and only defensible because the stream is not a
-    record: nothing is reconciled against it and the audit log does not read it.
-    See events.RemoteBus for the same warning in the place that writes here.
+    The live view is not a record: nothing is reconciled against it and the audit
+    log does not read it. But people watch it and believe it, so a run can only
+    draw itself. See events.RemoteBus for the other half.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -1439,12 +1491,17 @@ class EventIn(BaseModel):
 
 @app.post("/events")
 def publish_event(request: Request, req: EventIn) -> dict[str, Any]:
-    require_operator(request, tool="events")
+    run_id = req.run_id
+    if _shows_a_token(request):
+        caller, _ = _identify(bearer_token(request), tool="events", context="the live view")
+        run_id = caller.mandate_id
+    else:
+        require_operator(request, tool="events")
     if req.kind not in events.KINDS:
         raise HTTPException(400, f"unknown event kind: {req.kind}")
     event = events.bus.publish(events.Event(
         node_id=req.node_id, parent_id=req.parent_id,
-        depth=req.depth, kind=req.kind, detail=req.detail, run_id=req.run_id))
+        depth=req.depth, kind=req.kind, detail=req.detail, run_id=run_id))
     return {"published": True, "at": event.at.isoformat()}
 
 
@@ -1474,7 +1531,7 @@ def capabilities() -> dict[str, Any]:
     than a debug aid.
     """
     model = have_model()
-    live = isinstance(state.rail, FakeRail) is False
+    live = not getattr(state.rail, "is_simulated", False)
     return {
         # The rail is the one that decides whether money is a simulation.
         "rail": "razorpay-test" if live else "fake",
@@ -1486,11 +1543,11 @@ def capabilities() -> dict[str, Any]:
         "search": bool(os.environ.get("TAVILY_API_KEY")),
         # One sentence a console can print without having to reason about the
         # combination itself.
-        "degraded": None if model and live else _degraded_because(model, live),
+        "degraded": _degraded_because(model, live),
     }
 
 
-def _degraded_because(model: bool, live_rail: bool) -> str:
+def _degraded_because(model: bool, live_rail: bool) -> str | None:
     missing = []
     if not model:
         missing.append("no model is configured, so tasks split by a fixed "
@@ -1498,7 +1555,10 @@ def _degraded_because(model: bool, live_rail: bool) -> str:
                        "reads a plan")
     if not live_rail:
         missing.append("no Razorpay test keys, so orders are simulated")
-    return "; ".join(missing) + "."
+    elif not state.durable:
+        missing.append("orders are real test orders, and what was spent is forgotten when "
+                       "this stops: set POCKETCHANGE_STORE")
+    return "; ".join(missing) + "." if missing else None
 
 
 @app.get("/status")
@@ -1506,7 +1566,11 @@ def _degraded_because(model: bool, live_rail: bool) -> str:
 def healthz() -> dict[str, Any]:
     return {
         "ok": True,
-        "rail": "fake" if isinstance(state.rail, FakeRail) else "razorpay-test",
+        "frozen": state.revocations.find() is not None,
+        "rail": capabilities()["rail"],
+        "books": {
+            "store": state.records.name, "survives_restart": state.durable,
+            "key": "kept" if state.keys.kept else "thrown away on exit"},
         "audit_entries": len(state.audit),
         "audit_head": state.audit.head[:16],
         # To check a log or a receipt with. Better taken from somewhere other than
@@ -1601,10 +1665,17 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
     depth = chain.depth + 1
     allowed = chain.payees
     anyone = (allowed or ("",))[0]           # somebody this chain can pay, to ask about
+    _authorise(caller, Operation("delegate", 0, depth=depth, payee=anyone), deny,
+               "this token may not delegate: {}".format)
     try:
-        token.verify(caller.bearer, Operation("delegate", 0, depth=depth, payee=anyone))
-    except token.Denied as exc:
-        raise deny(f"this token may not delegate: {exc.why}", 403) from exc
+        state.ledger.state(caller.mandate_id)
+    except UnknownMandate as exc:
+        # Signed by us and never opened here: made with a leaked or retired key, or
+        # from before a restart that forgot everything. It cannot pay, and it used
+        # to get children and a record that said they could.
+        raise deny("no mandate open for this token", 404) from exc
+    if req.to and identity.same(req.to, chain.root.name):
+        raise deny("that is the name of whoever signed this mandate", 403)
 
     # A child may not be minted wider than its parent. It could never USE the
     # extra - every parent check still applies at /pay - but it was minted and
@@ -1614,14 +1685,12 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
         grant = Grant(tuple(dict.fromkeys(req.tools)), req.budget_paise,
                       payees=tuple(req.payees) if req.payees else None,
                       holder=bytes.fromhex(req.holder) if req.holder else None)
-        for name in grant.tools:
-            for payee in grant.payees or (anyone,):
-                token.verify(caller.bearer,
-                             Operation(name, req.budget_paise, depth=depth, payee=payee))
     except ValueError as exc:
         raise deny(f"cannot be written in a token: {exc}", 422) from exc
-    except token.Denied as exc:
-        raise deny(f"cannot delegate more than the parent holds: {exc.why}", 403) from exc
+    for name in grant.tools:
+        for payee in grant.payees or (anyone,):
+            _authorise(caller, Operation(name, req.budget_paise, depth=depth, payee=payee), deny,
+                       "cannot delegate more than the parent holds: {}".format)
 
     # Second, independent bound. Attenuation stops a token being widened; the
     # registry stops one being minted wider than the agent was ever approved to
@@ -1658,7 +1727,7 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
         mandate_id=caller.mandate_id, actor=caller.name, tool="delegate",
         decision=Decision.ALLOWED, reason=f"delegated {','.join(grant.tools)}",
         context=req.context, amount_paise=req.budget_paise,
-        detail={"to": name, "token": caller.token_id, "made": made,
+        detail={"to": name, "path": chain.path, "token": caller.token_id, "made": made,
                 "payees": list(grant.payees) if grant.payees else None,
                 "holder": (req.holder or "")[:16],
                 "expires": expires.isoformat() if expires else None})
@@ -1684,7 +1753,7 @@ def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
     if req.token:
         target, deny = _identify(req.token, tool="revoke", context=req.reason)
         block_id = target.chain.leaf.id
-        if request.headers.get("x-aip-token") or request.headers.get("authorization"):
+        if _shows_a_token(request):
             caller, deny = _identify(bearer_token(request), tool="revoke", context=req.reason,
                                      asked=_sent(req))
             mine = caller.chain.ids
@@ -1705,6 +1774,40 @@ def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
             raise HTTPException(404, str(exc)) from exc
         by = "operator"
     return _stop(block_id, mandate_id=mandate_id, by=by, reason=req.reason)
+
+
+class FreezeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=300)
+
+
+@app.post("/freeze")
+def freeze(request: Request, req: FreezeRequest) -> dict[str, Any]:
+    """Stop everything, now, whoever it was.
+
+    Nothing is paid, handed on or approved until DELETE /freeze. What was waiting
+    on a person goes on waiting. What the rail was already asked for is not called
+    back: see /unsettled.
+    """
+    require_operator(request, tool="freeze", context=req.reason)
+    by = _who_decided(request, "operator")
+    state.revocations.freeze(reason=req.reason, by=by)
+    entry = state.audit.append(
+        mandate_id="operator", actor=by, tool="freeze", decision=Decision.ALLOWED,
+        reason="everything stopped", context=req.reason)
+    return {"frozen": True, "audit_seq": entry.seq}
+
+
+@app.delete("/freeze")
+def thaw(request: Request) -> dict[str, Any]:
+    require_operator(request, tool="freeze")
+    if not state.revocations.thaw():
+        return {"frozen": False, "audit_seq": None}
+    entry = state.audit.append(
+        mandate_id="operator", actor=_who_decided(request, "operator"), tool="freeze",
+        decision=Decision.ALLOWED, reason="everything started again")
+    return {"frozen": False, "audit_seq": entry.seq}
 
 
 def _stop(block_id: str, *, mandate_id: str, by: str, reason: str) -> dict[str, Any]:
@@ -1744,13 +1847,32 @@ def pay(
     req: Annotated[PayRequest, Body()],
 ) -> PayResponse:
     """The money path. Fail-closed at every step; the order is the specification."""
-    # Timed in two halves, deliberately.
-    #
-    # AIP reports 0.049 ms for verification and +2.35 ms end to end. We add a
-    # model call, which is seconds. Quoting their number beside ours without
-    # saying so would be dishonest - but the two layers are separable, and that
-    # is the actual finding: enforcement is sub-millisecond and always runs;
-    # judgement is slow and optional.
+    if not state.paying.acquire(timeout=5):
+        # Nothing was looked at, so nothing is written down.
+        raise HTTPException(503, {"denied": "too many payments at once"},
+                            headers={"Retry-After": "5"})
+    try:
+        return _pay(request, req)
+    finally:
+        state.paying.release()
+
+
+def _broke_off(exc: Exception, deny: Deny) -> HTTPException:
+    """Something nobody planned for stopped a payment before the rail was asked.
+
+    It is written down like any other refusal, if there is anywhere left to write.
+    """
+    if isinstance(exc, (LedgerUnavailable, StoreUnavailable)):
+        return deny("the gateway cannot reach its own records, so it will not act", 503,
+                    {"cause": type(exc).__name__})
+    log.exception("a payment broke off")
+    return deny(f"the gateway failed while deciding this: {type(exc).__name__}", 500)
+
+
+def _pay(request: Request, req: PayRequest) -> PayResponse:
+    # Timed in two halves, deliberately. The rules take under a millisecond and
+    # always run. Judgement takes seconds, when it runs at all. One figure for
+    # both would describe neither.
     started = perf_counter()
 
     # 1. extract - A2A carries the token in the body rather than a header
@@ -1764,7 +1886,17 @@ def pay(
     caller, deny = _identify(raw, tool="pay", context=req.context, asked=_sent(req),
                              amount_paise=req.amount_paise, detail={"payee": payee})
     _note_claimed_depth(caller, req.depth, tool="pay", context=req.context)
-    chain, mid = caller.chain, caller.mandate_id
+    try:
+        return _spend(caller, req, started, deny)
+    except (HTTPException, AuditUnavailable):
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _broke_off(exc, deny) from exc
+
+
+def _spend(caller: Caller, req: PayRequest, started: float, deny: Deny) -> PayResponse:
+    """Steps 3 to 8, for somebody we now know."""
+    chain, mid, payee = caller.chain, caller.mandate_id, req.counterparty or ""
 
     # 3. authorise - expiry, depth, scope, payee, per-token budget
     _authorise(caller, Operation("pay", req.amount_paise, depth=chain.depth, payee=payee,
@@ -1774,21 +1906,21 @@ def pay(
 
     # 4. has this been asked before?
     #
-    # The fingerprint covers the amount as well as the cart. With the cart alone
-    # the same basket at a different price hashed identical, so the second call
-    # was handed the first receipt and the price change vanished silently.
-    idem = derive_key(mandate_id=mid, tool="pay",
-                      payload={"cart": req.cart, "amount_paise": req.amount_paise})
+    # The fingerprint covers the cart, the amount and who is paid. Each of those
+    # was once left out, and each time the second of two different payments was
+    # handed the first one's receipt.
+    idem = for_payee(derive_key(mandate_id=mid, tool="pay", payload={
+        "cart": req.cart, "amount_paise": req.amount_paise}), payee)
     same_cart = derive_key(mandate_id=mid, tool="refused", payload=req.cart)
     noes = state.records.get_all("refused", [idem, same_cart])
     if idem in noes:
         # Their no used to last until the next request.
         raise deny("a person refused this payment", 403, {"refused_by": noes[idem]["by"]})
 
-    prior = state.replays.get(idem)
+    prior = state.replays.paid(idem)
     hold = None if prior else _claim(mid, chain.envelopes, req.amount_paise, idem, deny)
     if hold is None:
-        prior = prior or state.replays.get(idem)
+        prior = prior or state.replays.paid(idem)
     if prior is not None:
         # Amount and cart both match a payment already made inside the TTL.
         # Ordinarily that is a retry and the honest answer is the original
@@ -1889,6 +2021,11 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
         # good now.
         _release(hold.id)
         raise deny("not allowed: it expired while this was being judged", 403)
+    stopped = state.revocations.find(caller.chain.ids) if wanted else None
+    if stopped:
+        # The same few seconds are the ones in which somebody reached for stop.
+        _release(hold.id)
+        raise deny(*_because_stopped(stopped))
 
     # DEFER: the monitor asked for a smaller version of this purchase.
     #
@@ -1900,9 +2037,11 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
     amount, deferred_from = req.amount_paise, None
     if judgement.verdict is Verdict.DEFER and ran:
         suggested = judgement.suggested_amount_paise
-        if suggested and 0 < suggested < req.amount_paise:
+        if type(suggested) is int and 0 < suggested < req.amount_paise:
             try:
                 state.ledger.reduce(hold.id, suggested)
+            except LedgerUnavailable:
+                raise
             except LedgerError as exc:
                 _release(hold.id)
                 raise deny(f"could not reduce to the suggested amount: {exc}", 409) from exc
@@ -1921,12 +2060,12 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
         _flag(req.counterparty, counterparties.ESCALATED)
         raise refusal
 
-    return PayResponse(**_settle(
+    paid = _settle(
         mandate_id=mid, reservation_id=hold.id, idempotency_key=idem, amount_paise=amount,
         context=req.context, counterparty=req.counterparty, actor=caller.name,
         detail={
-            "payee": req.counterparty or "", "cart": req.cart, "token": caller.token_id,
-            "held_by_key": caller.key,
+            "payee": req.counterparty or "", "cart": req.cart, "path": caller.chain.path,
+            "token": caller.token_id, "held_by_key": caller.key,
             "monitor": (judgement.verdict.value if ran
                         else judgement.missing if judgement.missing
                         else "skipped" if not wanted else "unconfigured"),
@@ -1944,7 +2083,24 @@ def _decide(caller: Caller, req: PayRequest, hold: Reservation, *, idem: str,
             "enforcement_ms": round(enforcement_ms, 3),
             "monitor_ms": round(monitor_ms, 3),
         },
-    ))
+    )
+    return PayResponse(**{**paid, "remaining_paise": _left(
+        caller.chain, paid["remaining_paise"])})
+
+
+def _left(chain: token.Chain, on_the_mandate: int | None) -> int | None:
+    """What this token can still spend: the least of what every level has left.
+
+    A payer used to be told the balance of the whole mandate, which is not its
+    business and not a figure it could act on.
+    """
+    if on_the_mandate is None or not chain.envelopes:
+        return on_the_mandate
+    try:
+        return min(on_the_mandate, *(
+            _balance(account, cap).available_paise for account, cap in chain.envelopes))
+    except LedgerError:
+        return None
 
 
 def _signed_purpose(chain: token.Chain) -> str:
@@ -2008,16 +2164,20 @@ def _ask_a_person(caller: Caller, req: PayRequest, hold: Reservation, *, key: st
         amount_paise=amount_paise or req.amount_paise, requested_paise=req.amount_paise,
         cart=req.cart, context=req.context, reason=reason, agent=caller.name,
         counterparty=req.counterparty or "",
-        # The question ends with the authority behind it, and is withdrawn with it.
-        not_after=caller.chain.expires, chain=caller.chain.ids)
+        # The question ends with the mandate, and is withdrawn with any part of the
+        # authority behind it. Not with the token that asked: those live for minutes,
+        # and this one asked in time.
+        not_after=caller.chain.root.expires, chain=caller.chain.ids,
+        path=tuple(caller.chain.path))
     entry = state.audit.append(
         mandate_id=caller.mandate_id, actor=caller.name, tool="pay",
         decision=Decision.ESCALATED,
         reason=f"monitor escalated: {reason}" if kind == "payment" else reason,
         context=req.context, amount_paise=req.amount_paise,
         detail={"approval_id": approval.id, "held_because": kind, "payee": req.counterparty or "",
-                "cart": req.cart, "token": caller.token_id, "held_by_key": caller.key,
-                "expires_at": approval.expires_at.isoformat(), **(detail or {})})
+                "cart": req.cart, "path": caller.chain.path, "token": caller.token_id,
+                "held_by_key": caller.key, "expires_at": approval.expires_at.isoformat(),
+                **(detail or {})})
     return HTTPException(202, {
         "status": "pending_approval",
         "approval_id": approval.id,
@@ -2111,10 +2271,14 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
     waiting on a person, or simply still in flight - this one is refused rather
     than handed the same hold. Sharing it let both reach the rail.
     """
-    for _ in range(2):
+    swept = False
+    for _ in range(3):
         try:
             return state.ledger.reserve(mid, amount, key, exclusive=True, envelopes=envelopes)
         except InsufficientBudget as exc:
+            if not swept and _sweep_expired():
+                swept = True                     # a question nobody answered had some of it
+                continue
             raise deny(
                 "delegated budget exhausted" if exc.delegated else "cumulative budget exhausted",
                 402,
@@ -2132,6 +2296,8 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
                                  None) from exc
             if outcome != "released":
                 raise deny(f"ledger refused: {exc}", 409) from exc
+        except LedgerUnavailable:
+            raise
         except LedgerError as exc:
             raise deny(f"ledger refused: {exc}", 409) from exc
     raise deny("an identical payment keeps taking this hold", 409)
@@ -2204,13 +2370,10 @@ def payout(request: Request, req: Annotated[PayoutRequest, Body()]) -> dict[str,
                              amount_paise=req.amount_paise, asked=_sent(req),
                              detail={"account": req.account})
     _note_claimed_depth(caller, req.depth, tool="payout", context=req.context)
-    try:
-        token.verify(caller.bearer, Operation(
-            "payout", req.amount_paise, depth=caller.chain.depth,
-            payee=(caller.chain.payees or ("",))[0], at=datetime.now(timezone.utc)),
-            asked=caller.asked)
-    except token.Denied as exc:
-        raise deny("scope never granted: no block in this chain permits payout", 403) from exc
+    _authorise(caller, Operation(
+        "payout", req.amount_paise, depth=caller.chain.depth,
+        payee=(caller.chain.payees or ("",))[0], at=datetime.now(timezone.utc)), deny,
+        lambda _: "scope never granted: no block in this chain permits payout")
 
     # Unreachable with any token this gateway mints, but written closed rather
     # than left to fall through - a path that cannot happen today is exactly the
@@ -2229,13 +2392,14 @@ class ApprovalDecision(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
-def _sweep_expired() -> None:
-    """Release the budget held by approvals nobody answered.
+def _sweep_expired() -> int:
+    """Release the budget held by approvals nobody answered. Returns how many.
 
     Held budget that never expires is a way to lock up a mandate by escalating
     and walking away.
     """
-    for approval in state.approvals.expired():
+    stale = state.approvals.expired()
+    for approval in stale:
         if approval.kind == "policy":
             state.audit.append(
                 mandate_id=approval.mandate_id, actor="timeout", tool="standing",
@@ -2245,10 +2409,7 @@ def _sweep_expired() -> None:
                 detail={"approval_id": approval.id, "standing_order": approval.subject_id},
             )
             continue
-        try:
-            _release(approval.reservation_id)
-        except LedgerError:
-            pass
+        _release(approval.reservation_id)
         state.replays.forget(approval.idempotency_key)
         state.audit.append(
             mandate_id=approval.mandate_id, actor="timeout", tool="pay",
@@ -2257,12 +2418,13 @@ def _sweep_expired() -> None:
             context=approval.context, amount_paise=approval.amount_paise,
             detail={"approval_id": approval.id},
         )
+    return len(stale)
 
 
 @app.get("/session")
 def session(request: Request) -> dict[str, bool]:
     """Is this browser signed in, and does it have to be?"""
-    return {"signed_in": _not_the_operator(request) is None, "needed": not DEMO_TOKEN}
+    return {"signed_in": _not_the_operator(request) is None, "needed": not PUBLIC_DEMO}
 
 
 @app.post("/session")
@@ -2270,7 +2432,7 @@ def sign_in(request: Request) -> Response:
     """Exchange the operator credential for a cookie no script can read."""
     require_operator(request, tool="session", context="sign in")
     here = request.url.hostname in ("localhost", "127.0.0.1", "::1", "testserver")
-    response = JSONResponse({"signed_in": True, "needed": not DEMO_TOKEN})
+    response = JSONResponse({"signed_in": True, "needed": not PUBLIC_DEMO})
     response.set_cookie(
         access.COOKIE,
         state.sessions.open(request.state.operator, _operators()[request.state.operator]),
@@ -2287,7 +2449,7 @@ def sign_out(request: Request) -> Response:
     held = request.cookies.get(access.COOKIE)
     if held:
         state.sessions.end(held)
-    response = JSONResponse({"signed_in": False, "needed": not DEMO_TOKEN})
+    response = JSONResponse({"signed_in": False, "needed": not PUBLIC_DEMO})
     response.delete_cookie(access.COOKIE, path="/")
     return response
 
@@ -2366,6 +2528,10 @@ def decide_approval(request: Request, approval_id: str,
             "denied": "that is not what is waiting. Look at it again",
             "hint": "send back the digest that GET /approvals shows for it",
             "audit_seq": entry.seq})
+    stopped = state.revocations.find(approval.chain) if approved else None
+    if stopped and stopped.id == EVERYTHING:
+        # Not an answer to the question, so the question stays.
+        raise HTTPException(503, {"denied": _because_stopped(stopped)[0]})
     try:
         approval = state.approvals.resolve(
             approval_id, approved=approved, by=by, note=req.note
@@ -2392,6 +2558,9 @@ def decide_approval(request: Request, approval_id: str,
         }
 
     if not approved:
+        # Remembered before anything else is done about it. If giving the budget
+        # back fails, that is put right later. A forgotten no is not.
+        ended = _remember_refusal(approval, by)
         _release(approval.reservation_id)
         state.replays.forget(approval.idempotency_key)
         entry = state.audit.append(
@@ -2404,9 +2573,8 @@ def decide_approval(request: Request, approval_id: str,
         # looked at this counterparty and said no.
         _flag(approval.counterparty, counterparties.VETOED)
         return {"approval_id": approval.id, "status": "denied", "audit_seq": entry.seq,
-                "mandate_stopped": _remember_refusal(approval, by)}
+                "mandate_stopped": ended}
 
-    stopped = state.revocations.find(approval.chain) if approval.chain else None
     if stopped:
         # Withdrawn in the same moment as the yes.
         _release(approval.reservation_id)
@@ -2423,6 +2591,7 @@ def decide_approval(request: Request, approval_id: str,
         context=approval.context, counterparty=approval.counterparty, actor=approval.agent,
         detail={"approval_id": approval.id, "approved_by": by, "digest": approval.digest,
                 "payee": approval.counterparty, "cart": approval.cart,
+                "path": list(approval.path),
                 "token": approval.chain[-1][:32] if approval.chain else "",
                 "requested_paise": approval.requested_paise or approval.amount_paise,
                 "held_by": held_by, "monitor_reason": approval.reason,
@@ -2506,7 +2675,9 @@ def publish_agent(request: Request, req: PublishRequest) -> dict[str, Any]:
             max_budget_paise=req.max_budget_paise,
             model=req.model, description=req.description,
         ))
-    except Exception as exc:  # noqa: BLE001 - registry raises its own types
+    except ValueError as exc:
+        raise HTTPException(422, {"denied": str(exc)}) from exc
+    except RegistryError as exc:
         raise HTTPException(409, str(exc)) from exc
     return card.summary()
 
@@ -2547,15 +2718,19 @@ def register_standing_policy(request: Request, req: StandingRequest) -> dict[str
     queue a paused payment does, and waits.
     """
     require_operator(request, tool="standing", context=req.instruction)
-    from agent.nodes import establish
-
     try:
+        from agent.nodes import establish
+
         order = establish(
             instruction=req.instruction, department=req.department,
             period=req.period, budget_paise=req.budget_paise,
         )
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - a model call fails in many ways
+        if isinstance(exc, ValueError) and not isinstance(exc, ValidationError):
+            raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(503, {
+            "denied": "no model could draft this policy, so there is none",
+            "cause": type(exc).__name__}) from exc
 
     state.memory.remember(order)
     approval = state.approvals.open(
@@ -2596,18 +2771,44 @@ def list_standing(department: str | None = None,
 
 
 @app.get("/mandates/{mandate_id}")
-def mandate_state(mandate_id: str) -> dict[str, Any]:
+def mandate_state(request: Request, mandate_id: str) -> dict[str, Any]:
+    """What is left. The whole mandate to the console, and to whoever holds a token
+    of it, that token's own part."""
+    account, cap, left = mandate_id, None, None
+    if _shows_a_token(request):
+        caller, deny = _identify(bearer_token(request), tool="balance", context="what is left",
+                                 asked={"mandate_id": mandate_id})
+        if caller.mandate_id != mandate_id:
+            raise deny("this token is of another mandate", 403)
+        if caller.chain.envelopes:
+            account, cap = caller.chain.envelopes[-1]
+            left = _left(caller.chain, _balance(mandate_id).available_paise)
+    else:
+        _for_the_console(request)
     try:
-        s = state.ledger.state(mandate_id)
+        s = _balance(account, cap)
     except UnknownMandate as exc:
         raise HTTPException(404, str(exc)) from exc
     return {
-        "mandate_id": s.mandate_id,
+        "mandate_id": mandate_id,
         "cap_paise": s.cap_paise,
         "committed_paise": s.committed_paise,
         "reserved_paise": s.reserved_paise,
-        "available_paise": s.available_paise,
+        # Less than the three above make it when somebody else has spent from the
+        # same budget further up.
+        "available_paise": s.available_paise if left is None else left,
     }
+
+
+def _balance(account: str, cap: int | None = None) -> LedgerState:
+    """One account. A delegated budget nobody has drawn on is not in the ledger
+    yet, and has all of its cap left."""
+    try:
+        return state.ledger.state(account)
+    except UnknownMandate:
+        if cap is None:
+            raise
+        return LedgerState(account, cap, 0, 0)
 
 
 def _flag(counterparty: str | None, kind: str) -> None:
@@ -2675,40 +2876,33 @@ def facts(request: Request) -> dict[str, Any]:
     bounds = len(funnels.Bounds.__dataclass_fields__) + 2
 
     live: dict[str, Any] = {}
-    try:
+    # How much business goes through here is not everybody's business.
+    if (PUBLIC_DEMO and DEMO_TOKEN) or _not_the_operator(request) is None:
         entries = state.audit.entries()
-        live["mandates"] = sum(1 for e in entries if e.tool == "mandate")
-        live["payments"] = sum(
-            1 for e in entries if e.tool == "pay" and e.decision is Decision.ALLOWED)
-        live["refused"] = sum(1 for e in entries if e.decision is Decision.DENIED)
-        live["held"] = sum(1 for e in entries if e.decision is Decision.ESCALATED)
-        live["audit_entries"] = len(state.audit)
+        live = {
+            "mandates": sum(e.tool == "mandate" for e in entries),
+            # One for each order. A repeat that got its old receipt is allowed too.
+            "payments": sum(e.tool == "pay" and "order_id" in e.detail for e in entries),
+            "refused": sum(e.decision is Decision.DENIED for e in entries),
+            "held": sum(e.decision is Decision.ESCALATED for e in entries),
+            "audit_entries": len(entries), "chain_intact": state.audit.intact()}
         try:
-            state.audit.verify()
-            live["chain_intact"] = True
-        except AuditTampered:
-            live["chain_intact"] = False
-    except Exception:  # noqa: BLE001 - the front page must not depend on this
-        pass
-
-    try:
-        book = state.counterparties.all()
-        live["counterparties"] = len(book)
-        live["with_concerns"] = sum(1 for c in book if c.trouble)
-    except Exception:  # noqa: BLE001
-        pass
+            book = state.counterparties.all()
+            live["counterparties"] = len(book)
+            live["with_concerns"] = sum(1 for c in book if c.trouble)
+        except StoreUnavailable:
+            pass                             # the page says what it can
 
     return {
         "bounds": bounds,
         "sok": {"defended": len(sok.applicable()), "total": len(sok.VECTORS)},
         "verdicts": [v.value for v in Verdict],
-        "rail": "razorpay-test" if not isinstance(state.rail, FakeRail) else "fake",
+        "rail": capabilities()["rail"],
         "models": {
             "primary": "vertex" if providers.vertex_available() else "aistudio",
             "fallbacks": [p.name for p in providers.configured()],
         },
-        # How much business goes through here is not everybody's business.
-        "live": live if DEMO_TOKEN or _not_the_operator(request) is None else {},
+        "live": live,
     }
 
 
@@ -2881,11 +3075,12 @@ def _ledger_or_none(mandate_id: str) -> dict[str, Any] | None:
 def replay_payment(audit_seq: int) -> dict[str, Any]:
     """Send a settled payment again, byte for byte.
 
-    Razorpay publishes idempotency for payouts, transfers and refunds and none
-    for Orders creation, which is the endpoint a checkout uses. This is the
-    runtime closing that gap: the key is derived from the request itself
-    (`idempotency.derive_key`), never supplied by the caller, so a replay cannot
-    be dressed up as a fresh purchase by changing a header.
+    The gateway knows it is the same one. The key is derived from the request
+    itself (`idempotency.derive_key`), never supplied by the caller, so a replay
+    cannot be dressed up as a fresh purchase by changing a header.
+
+    The figures are this payer's own account, before and after. The mandate's
+    would move whenever anybody else under it paid.
 
     Only payments this gateway drove are replayable - it re-issues the exact
     recorded request, and it holds the token to do so. A payment made by an
@@ -2896,14 +3091,15 @@ def replay_payment(audit_seq: int) -> dict[str, Any]:
         raise HTTPException(404, f"no replayable payment at audit seq {audit_seq}")
 
     leaf, first = recorded
-    before = state.ledger.state(body_mandate := first["mandate_id"])
+    account = (token.read(leaf.bearer).envelopes or [(first["mandate_id"], 0)])[-1][0]
+    before = state.ledger.state(account)
 
     shim = _Request({
         "type": "http", "method": "POST", "path": "/pay",
         "headers": [], "query_string": b"", "state": {},
     })
     response = pay(shim, leaf.request())
-    after = state.ledger.state(body_mandate)
+    after = state.ledger.state(account)
 
     return {
         "first": first,
@@ -2919,19 +3115,27 @@ def replay_payment(audit_seq: int) -> dict[str, Any]:
     }
 
 
+AUDIT_PAGE, MAX_AUDIT_PAGE = 500, 1_000
+
+
 @app.get("/audit")
-def audit_trail(mandate_id: str | None = None) -> dict[str, Any]:
-    """The trail Razorpay's brief asks to see. Denials included, deliberately."""
-    entries = state.audit.entries(mandate_id)
-    try:
-        state.audit.verify()
-        intact = True
-    except Exception:  # noqa: BLE001
-        intact = False
+def audit_trail(mandate_id: str | None = None,
+                limit: Annotated[int, Query(ge=1, le=MAX_AUDIT_PAGE)] = AUDIT_PAGE,
+                before: Annotated[int | None, Query(ge=0)] = None) -> dict[str, Any]:
+    """The trail Razorpay's brief asks to see. Denials included, deliberately.
+
+    The newest part of it, oldest first. `older` is what to send as `before` for
+    the part above. It used to answer with all of it, to every open page, every
+    few seconds.
+    """
+    found = state.audit.entries(mandate_id)
+    part = [e for e in found if before is None or e.seq < before]
+    entries = part[-limit:]
     return {
-        "intact": intact,
+        "intact": state.audit.intact(),
         "head": state.audit.head,
-        "count": len(entries),
+        "count": len(found),
+        "older": entries[0].seq if len(part) > limit else None,
         "entries": [
             {
                 "seq": e.seq,
@@ -2941,6 +3145,7 @@ def audit_trail(mandate_id: str | None = None) -> dict[str, Any]:
                 # written when the human authorised the spend, and that entry did
                 # not say which mandate it opened.
                 "mandate_id": e.mandate_id,
+                "actor": e.actor,
                 "tool": e.tool,
                 "decision": e.decision.value,
                 "reason": e.reason,

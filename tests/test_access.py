@@ -31,6 +31,7 @@ def stranger(gw):
 @pytest.fixture
 def demo(monkeypatch):
     monkeypatch.setattr(gateway, "DEMO_TOKEN", "public-demo")
+    monkeypatch.setattr(gateway, "PUBLIC_DEMO", True)
 
 
 def routes():
@@ -63,6 +64,7 @@ BODIES = {
     "/events": {"node_id": "root", "kind": "spawned"},
     "/standing": {"instruction": "keep paper stocked", "department": "ops", "budget_paise": 100},
     "/mandates": {"budget_paise": 100, "purpose": "x"},
+    "/freeze": {"reason": "x"},
     "/agents": {"name": "a", "version": "1", "department": "d", "owner": "o", "identity": "i",
                 "capabilities": ["pay"], "max_budget_paise": 1},
     "/approvals/{approval_id}": {"decision": "approve"},

@@ -44,7 +44,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Protocol
 
-from .marking import MARKER, mark
+from .marking import MARKER, mark, mend
 
 
 class Verdict(str, Enum):
@@ -197,8 +197,6 @@ class GeminiMonitor:
         self.timeout = timeout
 
     def judge(self, situation: Situation) -> Judgement:
-        from google import genai
-
         prompt = PROMPT.format(
             intent=situation.intent,
             tool=situation.tool,
@@ -281,7 +279,7 @@ def _parse(raw: str | None) -> Judgement:
     amount = data.get("suggested_amount_paise")
     return Judgement(
         verdict=verdict,
-        reason=str(data.get("reason", ""))[:200],
+        reason=mend(str(data.get("reason", ""))[:200]),
         confidence=_confidence(data.get("confidence")),
         suggested_amount_paise=amount if type(amount) is int and amount > 0 else None,
     )

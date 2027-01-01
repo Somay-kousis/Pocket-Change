@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -31,6 +32,7 @@ from nacl.signing import SigningKey
 
 from . import audit_verify as av
 from .idempotency import canonical
+from .marking import mend
 from .records import RecordExists, Records, StoreUnavailable, create, put
 
 GENESIS = "0" * 64
@@ -101,6 +103,18 @@ class AuditTampered(Exception):
     """The log does not verify. Something was edited, removed or cut off."""
 
 
+def _mended(value: Any) -> Any:
+    """See marking.mend. Nothing is ever taken out of here, so it has to be right
+    going in."""
+    if isinstance(value, str):
+        return mend(value)
+    if isinstance(value, dict):
+        return {mend(k): _mended(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mended(v) for v in value]
+    return value
+
+
 class AuditKey:
     """What signs the head. Not the root key: whoever can sign a mandate should
     not be able to sign a history in which it was never used, or the reverse.
@@ -143,6 +157,7 @@ class AuditLog:
         for line in self.lines():
             self._tree.add(av.leaf_hash(line))
         self._note = ""
+        self._looked, self._held = float("-inf"), True          # see intact()
         self.verify()
         if records is not None:
             self._check_against_head(records)
@@ -180,17 +195,17 @@ class AuditLog:
             draft = AuditEntry(
                 seq=len(self._entries),
                 at=datetime.now(timezone.utc),
-                mandate_id=mandate_id,
-                actor=actor,
-                tool=tool,
+                mandate_id=mend(mandate_id),
+                actor=mend(actor),
+                tool=mend(tool),
                 amount_paise=amount_paise,
                 decision=decision,
-                reason=reason,
-                context=context,
+                reason=mend(reason),
+                context=mend(context),
                 prev_hash=prev,
                 # A copy, and only what JSON can hold. The caller's own dictionary
                 # could be changed after it was hashed.
-                detail=json.loads(canonical(detail or {})),
+                detail=_mended(json.loads(canonical(detail or {}))),
             )
             entry = replace(draft, entry_hash=draft.compute_hash())
             if self._records is not None:
@@ -256,6 +271,19 @@ class AuditLog:
         if len(self._entries) != self._tree.size:
             raise AuditTampered(
                 f"{self._tree.size} entries were written and {len(self._entries)} are here")
+
+    def intact(self, within: float = 10.0) -> bool:
+        """Does it verify? For a page that asks every few seconds: the answer may
+        be that many seconds old. verify() is the one that looks now."""
+        asked = time.monotonic()
+        if asked - self._looked >= within:
+            try:
+                self.verify()
+                self._held = True
+            except AuditTampered:
+                self._held = False
+            self._looked = asked
+        return self._held
 
     def entries(self, mandate_id: str | None = None) -> list[AuditEntry]:
         with self._lock:

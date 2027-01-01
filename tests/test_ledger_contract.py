@@ -326,6 +326,36 @@ def test_an_outage_is_a_ledger_error_not_a_crash():
             call()
 
 
+def test_contention_that_outlives_the_retries_is_not_a_refusal():
+    """The client gives up with a ValueError, which is also how the ledger says
+    that it was asked for something wrong. Taken for that, a payment the rail had
+    already made ended as a crash with no order id written anywhere."""
+    client = fake_firestore.Client()
+    ledger = FirestoreLedger(client=client, firestore=fake_firestore)
+    ledger.open("m", 1_000)
+    held = ledger.reserve("m", 100, "k1")
+    client.contended = True
+    for call in (lambda: ledger.reserve("m", 100, "k2"), lambda: ledger.begin_charge(held.id),
+                 lambda: ledger.commit(held.id), lambda: ledger.release(held.id),
+                 lambda: ledger.open("n", 5)):
+        with pytest.raises(LedgerUnavailable):
+            call()
+    with pytest.raises(ValueError, match="cannot be reduced"):
+        ledger.reduce(held.id, 500)                              # this one is ours
+
+
+def test_a_hold_whose_reply_was_lost_is_found_again():
+    """The store took it and the answer got lost. The id was ours to begin with,
+    so there is no need to guess."""
+    client = fake_firestore.Client()
+    ledger = FirestoreLedger(client=client, firestore=fake_firestore)
+    ledger.open("m", 1_000)
+    client.lose_next_reply = True
+    held = ledger.reserve("m", 100, "k1")
+    assert ledger.find("k1") == held
+    assert figures(ledger, "m") == (1_000, 0, 100)
+
+
 def test_sqlite_keeps_everything_across_a_restart(tmp_path):
     path = tmp_path / "gateway.db"
     before = SqliteLedger(Database(path))
@@ -350,3 +380,21 @@ def test_two_processes_can_share_one_sqlite_file(tmp_path):
     one.reserve("m", 900, "k1")
     with pytest.raises(InsufficientBudget):
         two.reserve("m", 200, "k2")
+
+
+@pytest.mark.parametrize("amount", [0.5, 1_000.0, True, "1000", None, float("nan"), float("inf")],
+                         ids=repr)
+def test_money_is_whole_paise_and_nothing_that_looks_like_it(ledger, amount):
+    """Not-a-number is not more than any cap, so a hold of it passed every check
+    and made every balance after it not a number."""
+    ledger.open("m", 1_000)
+    with pytest.raises(ValueError):
+        ledger.reserve("m", amount, "k")
+    with pytest.raises(ValueError):
+        ledger.open("other", amount)
+    with pytest.raises(ValueError):
+        ledger.reserve("m", 10, "k", envelopes=[("e", amount)])
+    held = ledger.reserve("m", 100, "k2")
+    with pytest.raises(ValueError):
+        ledger.reduce(held.id, amount)
+    assert ledger.state("m").reserved_paise == 100

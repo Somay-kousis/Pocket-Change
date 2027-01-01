@@ -42,7 +42,6 @@ REGISTER = "test_register.py"
 # README limitations, quoted, for xfail reasons. One place, so the wording in
 # the corpus cannot drift from the wording in the README.
 LIMIT_DEMO_GATE = "README Limitations: The demo gate is not authentication."
-LIMIT_NO_REVOCATION = "README Limitations: No revocation."
 LIMIT_POLICY_SEPARATION = ("README Limitations: Branch separation is policy, not "
                            "cryptography.")
 
@@ -232,7 +231,7 @@ def gw() -> Gateway:
 
 @pytest.fixture
 def public_demo(gw, monkeypatch):
-    """A deployment with a demo token. It ships inside a public page, so the
-    attacker has it too."""
+    """A public demo. Its token ships inside the page, so the attacker has it too."""
     monkeypatch.setattr(gateway, "DEMO_TOKEN", "printed-in-the-page")
+    monkeypatch.setattr(gateway, "PUBLIC_DEMO", True)
     gw.agent.headers["X-Demo-Token"] = gw.operator.headers["X-Demo-Token"] = "printed-in-the-page"
