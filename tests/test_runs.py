@@ -158,6 +158,22 @@ def test_a_run_that_only_waits_for_a_person_is_not_denied(gw, monkeypatch):
     assert len(entry.detail["not_bought"]) == 2
 
 
+def test_the_audit_says_what_was_paid_and_not_what_was_planned(gw, monkeypatch):
+    """A monitor that answers "spend less" is obeyed, and the run was still written down
+    at its full budgets."""
+    class Thrifty:
+        judges = True
+
+        def judge(self, situation):
+            return Judgement(Verdict.DEFER, "one will do", 1.0, suggested_amount_paise=100)
+
+    gw.state.monitor = Thrifty()
+    scripted(monkeypatch, ways(2))
+    mid = start(gw).json()["mandate_id"]
+    assert gw.state.ledger.state(mid).committed_paise == 200
+    assert written(gw, mid).amount_paise == 200
+
+
 def test_a_run_with_a_refusal_in_it_is_denied_even_if_something_waits(gw, monkeypatch):
     gw.monitor(Verdict.ESCALATE)
     scripted(monkeypatch, lambda node: ways(2)(node) if node.depth == 0 else

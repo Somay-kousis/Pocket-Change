@@ -308,6 +308,8 @@ class TaskNode:
     is_helper: bool = False
     refusal: str | None = None
     result: Any = None
+    # What the payment came to, when whoever paid says so. It can be less than the budget.
+    paid_paise: int | None = None
     # A branch hands authority on, and a leaf uses it. Settled when it is planned.
     hands_on: bool = False
     context: str = ""
@@ -964,7 +966,9 @@ class FunnelResult:
         return f"{len(made)} orders from {mandates} mandate{'' if mandates == 1 else 's'}"
 
     def committed_paise(self) -> int:
-        return sum(n.budget_paise for n in self.executed)
+        """What was paid. The budget stands in where nobody said, as with a scripted payer."""
+        return sum(n.budget_paise if n.paid_paise is None else n.paid_paise
+                   for n in self.executed)
 
     def summary(self) -> dict[str, Any]:
         depths = [n.depth for n in self.root.walk()]

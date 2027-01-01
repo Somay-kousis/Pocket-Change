@@ -1461,6 +1461,8 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     finally:
         MONITOR_ON.reset(reset)
 
+    node.paid_paise = response.amount_paise       # the monitor may have asked for less
+
     # These hold live tokens, so only the recent ones are kept.
     for old in list(_REPLAYABLE)[:-MAX_REPLAYABLE]:
         _REPLAYABLE.pop(old, None)
