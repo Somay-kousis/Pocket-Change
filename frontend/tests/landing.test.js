@@ -37,9 +37,17 @@ test('the numbers are what the gateway says they are', async () => {
   has(vectors, '12', '3 defended', '6 partly', '1 open', '2 not applicable')
 })
 
-test('a gateway that only knows two of them does not get the others made up', async () => {
+test('what the gateway really sends has all four kinds of attack in it', async () => {
+  const { defended, partly, open: left, not_applicable: none, total } = said('GET /facts').sok
+  assert.equal(defended + partly + left + none, total)
   const page = await front(closed)
-  assert.equal(page.text('#stat-sok'), '10/12')
+  has(page.text('#vectors'), total, `${defended} defended`, `${partly} partly`, `${left} open`)
+})
+
+test('a gateway that only knows two of them does not get the others made up', async () => {
+  const facts = { ...said('GET /facts'), sok: { defended: 9, total: 12 } }
+  const page = await front({ ...closed, 'GET /facts': facts })
+  assert.equal(page.text('#stat-sok'), '9/12')
   assert.doesNotMatch(page.text('#vectors'), /partly|open|undefined|NaN/)
 })
 

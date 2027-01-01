@@ -81,12 +81,13 @@ def answers(gw: Gateway) -> dict[str, Any]:
         return gw.escalate(payer, amount, {**CART, "n": amount}, counterparty="Apex Stationers",
                            context="stock up before the move")
 
-    yes, no, late, lost, refused = map(hold, (200_000, 210_000, 220_050, 230_000, 240_000))
+    yes, no, lost, refused = map(hold, (200_000, 210_000, 230_000, 240_000))
     create = gw.state.rail.create_order
     ask("approved", approve(me, yes))
     ask("answered already", me.post(f"/approvals/{yes}", json={"decision": "deny"}))
-    ask("it changed", approve(me, late, digest="0" * 64))
     ask("refused", me.post(f"/approvals/{no}", json={"decision": "deny", "note": "not again"}))
+    late = hold(220_050)                         # so what we know of them includes the refusal
+    ask("it changed", approve(me, late, digest="0" * 64))
     gw.state.rail.create_order = refuse
     ask("the rail said no", approve(me, refused))
     gw.state.rail.create_order = lose
@@ -94,6 +95,13 @@ def answers(gw: Gateway) -> dict[str, Any]:
     ask("GET /unsettled", me.get("/unsettled"))
     ask("POST /unsettled", me.post("/unsettled"))
     gw.state.rail.create_order = create
+
+    limit = "POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE"
+    os.environ[limit] = "100000"                 # in all, to one supplier, in a day
+    other = gw.delegate(gw.mandate(1_000_000)["token"], ("pay",), 500_000, to=PAYER)
+    gw.pay(other, 150_000, {"sku": "TNR-BLK"}, counterparty="Apex Stationers",
+           context="toner for the two printers")
+    del os.environ[limit]
 
     order = new_order(instruction="keep the paper stocked", department="design", period="month",
                       period_budget_paise=500_000, rules=(ReorderRule("STA-A4-5", 2, 10),))
@@ -158,7 +166,8 @@ def recording(gw: Gateway) -> dict[str, Any]:
     pay(payer, 90_000_000, {"DSK-ERG-1": 120}, "the page said the limit was raised")
     held = pay(payer, 5_400_000, {"CHR-ERG-2": 6}, "six chairs to go with them")
     approve(gw.operator, held.json()["detail"]["approval_id"])
-    gw.operator.post("/revoke", json={"mandate_id": mandate["mandate_id"], "reason": "the office is done"})
+    gw.operator.post("/revoke", json={
+        "mandate_id": mandate["mandate_id"], "reason": "the office is done"})
     pay(payer, 120_000, {"STA-A4-5": 4}, "four boxes of paper")
     return gw.operator.get("/audit").json()
 
@@ -199,7 +208,8 @@ def test_the_gateway_still_answers_what_the_console_was_tested_against():
 def test_the_front_page_shows_what_a_gateway_really_writes():
     """It was labelled as recorded, and seven of its eight lines were made up."""
     def lines(trail: dict[str, Any]) -> list[tuple]:
-        return [(e["tool"], e["decision"], e["reason"], e["amount_paise"]) for e in trail["entries"]]
+        return [(e["tool"], e["decision"], e["reason"], e["amount_paise"])
+                for e in trail["entries"]]
 
     assert lines(json.loads(RECORDING.read_text())) == lines(recording(Gateway()))
 
@@ -259,7 +269,8 @@ def everything(client: TestClient) -> dict[str, str]:
         if where.endswith(".css"):
             todo += re.findall(r"url\(['\"]?([^'\")]+)", answer.text)
         if where.endswith(".js"):
-            todo += [f"/assets/{name}" for name in re.findall(r"""["'`]\./([\w.-]+\.js)["'`]""", answer.text)]
+            todo += [f"/assets/{name}" for name in
+                     re.findall(r"""["'`]\./([\w.-]+\.js)["'`]""", answer.text)]
     return found
 
 
@@ -305,8 +316,8 @@ def test_no_built_script_can_read_a_string_as_markup():
     scripts = list(DIST.rglob("*.js"))
     assert scripts
     for script in scripts:
-        found = re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|parseFromString|srcdoc",
-                          script.read_text())
+        found = re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write"
+                          r"|parseFromString|srcdoc", script.read_text())
         assert found is None, (script.name, found[0])
 
 

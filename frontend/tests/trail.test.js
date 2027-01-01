@@ -76,6 +76,17 @@ test('a payment that nobody judged says so, and one that was judged does not', a
   assert.doesNotMatch(mandate, /monitor|judged/i)
 })
 
+test('one that was held for another reason is not said to have been judged', async () => {
+  const held = said('GET /audit').entries.filter((e) => e.detail.held_because)
+  const why = held.map((e) => e.detail.held_because)
+  assert.ok(why.includes('payment') && why.includes('payee_total'), why.join())
+  const page = await trail(held)
+  for (const [i, li] of page.rows().reverse().entries()) {
+    assert.match(words(li), why[i] === 'payment' ? /The monitor objected/
+      : /Nobody judged this: it was held for another reason/)
+  }
+})
+
 test('everyone a token was handed through is on the row, in order', async () => {
   const page = await trail([entry(0, { detail: { path: ['agent://broker', 'agent://payer'] } })])
   const row = page.rows()[0]
@@ -253,7 +264,7 @@ test('the chain is checked on request, and the gateway says what that proves', a
   await settle()
   const text = page.text('#chain')
   assert.ok(text.includes(said('GET /audit/verify').proves))
-  assert.match(text, /24 entries/)
+  assert.ok(text.includes(`${said('GET /audit/verify').entries} entries`), text)
   assert.ok(text.includes('pocketchange.local/audit/'), 'the signed head, to keep')
 })
 

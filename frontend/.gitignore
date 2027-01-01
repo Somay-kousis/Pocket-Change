@@ -8,8 +8,9 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
 dist-ssr
+# What the gateway serves. It is committed, and a new file name in it must not go unseen.
+!dist
 *.local
 
 # Editor directories and files

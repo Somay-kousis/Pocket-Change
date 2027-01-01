@@ -83,6 +83,13 @@ for (const kind of ['threshold', 'payee_total', 'repurchase', 'refused_before', 
   })
 }
 
+test('a day\'s total to one supplier is asked about in the words of the gateway', async () => {
+  const page = await desk([question({ kind: 'payee_total' })])
+  const text = words(page.card())
+  has(text, 'a lot has gone to this supplier in the last day', 'TNR-BLK', '₹1,500')
+  assert.match(text, /gateway noted\s*with this one, more has gone to them in a day/i)
+})
+
 test('the record is said to be from when the payment stopped', async () => {
   const page = await desk([question({ payee_record: 'never paid before' })])
   assert.match(words(page.card()),
