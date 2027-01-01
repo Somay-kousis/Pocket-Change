@@ -35,9 +35,9 @@ def demo(monkeypatch):
 
 
 def routes():
-    return sorted({(method, r.path) for r in gateway.app.routes
-                   for method in (getattr(r, "methods", None) or ()) if method != "HEAD"
-                   if getattr(r, "include_in_schema", False)})
+    """From the published description, which lists them however they are put together."""
+    return sorted({(method.upper(), path) for path, methods in gateway.app.openapi()["paths"].items()
+                   for method in methods})
 
 
 # --- the table -----------------------------------------------------------------
