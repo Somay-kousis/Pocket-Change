@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from .approvals import ApprovalStore, PendingApproval
+from .approvals import AlreadyResolved, ApprovalStore, PendingApproval
 from .audit import AuditLog, AuditUnavailable, Decision
 from .counterparties import CounterpartyBook
 from .idempotency import ReplayStore, derive_key
@@ -55,6 +55,8 @@ LOOK_AFTER = tuple(timedelta(minutes=m) for m in (1, 2, 5, 15, 30, 60))
 # after this many empty answers. A lookup that failed is not an empty answer.
 GIVE_UP_AFTER = timedelta(hours=1)
 EMPTY_ANSWERS = 3
+# After this many noes under one mandate, whoever is asking has had its answer.
+REFUSALS_BEFORE_STOP = 3
 # A hold nobody asked about for this long belongs to a request that died.
 ABANDONED_AFTER = timedelta(minutes=5)
 
@@ -311,11 +313,12 @@ def recover(books: Books, *, look_now: bool = False) -> dict[str, int]:
     return counts
 
 
-def make_it_last(books: Books, no: PendingApproval) -> int:
-    """Write down that a person refused this. Returns how many noes this mandate has had.
+def make_it_last(books: Books, no: PendingApproval) -> bool:
+    """Write down that a person refused this. Returns whether the mandate is stopped by it.
 
     The exact payment is not asked about again under this mandate, and the same cart at
-    another price goes back to a person whatever the monitor thinks. The budget is given
+    another price goes back to a person whatever the monitor thinks. An agent that has been
+    told no three times has its answer. The budget is given
     back only after this: as long as it is held, the payment cannot be sent again, and the
     sweep finishes what a failure left half done. Doing it twice counts once.
     """
@@ -328,13 +331,44 @@ def make_it_last(books: Books, no: PendingApproval) -> int:
         n, ids = (so_far or {}).get("n", 0), (so_far or {}).get("ids", [])
         return {"n": n, "ids": ids} if no.id in ids else {"n": n + 1, "ids": [*ids, no.id][-20:]}
 
-    return int((books.records.update("refusals", no.mandate_id, count) or {"n": 0})["n"])
+    noes = (books.records.update("refusals", no.mandate_id, count) or {"n": 0})["n"]
+    if noes < REFUSALS_BEFORE_STOP:
+        return False
+    stopped = books.revocations.find([no.mandate_id])
+    if stopped is None or stopped.id != no.mandate_id:
+        stop(books, no.mandate_id, mandate_id=no.mandate_id, by="gateway",
+             reason=f"a person refused {noes} payments under it")
+    return True
+
+
+def stop(books: Books, block_id: str, *, mandate_id: str, by: str, reason: str) -> dict[str, Any]:
+    """Withdraw a block, and settle what was waiting under it."""
+    books.revocations.withdraw(block_id, reason=reason, by=by)
+    entry = books.audit.append(
+        mandate_id=mandate_id, actor=by, tool="revoke", decision=Decision.ALLOWED,
+        reason="authority stopped", context=reason, detail={"stopped_block": block_id[:32]})
+    refused = 0
+    for waiting in books.approvals.pending():
+        if block_id not in waiting.chain:
+            continue
+        try:
+            books.approvals.resolve(waiting.id, approved=False, by=by, note=reason)
+        except AlreadyResolved:
+            continue
+        try:
+            books.ledger.release(waiting.reservation_id)
+        except Exception:  # noqa: BLE001 - gone already, or the sweep finds it in a few minutes
+            log.warning("hold %s was not released by a stop", waiting.reservation_id[:12])
+        refused += 1
+        books.audit.append(
+            mandate_id=mandate_id, actor=by, tool="pay", decision=Decision.DENIED,
+            reason="the authority behind it was stopped", context=waiting.context,
+            amount_paise=waiting.amount_paise, detail={"approval_id": waiting.id})
+    return {"stopped": block_id, "payments_refused": refused, "audit_seq": entry.seq}
 
 
 def _finish_a_no(books: Books, no: PendingApproval) -> None:
-    stopped = books.revocations.find(no.chain)
-    if stopped is None or stopped.id not in no.chain:
-        make_it_last(books, no)                  # and not when it was refused by a stop
+    make_it_last(books, no)
     _give_back(books, Payment(
         mandate_id=no.mandate_id, reservation_id=no.reservation_id,
         idempotency_key=no.idempotency_key, amount_paise=no.amount_paise, context=no.context,

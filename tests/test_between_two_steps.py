@@ -640,3 +640,74 @@ def test_a_yes_that_was_paid_is_answered_with_the_order(gw, monkeypatch, at):
     assert len(gw.state.rail.orders) <= 1
     spent = gw.state.ledger.state(m["mandate_id"]).committed_paise
     assert spent == sum(o.amount_paise for o in gw.state.rail.orders)
+
+
+def _deny_while_failing(gw, monkeypatch, held, kind):
+    """One write of this kind fails, once."""
+    real, failed = gw.state.records.update, []
+
+    def update(what, key, change):
+        if what == kind and not failed:
+            failed.append(key)
+            raise StoreUnavailable("x")
+        return real(what, key, change)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.records, "update", update)
+        r = gw.operator.post(f"/approvals/{held}", json={"decision": "deny"})
+    assert failed and r.status_code == 503
+
+
+@pytest.mark.parametrize("kind", ["refused", "refusals", "revoked"])
+def test_the_third_no_stops_the_mandate_also_when_it_breaks(gw, monkeypatch, kind):
+    m = gw.mandate()
+    for n in range(2):
+        held = gw.escalate(m["token"], cart={"n": n})
+        assert gw.operator.post(f"/approvals/{held}", json={"decision": "deny"}).status_code == 200
+    third, other = (gw.escalate(m["token"], cart={"n": n}) for n in (3, 4))
+    _deny_while_failing(gw, monkeypatch, third, kind)
+    settlement.recover(gw.state)
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(m["token"], 100, {"n": 9}).status_code == 403
+    assert not gw.state.approvals.get(other).is_open, "a stop closes what else was waiting"
+    assert gw.state.ledger.state(m["mandate_id"]).reserved_paise == 0
+
+
+def test_a_no_counts_for_every_agent_although_one_was_stopped_after_it(gw, monkeypatch):
+    """They said no, got an error, and stopped the agent. The sweep took the stop for what
+    had refused it, forgot the no, and another agent was paid for the same thing."""
+    m = gw.mandate()
+    one, other = (gw.delegate(m["token"], budget=20_000, context=f"part {n}") for n in "ab")
+    held = gw.escalate(one, amount=5_000, cart=CART, counterparty="apex")
+    _deny_while_failing(gw, monkeypatch, held, "refused")
+    assert gw.operator.post("/revoke", json={"token": one, "reason": "stop it"}).status_code == 200
+    settlement.recover(gw.state)
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(other, 5_000, CART, counterparty="apex").status_code == 403
+
+
+def test_what_the_gateway_closed_is_not_a_persons_no(gw, monkeypatch):
+    """It could not write the question down, and closed it. A sweep in that moment wrote
+    that a person had refused, and a valid payment was turned away from then on."""
+    m = gw.mandate()
+    append, resolve = gw.state.audit.append, gw.state.approvals.resolve
+
+    def full(**entry):
+        if entry["tool"] == "pay" and entry["decision"] is Decision.ESCALATED:
+            raise AuditUnavailable("full")
+        return append(**entry)
+
+    def and_then_a_sweep(*args, **kw):
+        done = resolve(*args, **kw)
+        settlement.recover(gw.state)
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.audit, "append", full)
+        patch.setattr(gw.state.approvals, "resolve", and_then_a_sweep)
+        gw.monitor(Verdict.ESCALATE, "odd")
+        assert gw.pay(m["token"], 5_000, CART).status_code == 503
+    for hold in gw.state.ledger.open_holds():
+        gw.state.ledger.release(hold.id)
+    gw.monitor(Verdict.ALLOW)
+    assert gw.pay(m["token"], 5_000, CART).status_code == 200

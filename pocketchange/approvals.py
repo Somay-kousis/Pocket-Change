@@ -119,6 +119,7 @@ class PendingApproval:
     status: ApprovalStatus = ApprovalStatus.PENDING
     decided_at: datetime | None = None
     decided_by: str = ""
+    by_person: bool = False         # somebody looked at it, and did not only stop something
     note: str = ""
 
     def as_row(self) -> dict[str, Any]:
@@ -247,14 +248,19 @@ class ApprovalStore:
         return PendingApproval.from_row(row)
 
     def resolve(
-        self, approval_id: str, *, approved: bool, by: str = "human", note: str = ""
+        self, approval_id: str, *, approved: bool, by: str = "human", note: str = "",
+        by_person: bool = False,
     ) -> PendingApproval:
-        """Record a decision. Refuses to revisit one already made."""
+        """Record a decision. Refuses to revisit one already made.
+
+        `by_person` is for the one place where somebody looked at this very question. `by`
+        cannot say it: with a shared credential it is free text.
+        """
         status = ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED
-        return self._close(approval_id, status, by, note)
+        return self._close(approval_id, status, by, note, by_person)
 
     def _close(self, approval_id: str, status: ApprovalStatus, by: str,
-               note: str) -> PendingApproval:
+               note: str, by_person: bool = False) -> PendingApproval:
         """Pending to closed, in one step. Of two people answering at the same
         moment, or a person and the deadline, exactly one gets through."""
         closed: list[PendingApproval] = []
@@ -272,7 +278,7 @@ class ApprovalStore:
             approval.status = status
             approval.decided_at = datetime.now(timezone.utc)
             approval.decided_by = by
-            approval.note = note
+            approval.note, approval.by_person = note, by_person
             closed[:] = [approval]
             return approval.as_row()
 
@@ -284,9 +290,10 @@ class ApprovalStore:
         return sorted((a for a in found if a.is_open), key=lambda a: a.created_at)
 
     def refused(self) -> list[PendingApproval]:
-        """What somebody said no to, as long as answers are kept."""
-        found = [PendingApproval.from_row(row) for _, row in self._records.all(self.KIND)]
-        return [a for a in found if a.status is ApprovalStatus.DENIED]
+        """What a person said no to, as long as answers are kept. Not what the gateway or a
+        stop closed: nobody decided anything about those payments."""
+        return [PendingApproval.from_row(row) for _, row in self._records.all(self.KIND)
+                if row["status"] == ApprovalStatus.DENIED.value and row.get("by_person")]
 
     def expired(self) -> list[PendingApproval]:
         """Mark and return approvals nobody answered in time.

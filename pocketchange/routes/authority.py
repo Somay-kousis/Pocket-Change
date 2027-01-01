@@ -10,13 +10,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
-from .. import identity, running, token
-from ..approvals import AlreadyResolved
+from .. import identity, running, settlement, token
 from ..audit import Decision
 from ..ledger import UnknownMandate
 from ..policy import MANDATE_TOOLS, Grant, Operation
 from ..registry import AgentCard, ExceedsCard, RegistryError, UnknownAgent
-from .books import policies, release
+from .books import policies
 from .shapes import (
     MAX_TOKEN_CHARS, DelegateRequest, FreezeRequest, MandateRequest, MandateResponse,
     PublishRequest, RevokeRequest, StandingRequest, StopPolicyRequest,
@@ -219,7 +218,8 @@ def revoke(request: Request, req: RevokeRequest) -> dict[str, Any]:
         except UnknownMandate as exc:
             raise HTTPException(404, str(exc)) from exc
         by = who_decided(request, "operator")
-    return stop(block_id, mandate_id=mandate_id, by=by, reason=req.reason)
+    return settlement.stop(running.state, block_id, mandate_id=mandate_id, by=by,
+                           reason=req.reason)
 
 
 @router.post("/freeze")
@@ -248,29 +248,6 @@ def thaw(request: Request) -> dict[str, Any]:
         mandate_id="operator", actor=who_decided(request, "operator"), tool="freeze",
         decision=Decision.ALLOWED, reason="everything started again")
     return {"frozen": False, "audit_seq": entry.seq}
-
-
-def stop(block_id: str, *, mandate_id: str, by: str, reason: str) -> dict[str, Any]:
-    """Withdraw a block, and settle what was waiting under it."""
-    running.state.revocations.withdraw(block_id, reason=reason, by=by)
-    entry = running.state.audit.append(
-        mandate_id=mandate_id, actor=by, tool="revoke", decision=Decision.ALLOWED,
-        reason="authority stopped", context=reason, detail={"stopped_block": block_id[:32]})
-    refused = 0
-    for waiting in running.state.approvals.pending():
-        if block_id not in waiting.chain:
-            continue
-        try:
-            running.state.approvals.resolve(waiting.id, approved=False, by=by, note=reason)
-        except AlreadyResolved:
-            continue
-        release(waiting.reservation_id)
-        refused += 1
-        running.state.audit.append(
-            mandate_id=mandate_id, actor=by, tool="pay", decision=Decision.DENIED,
-            reason="the authority behind it was stopped", context=waiting.context,
-            amount_paise=waiting.amount_paise, detail={"approval_id": waiting.id})
-    return {"stopped": block_id, "payments_refused": refused, "audit_seq": entry.seq}
 
 
 @router.get("/agents")

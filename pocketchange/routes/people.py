@@ -15,7 +15,6 @@ from ..audit import Decision
 from ..records import StoreUnavailable, put
 from ..registry import ExceedsCard
 from ..revocations import EVERYTHING
-from .authority import stop
 from .books import ledger_or_none, policies, release, remember, sweep_expired
 from .paying import settle
 from .shapes import ApprovalDecision
@@ -27,9 +26,6 @@ router = APIRouter()
 
 
 _policy_lock = threading.Lock()
-
-# After this many noes under one mandate, whoever is asking has had its answer.
-REFUSALS_BEFORE_STOP = 3
 
 
 @router.get("/session")
@@ -159,7 +155,7 @@ def decide_approval(request: Request, approval_id: str,
         return _decide_policy(approval, approved=approved, by=by, note=req.note)
     try:
         approval = running.state.approvals.resolve(
-            approval_id, approved=approved, by=by, note=req.note
+            approval_id, approved=approved, by=by, note=req.note, by_person=True
         )
     except AlreadyResolved as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -167,7 +163,7 @@ def decide_approval(request: Request, approval_id: str,
     if not approved:
         # Remembered before anything else is done about it. If giving the budget
         # back fails, that is put right later. A forgotten no is not.
-        ended = _remember_refusal(approval)
+        ended = settlement.make_it_last(running.state, approval)
         release(approval.reservation_id)
         running.state.replays.forget(approval.idempotency_key)
         entry = running.state.audit.append(
@@ -286,16 +282,3 @@ def _still_in_service(approval: PendingApproval, by: str) -> None:
                 reason=f"{exc}", context=approval.context, amount_paise=approval.amount_paise,
                 detail={"approval_id": approval.id})
             raise HTTPException(409, {"denied": str(exc), "audit_seq": entry.seq}) from exc
-
-
-def _remember_refusal(approval: PendingApproval) -> bool:
-    """Make a no last. Returns whether it was the one that stopped the mandate.
-
-    An agent that has been told no three times has its answer.
-    """
-    count = settlement.make_it_last(running.state, approval)
-    if count < REFUSALS_BEFORE_STOP:
-        return False
-    stop(approval.mandate_id, mandate_id=approval.mandate_id, by="gateway",
-          reason=f"a person refused {count} payments under it")
-    return True
