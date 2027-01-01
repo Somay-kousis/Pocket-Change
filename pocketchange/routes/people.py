@@ -246,14 +246,19 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
                 approval.id, approved=approved, by=by, note=note)
         except AlreadyResolved as exc:
             # A yes that broke before the policy was running is finished by saying it again,
-            # and can still be taken back.
+            # and can still be taken back. Read again: somebody may have done that while this
+            # answer was waiting for the lock.
+            approval = running.state.approvals.get(approval.id)
             half = approval.status is ApprovalStatus.APPROVED and any(
                 o.id == approval.subject_id and not o.approved
                 for o in running.state.memory.standing_orders(include_pending=True))
             if not half:
                 raise HTTPException(409, str(exc)) from exc
             if not approved:
-                approval = running.state.approvals.take_back(approval.id, by=by, note=note)
+                try:
+                    approval = running.state.approvals.take_back(approval.id, by=by, note=note)
+                except AlreadyResolved as done:      # by another gateway, which has no lock of ours
+                    raise HTTPException(409, str(done)) from done
         entry = running.state.audit.append(
             mandate_id=approval.mandate_id, actor=by, tool="standing",
             decision=Decision.ALLOWED if approved else Decision.DENIED,

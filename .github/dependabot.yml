@@ -27,6 +27,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    ignore:
+      # Another Python is a decision and not an update: pyproject.toml says which ones are
+      # tested. The same image with fixes in it has a new digest, and that still comes.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
   - package-ecosystem: github-actions
     directory: /
     schedule:
