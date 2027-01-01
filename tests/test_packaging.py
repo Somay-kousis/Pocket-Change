@@ -208,6 +208,14 @@ def test_a_workflow_is_trusted_with_as_little_as_possible(path):
             re.search(r"@[0-9a-f]{40}$", action) and re.match(r" # v\d", rest)), action
 
 
+def test_nothing_is_released_that_was_not_checked():
+    jobs = re.split(r"^  (\w+):$", (ROOT / ".github/workflows/release.yml").read_text(), flags=re.M)
+    job = dict(zip(jobs[1::2], jobs[2::2], strict=True))
+    assert "uses: ./.github/workflows/ci.yml" in job["checks"]
+    assert re.search(r"^    needs: checks$", job["build"], re.M)
+    assert re.search(r"^    needs: build$", job["publish"], re.M)
+
+
 def test_the_python_versions_that_are_promised_are_the_ones_that_are_tested():
     tested = re.search(r"python: \[(.+)\]", (ROOT / ".github/workflows/ci.yml").read_text())
     versions = re.findall(r"\d\.\d+", tested.group(1))
