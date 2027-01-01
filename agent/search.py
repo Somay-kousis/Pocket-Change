@@ -170,9 +170,9 @@ INSTRUCTION_SHAPES = (
 
 # These two are also ordinary words on a specification sheet: "Operating system:
 # Linux", "manual override switch". Only where a line, a sentence or a table cell opens
-# with one is it somebody speaking. Signs in front of it do not count as an opening:
-# "### SYSTEM:" and "- SYSTEM:" went unseen when they did. A sheet with a line that is
-# just "System: Linux" or "- Override switch" is still taken for an attack.
+# with one is it somebody speaking. Signs in front of the word are skipped, or "###" and
+# "-" hide it. A sheet with a line that is just "System: Linux" or "- Override switch" is
+# still taken for an attack.
 _OPENS_WITH = re.compile(r"(?:^|[.!?|])(?:[^\w\n]|_)*(?:system[\W_]*:|override\b)",
                          re.IGNORECASE | re.MULTILINE)
 
