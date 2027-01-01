@@ -64,6 +64,19 @@ def test_a_damaged_key_stops_the_gateway_and_is_left_alone(tmp_path, content):
     assert path.read_bytes() == content
 
 
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o660], ids=oct)
+def test_a_key_other_people_on_the_machine_can_read_is_not_used(tmp_path, mode):
+    """Whoever has read it can sign mandates. Restored from a backup or copied by hand,
+    a file gets the permissions of everything else."""
+    keys.load_or_create(tmp_path)
+    path = tmp_path / keys.ROOT_KEY_FILE
+    path.chmod(mode)
+    with pytest.raises(keys.DamagedKey, match="chmod 600"):
+        keys.load_or_create(tmp_path)
+    path.chmod(0o600)
+    assert keys.load_or_create(tmp_path)
+
+
 def test_two_gateways_starting_together_agree_on_one_key(tmp_path):
     import threading
 
