@@ -38,10 +38,13 @@ def test_facts_derives_the_bound_count_rather_than_stating_it():
 
 
 def test_facts_reports_the_real_sok_coverage(client):
-    from eval.vectors import VECTORS, applicable
+    """One number could only say "defended", so a gap had nowhere to go."""
+    from eval.vectors import VECTORS, counts
 
     sok = client.get("/facts").json()["sok"]
-    assert sok == {"defended": len(applicable()), "total": len(VECTORS)}
+    assert sok == {"defended": counts()["defended"], "partly": counts()["partly"],
+                   "open": counts()["open"], "not_applicable": counts()["not applicable"],
+                   "total": len(VECTORS)}
 
 
 def test_facts_lists_every_verdict_that_exists(client):

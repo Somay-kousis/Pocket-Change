@@ -2931,12 +2931,13 @@ def facts(request: Request) -> dict[str, Any]:
             book = state.counterparties.all()
             live["counterparties"] = len(book)
             live["with_concerns"] = sum(1 for c in book if c.trouble)
-        except StoreUnavailable:
-            pass                             # the page says what it can
+        except Exception:  # noqa: BLE001
+            pass                             # the front page says what it can
 
     return {
         "bounds": bounds,
-        "sok": {"defended": len(sok.applicable()), "total": len(sok.VECTORS)},
+        "sok": {**{status.replace(" ", "_"): n for status, n in sok.counts().items()},
+                "total": len(sok.VECTORS)},
         "verdicts": [v.value for v in Verdict],
         "rail": capabilities()["rail"],
         "models": {

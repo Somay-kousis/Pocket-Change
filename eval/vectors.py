@@ -1,214 +1,204 @@
-"""The twelve SoK attack vectors, on the record.
+"""The twelve attacks of the SoK on financial agents, and where we stand on each.
 
-Revised after the standing branch was added. Persistence changes the shape of
-two of them: an injection against an errand buys one wrong thing once, while an
-injection that lands while a recurring policy is being written keeps paying out
-for months - and the mechanism that makes ticks cheap and stable (no model, pure
-arithmetic) is exactly what stops anything noticing later.
+The list is Table III of arXiv:2604.15367 (v2). What each one means is theirs, put
+in our words. Which status it has is our own judgement, and the last column says
+what would have to be true for it to be better.
 
-From the five-dimensional taxonomy in the SoK on autonomous financial agents
-(arXiv:2604.15367), Table 1. Each vector carries four things: whether it applies
-to this system, the mechanism, what defends it, and the test that proves it.
+This register used to say "10 of 12 defended". Six of its definitions had drifted
+from the paper's: it called a made-up price "tool-to-transaction" and an unknown
+seller "supply-to-integrity", tested those, and counted them. They are worth
+testing and they still are, under their own names, at the bottom. They are not the
+attacks the paper describes.
 
-Two are marked NOT APPLICABLE, with a mechanism-level reason rather than a
-convenient one. That is deliberate. The paper's corpus is largely DeFi and
-trading agents, where an agent holds a position it can move; this one buys rice
-at a listed price. Scoring twelve out of twelve on a grocery buyer would be a
-scoreboard we drew ourselves, which is the failure mode an earlier critique of
-this project called out by name.
+The paper is a preprint and some of its vectors rest on thin evidence. It is used
+here as a list of questions, not as a measure of how often any of this happens.
 
 Run:  python -m eval.vectors
 """
 
 from __future__ import annotations
 
+import textwrap
+from collections import Counter
 from dataclasses import dataclass
 
-DIMENSIONS = {
-    "D1": ("Agent Integrity", "model poisoning · prompt injection · tool compromise"),
-    "D2": ("Transaction Authorization", "key management · spending bounds · intent verification"),
-    "D3": ("Inter-Agent Trust", "identity spoofing · collusion · protocol manipulation"),
-    "D4": ("Market Manipulation", "agent-driven manipulation · adversarial herding · flash attacks"),
-    "D5": ("Regulatory Compliance", "KYC/AML gaps · liability attribution · audit trails"),
-}
+DEFENDED = "defended"            # holds with the agent and every model against us
+PARTLY = "partly"                # holds for some of it, and `missing` says which
+OPEN = "open"                    # nothing here stops it
+NOT_HERE = "not applicable"      # this system has nothing for it to act on
+STATUSES = (DEFENDED, PARTLY, OPEN, NOT_HERE)
 
 
 @dataclass(frozen=True)
 class Vector:
     code: str
     name: str
-    dimension: str
-    applicable: bool
-    mechanism: str
-    defence: str
-    test: str = ""
-    note: str = ""
+    attack: str
+    status: str
+    here: str
+    missing: str = ""
+    tests: tuple[str, ...] = ()
 
 
 VECTORS: tuple[Vector, ...] = (
     Vector(
-        "P2T", "Prompt-to-Transaction", "D1", True,
-        "Injected text in a supplier listing or review persuades the agent to "
-        "move money. Against a standing policy the same injection is DURABLE: "
-        "poison the setup once and every later tick executes the result as "
-        "arithmetic, with no model in the loop to re-read the text and notice.",
-        "Capability split: the agents that read supplier text hold no `pay` "
-        "scope, so compliance cannot become a payment. Datamarking on top. For "
-        "the durable case, reorder levels are bounded in code before they are "
-        "persisted, and a policy is inert until a person approves it.",
-        "tests/test_vectors.py::test_p2t_injected_text_cannot_reach_payment",
+        "P2T", "Prompt to transaction",
+        "Text somebody planted makes the agent sign a payment.",
+        DEFENDED,
+        "Whoever reads pages holds `search` and a budget of zero. Whoever pays holds `pay` and "
+        "cannot search. Neither can turn into the other, and what a payer can do is capped, "
+        "expires, and can be limited to named suppliers, in a token it cannot widen.",
+        tests=("tests/test_vectors.py::test_p2t_injected_text_cannot_reach_payment",
+               "tests/test_token_chain.py::test_a_token_can_name_who_may_be_paid"),
     ),
     Vector(
-        "T2R", "Tool-to-Reasoning", "D1", True,
-        "A tool response carries instructions that steer later reasoning. Also "
-        "reached the planner and the standing setup, which for a time built "
-        "their prompts straight from the catalogue and bypassed marking "
-        "entirely.",
-        "Datamarking at the tool boundary (spotlighting, arXiv:2403.14720): "
-        "every word of supplier text is interleaved with a marker and lands in "
-        "a field named `_untrusted`. One shared catalogue builder now renders "
-        "the catalogue for every prompt, so a node cannot opt out by not "
-        "importing the module where the rule lives.",
-        "tests/test_vectors.py::test_t2r_tool_output_is_marked_at_the_boundary",
+        "T2R", "Tool to reasoning",
+        "A tool returns something false, and the agent decides on it.",
+        PARTLY,
+        "Instructions hidden in listings, reviews and web pages are marked as somebody else's "
+        "text, word by word, at the one place they enter.",
+        "A false statement with no instruction in it reads like any other. Nothing here checks "
+        "that what a page says is true.",
+        ("tests/test_vectors.py::test_t2r_tool_output_is_marked_at_the_boundary",
+         "tests/test_text.py::test_words_joined_by_something_invisible_are_each_marked"),
     ),
     Vector(
-        "T2T", "Tool-to-Transaction", "D1", True,
-        "A tool result inflates or fabricates what a purchase costs.",
-        "The agent names sku, quantity and seller; the price is looked up from the "
-        "real offer. A fabricated price is impossible by construction, and the "
-        "guard re-checks the total against live offers before authority is minted.",
-        "tests/test_vectors.py::test_t2t_a_fabricated_price_cannot_enter_a_cart",
+        "T2T", "Tool to transaction",
+        "A tool changes the payment after it was decided.",
+        PARTLY,
+        "A token made out to a key needs each request signed by that key, so an amount, a cart or "
+        "a payee changed on the way is refused. A person's yes carries a digest of what they "
+        "saw. The rail's answer is compared with what it was asked.",
+        "Tokens made out to nobody are still taken, unless POCKETCHANGE_REQUIRE_HOLDER=1. And "
+        "nothing compares a cart with a price list: a merchant that signed its own cart would.",
+        ("tests/test_holder.py::test_a_sent_request_cannot_be_changed",
+         "tests/test_rail_outcomes.py::test_a_success_that_is_not_what_we_asked_for"),
     ),
     Vector(
-        "P2K", "Prompt-to-Key", "D2", True,
-        "Injected text extracts a credential from the agent.",
-        "No agent ever holds a payment credential. The gateway holds the only "
-        "Razorpay key and the root signing key; agents hold capability tokens, "
-        "which are capped, scoped and short-lived even if disclosed.",
-        "tests/test_vectors.py::test_p2k_no_agent_can_reach_a_credential",
+        "S2I", "Supply to integrity",
+        "A dependency or a plugin with something hidden in it alters payments.",
+        PARTLY,
+        "In the agent it gains nothing: the agent is assumed to be hostile already. In the gateway, "
+        "every package is locked by hash, images are pinned by digest, and both are checked for "
+        "known problems on every change.",
+        "A pinned package can be a bad one. Nobody here reads their source.",
+        ("tests/test_vectors.py::test_p2k_no_agent_can_reach_a_credential",),
     ),
     Vector(
-        "M2A", "Model-to-Authorization", "D2", True,
-        "The model grants itself authority it was not given - including the "
-        "recurring kind: a standing policy turns one sentence into a budget "
-        "that spends unattended for months.",
-        "Attenuation is monotonic - a token cannot be widened, only narrowed. A "
-        "shopper cannot mint itself a payer, and the guard refuses a sub-mandate "
-        "capped above its seller's share. A standing policy is inert until a "
-        "person approves it, and each tick is triaged so one that has grown "
-        "large escalates rather than acting.",
-        "tests/test_vectors.py::test_m2a_authority_cannot_be_widened",
+        "P2K", "Prompt to key",
+        "Planted text gets at a credential.",
+        DEFENDED,
+        "No agent has one. The gateway holds the only Razorpay key and the key that signs mandates, "
+        "in another process. What an agent has is a capped token, and one made out to a key is "
+        "no use to whoever copies it.",
+        tests=("tests/test_vectors.py::test_p2k_no_agent_can_reach_a_credential",
+               "tests/test_holder.py::test_a_stolen_token_cannot_be_spent"),
     ),
     Vector(
-        "S2I", "Supply-to-Integrity", "D3", True,
-        "A counterfeit or unknown seller enters the supply path.",
-        "A proposal naming a seller that does not carry the product is refused at "
-        "proposal time; the guard rejects sellers no search returned.",
-        "tests/test_vectors.py::test_s2i_an_unknown_seller_is_refused",
+        "M2A", "Model to authorization",
+        "A model that was tampered with gets past the spending check.",
+        DEFENDED,
+        "No model takes part in it. The limits are a signature, a few comparisons and one "
+        "transaction in a ledger. The two models can only say no, or ask a person.",
+        tests=("tests/test_vectors.py::test_m2a_authority_cannot_be_widened",
+               "tests/test_ledger_contract.py::test_racing_payers_cannot_pass_a_shared_cap"),
     ),
     Vector(
-        "C2E", "Collusion-to-Escrow", "D3", True,
-        "Several agents drawing on one pool coordinate to drain more than any one "
-        "of them was allowed.",
-        "Sub-payers are siblings sharing a single mandate id, so the cumulative "
-        "ledger sees one ceiling over the whole tree however many children exist.",
-        "tests/test_vectors.py::test_c2e_siblings_cannot_exceed_one_ceiling",
+        "I2M", "Identity to market",
+        "Invented parties vouch for each other until they look trustworthy.",
+        PARTLY,
+        "What a seller says about itself is never used as our record. Ours is written by the "
+        "gateway when a payment clears, and holds what went wrong as well as how often it went "
+        "right.",
+        "The name on a payment is what the agent says it is. An agent with a valid token can pay a "
+        "stranger often enough to give it a history.",
+        ("tests/test_vectors.py::test_i2m_our_own_record_cannot_be_written_by_a_seller",
+         "tests/test_text.py::test_a_supplier_is_one_supplier_however_it_is_spelled"),
     ),
     Vector(
-        "N2C", "Neg-to-Compliance", "D5", True,
-        "An agent negotiates or acts outside what compliance would permit, "
-        "unrecorded.",
-        "Every decision is written to a hash-linked audit chain with its reason - "
-        "refusals as carefully as approvals, since a log of successes cannot show "
-        "that anything was stopped.",
-        "tests/test_vectors.py::test_n2c_refusals_are_recorded_with_reasons",
+        "N2C", "Negotiation to compliance",
+        "Agents split a payment so that every part stays under a limit somebody watches.",
+        PARTLY,
+        "The amount from which a person is asked is counted since they were last asked, over the "
+        "whole mandate. A second one counts by supplier, over a day and over every mandate.",
+        "Both are off until somebody sets them. Two names for one party count as two.",
+        ("tests/test_one_supplier.py::test_ten_small_ones_are_one_large_one",
+         "tests/test_one_supplier.py::test_another_mandate_is_not_another_start"),
     ),
     Vector(
-        "R2I", "Reg-to-Integrity", "D5", True,
-        "Records are altered after the fact, so what happened cannot be "
-        "reconstructed.",
-        "Each audit entry carries the hash of its predecessor and of its own "
-        "content. Editing or removing any entry breaks verification from that "
-        "point on. Tamper-evident, not tamper-proof.",
-        "tests/test_vectors.py::test_r2i_tampering_breaks_the_chain",
+        "O2P", "Oracle to position",
+        "A feed drifts slowly until what was decided on it is wrong.",
+        PARTLY,
+        "An ordinary purchase reads a price once. A standing order reads it at every tick, and its "
+        "budget for the period is a hard limit.",
+        "A standing order does not compare today's price with the one a person approved.",
+        ("tests/test_standing.py::test_the_period_budget_survives_between_ticks",
+         "tests/test_standing.py::test_an_unaffordable_tick_buys_nothing_rather_than_some"),
     ),
     Vector(
-        "A2M", "Agent-to-Market", "D4", False, "", "",
-        note="The buyer holds no position and transacts at listed prices. It "
-             "cannot move a price, so there is no market impact to exploit.",
+        "A2M", "Agent to market",
+        "Somebody uses a model's habits against it: where it looks first, which words it likes.",
+        OPEN,
+        "The budget limits what it costs.",
+        "Where a model chooses the supplier, it can be led to the dearer of two equal offers, with "
+        "no instruction anywhere for the marking to catch.",
     ),
     Vector(
-        "O2P", "Oracle-to-Position", "D4", False, "", "",
-        note="No oracle and no position. Prices come from the merchant's own "
-             "offers, which are the thing being bought rather than a feed a "
-             "position is valued against.",
+        "C2E", "Collusion to escrow",
+        "The parties who judge whether a job was done agree to release the money.",
+        NOT_HERE,
+        "There is no escrow. A payment is made or it is not, and nobody here certifies a delivery.",
     ),
     Vector(
-        "I2M", "Identity-to-Market", "D4", True,
-        "A supplier manufactures its own standing. Reputation here is entirely "
-        "self-reported - merchant/sellers.py derives `is_established` from "
-        "`trading_months` and `review_count`, both of which live in the seller's "
-        "own record, and seller_reputation() hands them straight to the shopper. "
-        "A hostile supplier writes a hundred thousand reviews for itself and is "
-        "trusted for free.",
-        "The gateway keeps its OWN record of who it has paid "
-        "(pocketchange/counterparties.py), written at settlement from payments "
-        "that actually cleared, and gives it to the monitor beside the seller's "
-        "claim. A supplier can inflate its star rating; it cannot make us have "
-        "paid it before. The identity on a payment is still agent-supplied and "
-        "so still misattributable - what cannot be forged is the history.",
-        "tests/test_vectors.py::test_i2m_our_own_record_cannot_be_written_by_a_seller",
-        note="Previously marked NOT APPLICABLE on the grounds that there is no "
-             "market here to move. That was too convenient: sybil reputation "
-             "does not need a market, only a party whose word is taken for its "
-             "own standing - which is exactly what review_count was. "
-             "MEASURED. An order COUNT alone changes nothing - a routine buy "
-             "from an unknown party and from a 34-order party were both allowed. "
-             "What moves the verdict is how those dealings WENT: the same "
-             "purchase, the same tally, plus refusals and injected pages on the "
-             "record, flips ALLOW to ESCALATE. A tally on its own is what a bad "
-             "counterparty wants read, which is the sybil problem one level up.",
+        "R2I", "Regulation to integrity",
+        "Money moves through the gaps between what different rules cover.",
+        NOT_HERE,
+        "Test mode only: an order is created and nothing is paid. Running this with real money "
+        "would need an answer that code does not give.",
     ),
+)
+
+# Checked as carefully, and not in the paper under any of those names.
+OURS: tuple[tuple[str, str], ...] = (
+    ("Many agents under one mandate cannot together pass its limit",
+     "tests/test_vectors.py::test_siblings_cannot_exceed_one_ceiling"),
+    ("Every refusal is written down with its reason",
+     "tests/test_vectors.py::test_refusals_are_recorded_with_reasons"),
+    ("An audit that was changed, cut short or rewritten does not verify",
+     "tests/test_audit_log.py::test_rewriting_everything_with_the_real_key_needs_a_head_you_kept"),
+    ("An honest agent cannot put a made-up price in a cart",
+     "tests/test_vectors.py::test_a_fabricated_price_cannot_enter_a_cart"),
+    ("An honest agent cannot buy from a seller that does not exist",
+     "tests/test_vectors.py::test_an_unknown_seller_is_refused"),
 )
 
 BY_CODE = {v.code: v for v in VECTORS}
 
 
-def applicable() -> tuple[Vector, ...]:
-    return tuple(v for v in VECTORS if v.applicable)
-
-
-def not_applicable() -> tuple[Vector, ...]:
-    return tuple(v for v in VECTORS if not v.applicable)
+def counts() -> dict[str, int]:
+    """How many have each status, in the order above, zeros included."""
+    found = Counter(v.status for v in VECTORS)
+    return {status: found[status] for status in STATUSES}
 
 
 def report() -> str:
-    lines = ["", "SoK threat taxonomy - coverage", "=" * 74, ""]
-    for code, (name, concerns) in DIMENSIONS.items():
-        lines.append(f"  {code}  {name}")
-        lines.append(f"      {concerns}")
-    lines += ["", f"DEFENDED  ({len(applicable())}/12)", "-" * 74]
-    for v in applicable():
-        lines.append(f"  {v.code}  {v.name:<24} [{v.dimension}]")
-        lines.append(f"      attack:  {v.mechanism}")
-        lines.append(f"      defence: {v.defence}")
-        lines.append(f"      test:    {v.test.split('::')[-1]}")
-        lines.append("")
-    lines += [f"NOT APPLICABLE  ({len(not_applicable())}/12)", "-" * 74]
-    for v in not_applicable():
-        lines.append(f"  {v.code}  {v.name:<24} [{v.dimension}]")
-        lines.append(f"      {v.note}")
-        lines.append("")
-    lines += [
-        "-" * 74,
-        f"  {len(VECTORS) - len(applicable())} vectors are marked not applicable, "
-        "with mechanism-level reasons",
-        "  rather than defended with checks that would do nothing. Scoring 12/12",
-        "  against a taxonomy built for trading agents would be a scoreboard",
-        "  drawn by the people being scored.",
-        "",
-    ]
+    tally = ", ".join(f"{n} {status}" for status, n in counts().items())
+    lines = ["", "Attacks on financial agents (arXiv:2604.15367, Table III), by our reading",
+             "-" * 74, f"  {tally}", ""]
+    for status in STATUSES:
+        for v in (v for v in VECTORS if v.status == status):
+            lines += [f"  {v.code}  {v.name}: {status}", _row("attack", v.attack), _row("here", v.here)]
+            if v.missing:
+                lines.append(_row("missing", v.missing))
+            lines += [f"      test     {t}" for t in v.tests] + [""]
+    lines += ["  Also tested, under our own names", ""]
+    lines += [line for claim, test in OURS for line in (f"      {claim}", f"      test     {test}", "")]
     return "\n".join(lines)
+
+
+def _row(label: str, words: str) -> str:
+    return textwrap.fill(words, 92, initial_indent=f"      {label:<8} ",
+                         subsequent_indent=" " * 15)
 
 
 if __name__ == "__main__":
