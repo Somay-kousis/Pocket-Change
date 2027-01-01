@@ -212,13 +212,18 @@ from_dotenv SAMBANOVA_API_KEY   pc-sambanova-api-key
 # Firestore by name. The image keeps its books in a file unless it is told otherwise,
 # and on Cloud Run a file is gone with the instance.
 SETTINGS="GOOGLE_CLOUD_PROJECT=$PROJECT;POCKETCHANGE_STORE=firestore"
-SETTINGS="$SETTINGS;POCKETCHANGE_VERTEX_LOCATION=$REGION"
-# The model that gives the second opinion. config.py and providers.py know a good one.
-[ -z "${JUDGE_MODEL:-}" ] || SETTINGS="$SETTINGS;POCKETCHANGE_VERTEX_JUDGE_MODEL=$JUDGE_MODEL"
-# What somebody made stricter for their own machine was not meant to be looser here.
-for name in OPERATORS REQUIRE_HOLDER APPROVE_ABOVE_PAISE UNJUDGED_SHARE HOSTS AUDIT_ORIGIN; do
-  value="$(from_env "POCKETCHANGE_$name")"
-  [ -z "$value" ] || SETTINGS="$SETTINGS;POCKETCHANGE_$name=$value"
+setting() { [ -z "$2" ] || SETTINGS="$SETTINGS;POCKETCHANGE_$1=$2"; }
+
+PLACE="$(from_env POCKETCHANGE_VERTEX_LOCATION)"
+setting VERTEX_LOCATION "${PLACE:-$REGION}"
+# The model that gives the second opinion, if it should not be the one the code picks.
+setting VERTEX_JUDGE_MODEL "${JUDGE_MODEL:-$(from_env POCKETCHANGE_VERTEX_JUDGE_MODEL)}"
+# What somebody decided for their own machine holds here as well. Dropping a limit on the
+# way to the internet without a word would be the wrong surprise. Left out is where things
+# are kept and where it is reached, which is different here, and what this script makes.
+for name in OPERATORS REQUIRE_HOLDER APPROVE_ABOVE_PAISE APPROVE_ABOVE_PER_PAYEE_PAISE \
+            UNJUDGED_SHARE MAX_LEAF_PAISE AUDIT_ORIGIN NO_VERTEX VERTEX_MODEL MONITOR_MODEL; do
+  setting "$name" "$(from_env "POCKETCHANGE_$name")"
 done
 
 DEMO_TOKEN=""
@@ -227,7 +232,7 @@ if [ "$PUBLIC_DEMO" = 1 ]; then
   # deploying again does not shut out whoever was given it.
   made_once POCKETCHANGE_DEMO_TOKEN pc-demo-token
   DEMO_TOKEN="$(gcloud secrets versions access latest --secret=pc-demo-token --project="$PROJECT")"
-  SETTINGS="$SETTINGS;POCKETCHANGE_PUBLIC_DEMO=1"
+  setting PUBLIC_DEMO 1
 fi
 
 # --- build ------------------------------------------------------------------

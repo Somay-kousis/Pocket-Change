@@ -3,7 +3,7 @@
 # change nothing but the books in /data.
 #
 #   docker build -t pocket-change .
-#   docker run -p 8080:8080 -v pocket-change:/data -e POCKETCHANGE_OPERATOR_TOKEN pocket-change
+#   docker run -p 127.0.0.1:8080:8080 -v pocket-change:/data pocket-change
 #
 # The bases are named by digest. A tag is whatever it points at on the day, and the day
 # somebody else decides that is not one you get to choose. Dependabot moves these.
@@ -30,7 +30,7 @@ ENV PYTHONUNBUFFERED=1 \
     POCKETCHANGE_NO_DOTENV=1 \
     # It keeps its books and its keys. It used to make itself a new root key at every
     # start, and that quietly cancelled every mandate anybody had signed.
-    POCKETCHANGE_STORE=sqlite:/data/books.db \
+    POCKETCHANGE_STORE=sqlite:/data/gateway.db \
     POCKETCHANGE_KEY_DIR=/data/keys \
     # Cloud Run sets this, and not always to 8080.
     PORT=8080
@@ -65,8 +65,6 @@ gateway = http.client.HTTPConnection('127.0.0.1', int(os.environ['PORT']), timeo
 gateway.request('GET', '/status'); \
 sys.exit(gateway.getresponse().status >= 500)"
 
-# One worker, always: the audit is one chain, and two processes would each add to their
-# own end of it. An open live view never finishes by itself, so a stop waits eight
-# seconds for whoever is being paid and then closes what is left. Docker and Cloud Run
-# both kill after ten.
-CMD ["sh", "-c", "exec uvicorn pocketchange.gateway:app --host 0.0.0.0 --port \"$PORT\" --workers 1 --timeout-graceful-shutdown 8"]
+# What a person would type. Given no POCKETCHANGE_OPERATOR_TOKEN it makes one, shows it
+# once and keeps it with the keys, so that there is somebody who can sign a mandate.
+CMD ["sh", "-c", "exec python -m pocketchange.cli serve --host 0.0.0.0 --port \"$PORT\""]

@@ -1,26 +1,30 @@
 """The image and the deploy script, checked without Docker, without Google and offline.
 
 The script runs for real, against a pretend gcloud that refuses what the real one is
-said to refuse (tests/support/gcloud). The Dockerfile is read, and the one piece of code
-in it is run.
+said to refuse (tests/support/gcloud). The Dockerfile is read, and the commands it ends
+with are run from here, as if this were the image.
 """
 
 from __future__ import annotations
 
 import http.server
+import json
 import os
 import re
-import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
 import pytest
 
-from pocketchange import access, gateway, keys
+from pocketchange import access, gateway, keys, providers
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "a-project"
@@ -29,6 +33,9 @@ BUILD = f"pocket-change-build@{PROJECT}.iam.gserviceaccount.com"
 OPTIONAL = {name: f"value-of-{name.lower()}" for name in (
     "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "GEMINI_API_KEY", "TAVILY_API_KEY",
     "GROQ_API_KEY", "OPENROUTER_API_KEY", "CEREBRAS_API_KEY", "SAMBANOVA_API_KEY")}
+# Every setting there is, as the operations page lists them.
+TABLE = re.findall(r"^\| `(POCKETCHANGE_[A-Z_]+)` \|",
+                   (ROOT / "docs" / "operations.md").read_text(), re.M)
 MADE = {"POCKETCHANGE_ROOT_KEY": "pc-root-key", "POCKETCHANGE_AUDIT_KEY": "pc-audit-key",
         "POCKETCHANGE_OPERATOR_TOKEN": "pc-operator-token"}
 
@@ -277,14 +284,21 @@ def test_the_judge_is_named_only_if_somebody_named_one(cloud, deployed):
     assert cloud.settings["POCKETCHANGE_VERTEX_JUDGE_MODEL"] == "a-model"
 
 
-def test_a_stricter_setting_in_dotenv_is_as_strict_when_deployed(cloud):
-    strict = {"POCKETCHANGE_REQUIRE_HOLDER": "1", "POCKETCHANGE_APPROVE_ABOVE_PAISE": "50000",
-              "POCKETCHANGE_UNJUDGED_SHARE": "0", "POCKETCHANGE_HOSTS": "a.example,b.example",
-              "POCKETCHANGE_OPERATORS": f"asha:{'a' * 64},ravi:{'b' * 64}"}
-    cloud.deploy({**strict, "POCKETCHANGE_STORE": "memory", "POCKETCHANGE_ROOT_KEY": "c" * 64})
-    assert strict.items() <= cloud.settings.items()
-    assert cloud.settings["POCKETCHANGE_STORE"] == "firestore"
-    assert cloud.mounted["POCKETCHANGE_ROOT_KEY"] == "pc-root-key"
+# Where things are and where it is reached, what the script makes itself, and what only
+# other programs read.
+STAYS_BEHIND = {f"POCKETCHANGE_{name}" for name in (
+    "STORE", "KEY_DIR", "HOSTS", "NO_DOTENV",
+    "ROOT_KEY", "AUDIT_KEY", "EPHEMERAL_KEYS", "OPERATOR_TOKEN", "DEMO_TOKEN", "PUBLIC_DEMO",
+    "URL", "GATEWAY", "BUDGET_RUPEES", "MODEL", "CHAIN_ID", "CHAIN_TOKEN", "CHAIN_PAYER")}
+
+
+def test_what_was_decided_in_dotenv_holds_when_it_is_deployed(cloud):
+    """A limit on a laptop that is gone on the internet, and nobody said so. A new setting
+    has to be passed on, or be put on the list above by somebody who thought about it."""
+    decided = {name: f"decided,{n}" for n, name in enumerate(TABLE) if name not in STAYS_BEHIND}
+    cloud.deploy({**decided, **dict.fromkeys(STAYS_BEHIND, "left-behind")})
+    assert decided and decided.items() <= cloud.settings.items()
+    assert "left-behind" not in "\n".join([*cloud.calls, *cloud.secrets.values()])
 
 
 def test_what_is_deployed_is_the_image_that_was_built(deployed):
@@ -346,9 +360,62 @@ def test_only_what_is_named_goes_into_the_image():
     assert "**/.env*" in rules[rules.index("!frontend"):], "vite reads those"
 
 
-@pytest.mark.parametrize("status, healthy", [(200, True), (421, True), (503, False)])
-def test_the_health_check_knows_a_gateway_that_is_up(status, healthy):
-    """421 is what it says to 127.0.0.1 when POCKETCHANGE_HOSTS gives it a name."""
+# What the image runs, and what it runs to see whether that is up.
+COMMAND = json.loads(re.search(r"^CMD (.+)$", LAST_STAGE, re.M).group(1))
+HEALTH = ["sh", "-c", re.search(r"^HEALTHCHECK .*? CMD (.+)$", LAST_STAGE, re.M).group(1)]
+
+
+@pytest.fixture
+def path(tmp_path) -> str:
+    """A PATH on which `python` is this one, as it is in the image."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (tmp_path / "bin" / "python").chmod(0o755)
+    return f"{tmp_path / 'bin'}:/usr/bin:/bin"
+
+
+@contextmanager
+def started(command: list[str], env: dict[str, str]):
+    """A gateway, from when it answers until it is told to stop as Docker would."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        env = {**env, "PORT": str(probe.getsockname()[1])}
+    process = subprocess.Popen([part.replace("$PORT", env["PORT"]) for part in command], cwd=ROOT,
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{env['PORT']}") as client:
+            while True:
+                try:
+                    client.get("/status")
+                    break
+                except httpx.ConnectError:
+                    assert process.poll() is None, process.stdout.read()[-2_000:]
+                    time.sleep(0.1)
+            yield client, env
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+
+
+def test_the_image_comes_back_with_its_books_its_keys_and_its_operator(tmp_path, path):
+    data = tmp_path / "data"
+    env = {"PATH": path, **{k: v.replace("/data", str(data)) for k, v in IMAGE_ENV.items()}}
+    roots = []
+    for _ in range(2):
+        with started(COMMAND, env) as (client, running):
+            status = client.get("/status").json()
+            assert status["books"] == {"store": "sqlite", "survives_restart": True, "key": "kept"}
+            roots.append(status["root_key"])
+            operator = (data / "keys" / "operator.token").read_text().strip()
+            asked = client.get("/approvals", headers={"X-Operator-Token": operator})
+            assert asked.status_code == 200, "nobody set a token, and somebody has to be able to sign"
+            assert subprocess.run(HEALTH, env=running, timeout=20).returncode == 0
+    assert roots[0] == roots[1]
+
+
+@pytest.mark.parametrize("status, up", [(200, True), (421, True), (503, False)])
+def test_the_health_check_knows_a_gateway_that_is_up(path, status, up):
+    """421 is what it says to 127.0.0.1 when POCKETCHANGE_HOSTS gives it another name."""
     class Answer(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(status if self.path == "/status" else 404)
@@ -357,11 +424,49 @@ def test_the_health_check_knows_a_gateway_that_is_up(status, healthy):
         def log_message(self, *_):
             pass
 
-    command = shlex.split(re.search(r"HEALTHCHECK .*? CMD (.+)", LAST_STAGE).group(1))
-    assert command[:2] == ["python", "-c"]
     with http.server.HTTPServer(("127.0.0.1", 0), Answer) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        done = subprocess.run([sys.executable, *command[1:]], timeout=20, capture_output=True,
-                              env={"PORT": str(server.server_port)})
+        done = subprocess.run(HEALTH, env={"PATH": path, "PORT": str(server.server_port)},
+                              timeout=20, capture_output=True)
         server.shutdown()
-    assert (done.returncode == 0) is healthy, done.stderr
+    assert (done.returncode == 0) is up, done.stderr
+
+
+# --- what it can be told -------------------------------------------------------
+
+
+CODE = "\n".join(path.read_text() for top in ("pocketchange", "agent", "merchant", "eval", "scripts")
+                 for path in (ROOT / top).rglob("*.py"))
+EXAMPLE = dict(re.findall(r"^([A-Z_]+)=(.*)$", (ROOT / ".env.example").read_text(), re.M))
+
+
+def test_the_table_of_settings_and_the_code_agree():
+    """A setting nobody wrote down is one nobody can turn off."""
+    assert len(TABLE) == len(set(TABLE))
+    assert set(TABLE) == set(re.findall(r'"(POCKETCHANGE_[A-Z_]+)"', CODE))
+
+
+def test_nothing_sets_what_the_code_does_not_read(deployed):
+    named = {*EXAMPLE, *IMAGE_ENV, *deployed.settings, *deployed.mounted}
+    assert {name for name in named if name.startswith("POCKETCHANGE_")} <= set(TABLE)
+
+
+def test_every_key_of_somebody_elses_is_in_the_example():
+    read = set(re.findall(r'(?:environ\.get\(|getenv\(|environ\[)"([A-Z_]+)"', CODE))
+    read |= {provider.env for provider in providers.FALLBACKS}
+    another_name_for = {"GOOGLE_API_KEY": "GEMINI_API_KEY"}
+    wanted = {another_name_for.get(name, name) for name in read
+              if not name.startswith(("POCKETCHANGE_", "_"))}
+    assert wanted <= set(EXAMPLE)
+    # Only Langfuse's own library reads this one.
+    assert set(EXAMPLE) - wanted - set(TABLE) == {"LANGFUSE_BASE_URL"}
+
+
+def test_the_example_works_before_anybody_has_filled_it_in(tmp_path, path):
+    """Empty is not the same as not there, and some code only knows the second."""
+    env = {**EXAMPLE, "PATH": path, "PYTHONDONTWRITEBYTECODE": "1", "POCKETCHANGE_NO_DOTENV": "1",
+           "POCKETCHANGE_KEY_DIR": str(tmp_path / "keys")}
+    with started(["python", "-m", "pocketchange.cli", "serve", "--port", "$PORT"], env) as (client, _):
+        status = client.get("/status").json()
+    assert status["books"] == {"store": "sqlite", "survives_restart": True, "key": "kept"}
+    assert status["rail"] == "fake" and not status["capabilities"]["model"]
