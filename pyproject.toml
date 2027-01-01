@@ -1,35 +1,150 @@
+[build-system]
+# Exactly one, so that a release is built by what built the last one.
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "pocketchange"
-version = "0.1.0"
+version = "1.0.0"
 description = "Bounded, revocable spending authority for AI agents"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = [
+  "ai-agents", "authorization", "biscuit", "capability-tokens", "delegation", "payments",
+  "spending-limits",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Framework :: FastAPI",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Office/Business :: Financial",
+  "Topic :: Security",
+]
 
+# The lower bounds are the oldest versions the whole suite passed with on 1 January
+# 2027. What is tested every day, and deployed, is in uv.lock.
 dependencies = [
-  "fastapi",
-  "uvicorn",
-  "pynacl",
-  "pyjwt",
-  "httpx",
-  "pydantic",
+  "fastapi>=0.136",
+  # FastAPI alone would accept an older one. Before 1.3.1 the path of a request could
+  # change what request.url.hostname says, and signing in reads that to decide
+  # whether its cookie needs TLS (CVE-2026-54282).
+  "starlette>=1.3.1",
+  "uvicorn>=0.35",
+  "httpx>=0.28",
+  "pydantic>=2.12",
+  "pynacl>=1.6.2",                 # signs the audit. 1.6.2 fixes CVE-2025-69277
+  # Exactly this one. 0.5 has no KeyPair, so taking it is a change to the code.
+  "biscuit-python==0.4.0",
 ]
 
 [project.optional-dependencies]
-biscuit = ["biscuit-python==0.4.0"]
-gcp = ["google-cloud-firestore"]
-agent = ["google-adk", "google-genai"]
-trace = ["langfuse", "openinference-instrumentation-google-adk"]
-dev = ["pytest", "pytest-asyncio", "ruff"]
+gcp = ["google-cloud-firestore>=2.30"]
+# Given an AI Studio key, google-genai 3 asks another version of Google's API, with
+# other models in it. Nobody has run this against that one yet.
+agent = ["google-adk>=2.14", "google-genai>=2.34,<3"]
+mcp = ["mcp>=2.2"]
+trace = ["langfuse>=5.2"]
+dev = ["pytest>=9.0.3", "hypothesis>=6.150", "ruff>=0.17", "mypy>=2.5"]
+# Nothing starts without Biscuit, so it is not an extra any more. The name stays for
+# as long as the README asks for it.
+biscuit = []
+
+[project.urls]
+Source = "https://github.com/Somay-kousis/Pocket-Change"
+Changelog = "https://github.com/Somay-kousis/Pocket-Change/blob/main/CHANGELOG.md"
+Security = "https://github.com/Somay-kousis/Pocket-Change/blob/main/SECURITY.md"
 
 [project.scripts]
 pocketchange = "pocketchange.cli:main"
 
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+[dependency-groups]
+# What only CI runs. Locked like everything else, because it runs there too.
+checks = ["pip-audit>=2.10", "zizmor>=1.33"]
 
-[tool.setuptools]
-# Several top-level directories (agent, merchant, eval, spike, scripts) are not
-# importable packages, so auto-discovery cannot tell which one to ship.
-packages = ["pocketchange", "agent", "merchant"]
+[tool.setuptools.packages.find]
+# Found, not listed. The list had three names on it and there are nine packages, so an
+# installed gateway was missing most of itself.
+include = ["pocketchange*", "agent*", "merchant*", "eval*"]
+namespaces = false
+
+[tool.uv]
+# A stolen release is usually found and pulled within days, so new ones wait a week.
+# Writing it as a duration is what needs the newer uv.
+exclude-newer = "7 days"
+required-version = ">=0.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Not "network", which is what an attack by somebody without a token is marked with.
+markers = ["online: fetches packages, so it is left out unless it is asked for"]
+addopts = ["-m", "not online"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["frontend"]
+
+[tool.ruff.lint]
+# Without I, the order of imports: it would rewrite the top of fifty files.
+select = ["E", "F", "W", "B", "UP", "S"]
+ignore = [
+  # Each of these would rewrite dozens of lines that are right as they are.
+  "UP017",                         # datetime.UTC for timezone.utc
+  "UP035", "UP037",                # where a type is imported from, quotes around one
+  "UP046", "UP047",                # the newer way to write a generic
+  "UP042",                         # StrEnum prints differently, and verdicts are printed
+  # "Except: pass" is how a book that is only advice stays out of the way of a payment.
+  # Every one of them says why on the spot, and this rule cannot read that.
+  "S110", "S112",
+]
+
+[tool.ruff.lint.pycodestyle]
+# 100 is the rule for a new line. Some are over it, and this stops the ones far over it.
+max-line-length = 130
+
+[tool.ruff.lint.per-file-ignores]
+# Only column names and question marks are put into these queries. Values are bound.
+"pocketchange/{records,sqlite_store}.py" = ["S608"]
+# Following the live view has no end, so it has no timeout.
+"pocketchange/cli.py" = ["S113"]
+# These two tell the reader that an update which always returns something did.
+"pocketchange/{counterparties,memory}.py" = ["S101"]
+# Tests assert, make up credentials and start this project's own commands.
+"tests/**" = [
+  "S101", "S104", "S105", "S106", "S603", "S607",
+  "B007", "B017", "E741", "F401", "F811", "F841", "UP012",
+]
+"tests/test_one_supplier.py" = ["B006"]       # counts its calls in a default, on purpose
+# Tidiness only, in code that was here before this check was. Bugs still count.
+"agent/**" = ["B904", "E402", "E741", "F401", "UP006", "UP045"]
+"eval/**" = ["E702", "F401", "S101"]
+"scripts/**" = ["E741", "F401", "F541"]
+
+[tool.mypy]
+# The modules that decide and the ones that write it down. Each passes the strict
+# rules as it is. Add one when it does: this list is only allowed to grow.
+files = [
+  "pocketchange/approvals.py",
+  "pocketchange/audit.py",
+  "pocketchange/audit_verify.py",
+  "pocketchange/config.py",
+  "pocketchange/events.py",
+  "pocketchange/holder.py",
+  "pocketchange/idempotency.py",
+  "pocketchange/identity.py",
+  "pocketchange/marking.py",
+  "pocketchange/notify.py",
+  "pocketchange/policy.py",
+  "pocketchange/razorpay_client.py",
+  "pocketchange/revocations.py",
+  "pocketchange/settlement.py",
+]
+python_version = "3.12"
+strict = true
+follow_imports = "silent"          # the others are read for their types and not judged

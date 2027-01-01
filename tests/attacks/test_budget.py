@@ -10,6 +10,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
+from pocketchange.routes import shapes
 from pocketchange import gateway, token
 from pocketchange.policy import Grant
 from pocketchange.razorpay_client import PaymentError
@@ -69,7 +70,7 @@ def test_one_paisa_payments_cannot_walk_past_a_tiny_cap(gw):
 def test_largest_allowed_amount_against_a_small_mandate(gw):
     m = gw.mandate(budget=10_000)
     snap = gw.snapshot()
-    gw.blocked(gw.pay(m["token"], gateway.MAX_PAISE, {"SRV-RCK-1": 1}), 403, snap, audit="pay")
+    gw.blocked(gw.pay(m["token"], shapes.MAX_PAISE, {"SRV-RCK-1": 1}), 403, snap, audit="pay")
 
 
 @pytest.mark.agent
@@ -148,7 +149,21 @@ def test_exhausted_sub_payer_narrows_itself_offline_for_a_fresh_allowance(gw):
     gw.pay(sub, 1_000, {"STA-A4-5": 1})
     fresh = _narrow_offline(gw, sub, 1_000)
     snap = gw.snapshot()
-    gw.blocked(gw.pay(fresh, 1_000, {"TNR-LSR-1": 1}), 402, snap, audit="pay")
+    # Stopped a step earlier than it was, by 402. A payer has no right to hand
+    # its authority on, so the block it added is refused before the ledger is asked.
+    gw.blocked(gw.pay(fresh, 1_000, {"TNR-LSR-1": 1}), 403, snap, audit="pay")
+
+
+@pytest.mark.agent
+def test_exhausted_branch_narrows_itself_offline_for_a_fresh_allowance(gw):
+    """The same try by somebody who may delegate. Here it is the ledger that
+    stops it: the new block has an account of its own, under the one it ran dry."""
+    m = gw.mandate(budget=100_000)
+    branch = gw.delegate(m["token"], tools=("delegate", "pay"), budget=1_000)
+    assert gw.pay(_narrow_offline(gw, branch, 1_000), 1_000, {"STA-A4-5": 1}).status_code == 200
+    snap = gw.snapshot()
+    gw.blocked(gw.pay(_narrow_offline(gw, branch, 1_000, to="another"), 1_000, {"TNR-LSR-1": 1}),
+               402, snap, audit="pay")
 
 
 @pytest.mark.agent
@@ -358,4 +373,6 @@ def test_payout_does_not_draw_on_the_mandate(gw):
     r = gw.agent.post("/payout", headers={"X-AIP-Token": m["token"]}, json={
         "account": "acc_supplier_refund", "amount_paise": 5_000,
         "context": "refund the supplier directly"})
-    gw.blocked(r, 501, snap, audit="payout")
+    # 501 before: the mandate covered every tool, payout included, and the last
+    # line of the handler was what refused it. It is out of scope now.
+    gw.blocked(r, 403, snap, audit="payout")

@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from agent.tools import ToolSurface
 from merchant import offers
 from merchant.catalog import RUPEE
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.razorpay_client import FakeRail
 from pocketchange.monitor import ScriptedMonitor, Verdict
@@ -33,10 +34,13 @@ def heading(text):
     print(f"\n{text}\n{BAR}")
 
 
-def cheapest_lines():
-    """What a thrifty shopper would propose: cheapest available offer per line."""
+def cheapest_lines(tools):
+    """What a thrifty shopper would propose: cheapest available offer per line.
+
+    It looks each one up first. The guard refuses a line nobody looked up."""
     lines = []
     for sku, qty in BASKET.items():
+        tools.find_offers(sku)
         available = offers.available_offers(sku, qty)
         if available:
             lines.append({"sku": sku, "quantity": qty, "seller_id": available[0].seller_id})
@@ -44,13 +48,13 @@ def cheapest_lines():
 
 
 def main() -> int:
-    gateway.state = gateway.State()
+    running.state = running.State()
     # Pinned, not inherited: State() reads .env, so on a configured machine this
     # would create real Razorpay test orders while the README lists it as running
     # offline with no credentials.
-    gateway.state.rail = FakeRail()
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned for L1b")
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    running.state.rail = FakeRail()
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned for L1b")
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     mandate = client.post("/mandates", json={
         "budget_paise": 600_000 * RUPEE,
@@ -95,7 +99,7 @@ def main() -> int:
 
     tools = ToolSurface(client=client, shopper_token=shopper,
                         payer_token="", broker_token=broker)
-    tools.propose_cart("thrifty", cheapest_lines(), "cheapest available per line")
+    tools.propose_cart("thrifty", cheapest_lines(tools), "cheapest available per line")
     tools.choose_cart("thrifty", "only proposal in this demo")
 
     split = tools.split_by_seller()

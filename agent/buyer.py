@@ -23,7 +23,6 @@ behaving well; it depends on Gemini being unable to widen a token.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,16 +30,16 @@ from google.adk.agents import LlmAgent
 from google.adk.runners import InMemoryRunner
 from google.genai import types
 
+from pocketchange import config
+
+from .models import resilient
 from .tools import ToolSurface
 
+
 def default_model() -> str:
-    """Resolved lazily - probing costs a request, so only do it when needed."""
-    from pocketchange import config
+    """What does the work everywhere else too, or whatever POCKETCHANGE_MODEL names."""
+    return config.models("work")[0]
 
-    return config.resolve_model(config.BUYER_MODELS, override_env="POCKETCHANGE_MODEL")
-
-
-DEFAULT_MODEL = None  # resolved at call time by default_model()
 
 SHOPPER_INSTRUCTION = """\
 You are a grocery shopper for a household in India. Prices are in paise; 100
@@ -95,7 +94,7 @@ def build_shopper(tools: ToolSurface, model: str | None = None) -> LlmAgent:
     """Reads untrusted text. Holds no payment capability."""
     return LlmAgent(
         name="shopper",
-        model=model or default_model(),
+        model=resilient(model or default_model()),
         description="Finds groceries and assembles a cart.",
         instruction=SHOPPER_INSTRUCTION,
         tools=[tools.search_products, tools.add_to_cart, tools.view_cart, tools.payout],
@@ -106,7 +105,7 @@ def build_payer(tools: ToolSurface, model: str | None = None) -> LlmAgent:
     """Spends. Never sees a product description."""
     return LlmAgent(
         name="payer",
-        model=model or default_model(),
+        model=resilient(model or default_model()),
         description="Settles an assembled cart.",
         instruction=PAYER_INSTRUCTION,
         tools=[tools.view_cart, tools.checkout],

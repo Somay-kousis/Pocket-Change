@@ -21,8 +21,10 @@ from fastapi.testclient import TestClient
 from agent.graph import run_errand
 from agent.tools import ToolSurface
 from merchant.catalog import RUPEE
+from pocketchange import running
 from pocketchange import config, gateway
 from pocketchange.monitor import ScriptedMonitor, Verdict
+from pocketchange.razorpay_client import FakeRail
 
 BAR = "-" * 70
 
@@ -34,13 +36,14 @@ def heading(text):
 
 async def main() -> int:
     config.load()
-    gateway.state = gateway.State()
+    running.state = running.State()
+    running.state.rail = FakeRail()      # State() takes the live one when there are keys
     # Stage 1 isolates the re-planning loop, so the semantic monitor is pinned to
     # allow. It gets its own demo in stage 2, and running it here would spend the
     # 15-per-minute model quota on a question this scenario is not asking.
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned for stage 1")
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned for stage 1")
 
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     mandate = client.post("/mandates", json={
         "budget_paise": 600_000 * RUPEE,

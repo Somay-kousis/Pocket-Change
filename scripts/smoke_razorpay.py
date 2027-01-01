@@ -12,11 +12,11 @@ load_dotenv()  # must precede the gateway import: State() reads credentials at c
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from pocketchange import gateway  # noqa: E402
+from pocketchange import gateway, running  # noqa: E402
 from pocketchange.policy import RUPEE  # noqa: E402
 
-gateway.state = gateway.State()
-client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+running.state = running.State()
+client = TestClient(gateway.app, headers=running.local_operator_headers())
 
 health = client.get("/healthz").json()
 print(f"rail: {health['rail']}")

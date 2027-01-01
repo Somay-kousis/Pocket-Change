@@ -12,8 +12,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 
-# Raise this as cases land. The README quotes the run, not this constant.
-ATTACK_CASES = 400
+# Raise this as cases land, and the README with it.
+ATTACK_CASES = 419
 
 
 def _collected() -> list[str]:
@@ -34,3 +34,11 @@ def test_no_attack_is_a_copy_with_only_a_number_changed():
     shapes = [re.sub(r"\d+", "#", name) for name in names]
     copies = {s for s in shapes if shapes.count(s) > 1}
     assert not copies, f"cases differing only by a number: {sorted(copies)}"
+
+
+def test_the_readme_says_how_many_there_are_and_how_many_succeed():
+    readme = (HERE.parent.parent / "README.md").read_text()
+    known = sum(path.read_text().count("pytest.mark.xfail") for path in HERE.glob("test_*.py")
+                if path.name != Path(__file__).name)
+    assert f"holds {ATTACK_CASES} attempts" in readme
+    assert f"{ATTACK_CASES - known} fail. {known}\nsucceed" in readme

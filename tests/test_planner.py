@@ -10,7 +10,8 @@ import pytest
 from agent.graph import NotSupported, interpret
 from agent.nodes import Plan, PlannedLine, fit_to_budget, plan_requisition
 from agent.nodes.intake_node import IntakeCommands, IntakeOutput, intake_chain
-from agent.nodes.planner_node import planner_chain
+from agent.nodes.planner_node import planner_chain, planner_node
+from agent.nodes.standing_node import PolicyLine, StandingPolicy, standing_chain
 from merchant import catalog
 
 RUPEE = 100
@@ -122,6 +123,15 @@ def test_a_target_is_planned(monkeypatch):
     assert intent.summary()["assumptions"]
 
 
+def test_a_target_says_what_it_left_out(monkeypatch):
+    monkeypatch.setattr(intake_chain, "invoke", lambda _v: classified("target", goal="a laptop"))
+    monkeypatch.setattr(planner_chain, "invoke", lambda _v: FULL)
+    price = catalog.get("LAP-PRO-1").price_paise
+    said = interpret("kit us out", budget_paise=2 * price).summary()
+    assert said["affordable"] is True
+    assert said["dropped"] and all("LAP-PRO-1" not in line for line in said["dropped"])
+
+
 def test_an_errand_is_not_planned(monkeypatch):
     """The lines are already named; planning them would be inventing work."""
     def explode(_variables):
@@ -215,3 +225,40 @@ def test_a_plan_of_only_invented_skus_counts_as_empty(monkeypatch):
     got = plan_requisition(request="x", budget_paise=500_000 * RUPEE)
     assert len(calls) == 2
     assert got.affordable
+
+
+# --- whose budget counts ------------------------------------------------------
+
+
+@pytest.mark.parametrize("said,given,used", [
+    pytest.param(50_000_000, 10_000_000, 10_000_000, id="the_text_asks_for_more"),
+    pytest.param(5_000_000, 10_000_000, 5_000_000, id="the_text_asks_for_less"),
+    pytest.param(None, 10_000_000, 10_000_000, id="the_text_says_nothing"),
+    pytest.param(0, 10_000_000, 10_000_000, id="the_text_says_nought"),
+    pytest.param(-1, 10_000_000, 10_000_000, id="the_text_says_less_than_nought"),
+    pytest.param(5_000_000, None, 5_000_000, id="the_caller_says_nothing"),
+])
+@pytest.mark.parametrize("kind", ["errand", "target", "standing"])
+def test_a_budget_in_the_text_never_raises_the_one_that_was_given(
+        monkeypatch, kind, said, given, used):
+    """The text of a request can come from anywhere. A forwarded mail that says "you
+    have five lakh" used to win over the limit the caller had set."""
+    monkeypatch.setattr(intake_chain, "invoke", lambda _v: classified(kind, budget=said))
+    monkeypatch.setattr(planner_chain, "invoke", lambda _v: FULL)
+    monkeypatch.setattr(standing_chain, "invoke", lambda _v: StandingPolicy(
+        lines=[PolicyLine(sku="STA-A4-5", reorder_point=1, target_level=2, rationale="r")]))
+    assert interpret("do it", budget_paise=given).budget_paise == used
+
+
+def test_the_planning_node_follows_the_same_rule(monkeypatch):
+    monkeypatch.setattr(planner_chain, "invoke", lambda _v: FULL)
+    got = planner_node({"task_kind": "target", "request": "desks", "budget_paise": 10_000_000,
+                        "commands": {"budget_paise": 50_000_000}})
+    assert got["requisition"]["budget_paise"] == 10_000_000
+
+
+def test_a_caller_with_nothing_to_spend_is_not_given_what_the_text_says(monkeypatch):
+    monkeypatch.setattr(intake_chain, "invoke", lambda _v: classified("target", budget=50_000_000))
+    monkeypatch.setattr(planner_chain, "invoke", lambda _v: FULL)
+    with pytest.raises(NotSupported, match="needs a budget"):
+        interpret("desks", budget_paise=0)

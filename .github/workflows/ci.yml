@@ -1,0 +1,148 @@
+# Every change, before and after it is merged. Nothing here has a secret or may write
+# anything, so a pull request from a stranger can run as it is.
+name: ci
+
+on:
+  push:
+    branches: ["**"]                     # and not tags: release.yml has those
+  pull_request:
+  workflow_call:                         # a release goes through all of this first
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.part }}, python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+        part: [attacks, "test_[a-g]*.py", "test_[h-z]*.py"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"             # the newest this action has a checksum for
+          require-checksums: true
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --all-extras
+      - name: Run them, with nowhere to call
+        env:
+          PART: ${{ matrix.part }}
+          # Nothing in the suite may need the network. What tries ends up here.
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: uv run --no-sync pytest -q tests/$PART
+
+  read:
+    name: ruff, mypy, zizmor, shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          python-version: "3.12"
+      - run: uv sync --locked --all-extras --group checks
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync mypy
+      - run: uv run --no-sync zizmor --offline --persona=auditor .github
+      - run: shellcheck --severity=warning deploy/cloudrun.sh tests/support/gcloud
+      - name: requirements.txt is what uv.lock says
+        run: |
+          uv export --quiet --locked --no-emit-project --extra gcp --extra agent -o requirements.txt
+          git diff --exit-code requirements.txt
+
+  console:
+    name: console
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+      - run: npm audit signatures
+      - run: npm test
+      - run: npm run build
+      - name: The committed dist is what this source builds
+        # It is ignored by git and committed all the same, so a new file in it only
+        # shows up when asked for.
+        run: |
+          changed="$(git status --porcelain --ignored -- dist)"
+          echo "$changed"
+          test -z "$changed"
+
+  wheel:
+    name: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync pytest -q -m online tests/test_packaging.py
+
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag pocket-change .
+      - name: It starts with no settings, and may write nothing but its books
+        run: |
+          docker run --detach --name gateway --publish 127.0.0.1:8080:8080 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges pocket-change
+          status() {
+            curl --silent --show-error --fail --retry 30 --retry-delay 1 --retry-all-errors \
+              http://127.0.0.1:8080/status
+          }
+          before="$(status)"
+          docker restart gateway
+          after="$(status)"
+          echo "$after"
+          jq --exit-status '.books.survives_restart' <<< "$after"
+          test "$(jq .root_key <<< "$before")" = "$(jq .root_key <<< "$after")"
+      - name: And its health check agrees
+        run: |
+          until test "$(docker inspect --format '{{.State.Health.Status}}' gateway)" = healthy; do
+            sleep 1
+          done

@@ -1,0 +1,60 @@
+/* What both pages share: type, colours, the focus ring, and what happens when somebody has asked
+   for less movement. Every pair of text and ground below is at least 4.5 to 1. */
+
+@import './fonts.css';
+
+:root {
+  --paper: #deeae4;
+  --paper-2: #eaf2ed;
+  --paper-3: #f6faf8;
+  --forest: #1f2e27;
+  --on-forest: #deeae4;
+  --on-forest-2: #a9c2b5;
+
+  --ink: #1b2820;
+  --ink-2: #3a5044;
+  --ink-3: #4a6457;
+  --line: #bccdc4;
+  --edge: #5d7d6d;          /* borders of things to press or type in: 3 to 1 */
+
+  --coral: #d85a4e;
+  --coral-ink: #96332f;
+  --coral-soft: #f3dfda;
+  --amber: #b07d2a;
+  --amber-ink: #6c4b0e;
+  --amber-soft: #f1e7d0;
+  --green: #2f6b4f;
+  --green-ink: #245740;
+
+  --body: 'Inter', system-ui, sans-serif;
+  --pixel: 'VT323', monospace;
+  --mono: 'JetBrains Mono', 'Courier New', monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+
+body {
+  font-family: var(--body);
+  line-height: 1.6;
+  color: var(--ink);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+  font-variant-ligatures: none;      /* code is shown as it is, and the pixel face has an odd fi */
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+b, strong, h1, h2, h3, h4, th { font-weight: 600; }
+code, pre { font-family: var(--mono); font-size: 0.85em; }
+a { color: inherit; }
+
+:focus-visible { outline: 3px solid var(--coral-ink); outline-offset: 2px; }
+.on-dark :focus-visible { outline-color: #ffb4a8; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

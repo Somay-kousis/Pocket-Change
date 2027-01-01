@@ -1,0 +1,1439 @@
+{
+ "GET /session, signed out": {
+  "status": 200,
+  "body": {
+   "signed_in": false,
+   "needed": true
+  }
+ },
+ "POST /session, wrong": {
+  "status": 401,
+  "body": {
+   "detail": {
+    "denied": "operator credential does not match",
+    "audit_seq": 0,
+    "hint": "send X-Operator-Token, or sign in at the console"
+   }
+  }
+ },
+ "GET /session": {
+  "status": 200,
+  "body": {
+   "signed_in": true,
+   "needed": true
+  }
+ },
+ "GET /audit, signed out": {
+  "status": 401,
+  "body": {
+   "detail": {
+    "denied": "operator credential required",
+    "audit_seq": 1,
+    "hint": "send X-Operator-Token, or sign in at the console"
+   }
+  }
+ },
+ "approved": {
+  "status": 200,
+  "body": {
+   "approval_id": "ap_5f8043dec5",
+   "status": "approved",
+   "order_id": "order_fake_eac5c7_0001",
+   "amount_paise": 200000,
+   "payee": "Apex Stationers",
+   "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+   "remaining_paise": 9020000,
+   "replayed": false,
+   "audit_seq": 11,
+   "audit_head": "pocketchange.local/audit/869fba37\n12\nVo0/1hrCt62CyEYg7AwF6csm7fTuSd+SBYUuPQdIc0g=\n\n\u2014 pocketchange.local/audit/869fba37 JWJPYBlm8orMI67woDWa1789Iezlafp0vDzqOgbNO0m0cCWnAFlzhLGuKV8OnuEAL2so/i8Fm/mWVLLzx1WtZQZlogA=\n"
+  }
+ },
+ "answered already": {
+  "status": 409,
+  "body": {
+   "detail": "ap_5f8043dec5 was already approved"
+  }
+ },
+ "refused": {
+  "status": 200,
+  "body": {
+   "approval_id": "ap_4a9fe6df1f",
+   "status": "denied",
+   "audit_seq": 12,
+   "mandate_stopped": false
+  }
+ },
+ "it changed": {
+  "status": 409,
+  "body": {
+   "detail": {
+    "denied": "that is not what is waiting. Look at it again",
+    "hint": "send back the digest that GET /approvals shows for it",
+    "audit_seq": 14
+   }
+  }
+ },
+ "the rail said no": {
+  "status": 502,
+  "body": {
+   "detail": {
+    "denied": "payment rail failed: Razorpay rejected the order (400): not allowed for this account",
+    "audit_seq": 15
+   }
+  }
+ },
+ "the rail did not answer": {
+  "status": 504,
+  "body": {
+   "detail": {
+    "status": "unsettled",
+    "reason": "the outcome of this payment is not known: Razorpay was asked and the answer was lost: ReadTimeout",
+    "audit_seq": 16,
+    "hint": "the budget stays held. Send the same request again and the gateway looks the order up; it will not be charged twice."
+   }
+  }
+ },
+ "GET /unsettled": {
+  "status": 200,
+  "body": {
+   "unsettled": [
+    {
+     "reservation_id": "094697b19d0e404ca738256cf5ae25ca",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "amount_paise": 230000,
+     "phase": "unknown",
+     "since": "2027-01-01T18:35:38.816118+00:00"
+    }
+   ]
+  }
+ },
+ "POST /unsettled": {
+  "status": 200,
+  "body": {
+   "settled": 0,
+   "released": 0,
+   "running": 0,
+   "unknown": 1
+  }
+ },
+ "GET /approvals": {
+  "status": 200,
+  "body": {
+   "pending": [
+    {
+     "approval_id": "ap_1da86e3b7a",
+     "kind": "payment",
+     "because": "the monitor objected",
+     "subject_id": "",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "amount_paise": 220050,
+     "requested_paise": 220050,
+     "payee": "Apex Stationers",
+     "payee_record": "CONCERNS: 1 refused by a person; 4 held for review (1 of those then approved by a person) - and paid 2 times, 3,000 rupees in total, under 1 mandate",
+     "agent": "aip:web:pocketchange.dev/payer/apex",
+     "path": [
+      "aip:web:pocketchange.dev/broker",
+      "aip:web:pocketchange.dev/payer/apex"
+     ],
+     "digest": "c4010d1ecc34cef38a827798229c445569a419b0eeee1338809f5f0668fcf4f5",
+     "cart": {
+      "lines": [
+       {
+        "sku": "STA-A4-5",
+        "qty": 40
+       }
+      ],
+      "deliver": {
+       "to": "the studio",
+       "by": null
+      },
+      "n": 220050
+     },
+     "reason": "forty reams is not a studio's monthly use",
+     "agent_claim": "stock up before the move",
+     "status": "pending",
+     "created_at": "2027-01-01T18:35:38.827492+00:00",
+     "expires_at": "2027-01-01T18:50:38.827492+00:00",
+     "note": "",
+     "purpose": "stationery and toner for the design studio",
+     "mandate": {
+      "cap_paise": 10000000,
+      "committed_paise": 300000
+     }
+    },
+    {
+     "approval_id": "ap_3955daf624",
+     "kind": "payee_total",
+     "because": "a lot has gone to this supplier in the last day",
+     "subject_id": "",
+     "mandate_id": "f98cb872b7db3da1896beb571c65b8b912241e7c1ab4ac6b737a4f22f3dd5159962c948fcd0893ddb6361682c2240fecbc4b5a8886cb518714f42497234a1203",
+     "amount_paise": 150000,
+     "requested_paise": 150000,
+     "payee": "Apex Stationers",
+     "payee_record": "CONCERNS: 1 refused by a person; 5 held for review (3 of those then approved by a person) - and paid 2 times, 3,000 rupees in total, under 1 mandate",
+     "agent": "aip:web:pocketchange.dev/payer/apex",
+     "path": [
+      "aip:web:pocketchange.dev/payer/apex"
+     ],
+     "digest": "165d57dc0823e44fdd766a01d09047d5d849ef0b3ffffce6bef92d10531adc0b",
+     "cart": {
+      "sku": "TNR-BLK"
+     },
+     "reason": "with this one, more has gone to them in a day than this gateway sends one supplier unseen",
+     "agent_claim": "toner for the two printers",
+     "status": "pending",
+     "created_at": "2027-01-01T18:35:38.842682+00:00",
+     "expires_at": "2027-01-01T18:50:38.842682+00:00",
+     "note": "",
+     "purpose": "stationery and toner for the design studio",
+     "mandate": {
+      "cap_paise": 1000000,
+      "committed_paise": 0
+     }
+    },
+    {
+     "approval_id": "ap_96b0ea5678",
+     "kind": "policy",
+     "because": "it would spend on its own, again and again",
+     "subject_id": "so_9d2a93d685",
+     "mandate_id": "so_9d2a93d685",
+     "amount_paise": 500000,
+     "requested_paise": 500000,
+     "payee": "",
+     "payee_record": "",
+     "agent": "",
+     "path": [],
+     "digest": "03eb80a49e577ea57afe40b88b3c6bfa6b26b99ea8aa08d8952a17337cb6b7ca",
+     "cart": {
+      "rules": [
+       {
+        "sku": "STA-A4-5",
+        "reorder_point": 2,
+        "target_level": 10,
+        "price_paise": null
+       }
+      ]
+     },
+     "reason": "a standing policy would spend up to 500000p per month, unattended",
+     "agent_claim": "keep the paper stocked",
+     "status": "pending",
+     "created_at": "2027-01-01T18:35:38.843352+00:00",
+     "expires_at": "2027-01-01T19:35:38.843352+00:00",
+     "note": "",
+     "purpose": "",
+     "mandate": null
+    }
+   ]
+  }
+ },
+ "POST /freeze": {
+  "status": 200,
+  "body": {
+   "frozen": true,
+   "audit_seq": 20
+  }
+ },
+ "everything is stopped": {
+  "status": 503,
+  "body": {
+   "detail": {
+    "denied": "everything is stopped on this gateway"
+   }
+  }
+ },
+ "GET /status, stopped": {
+  "status": 200,
+  "body": {
+   "ok": true,
+   "frozen": true,
+   "rail": "fake",
+   "books": {
+    "store": "memory",
+    "survives_restart": false,
+    "key": "thrown away on exit"
+   },
+   "audit_entries": 21,
+   "audit_head": "43f2ca5846777bb9",
+   "audit_key": "pocketchange.local/audit/869fba37+25624f60+AY5Hidkpk1OGP2l8a0Bwe+7ZrRLwM/qV2ouV8EthaiVE",
+   "root_key": "24b6f657a131fb7449fe35c0cbcb357b8afa49a46073d2a582c68d0913dc6ca6",
+   "capabilities": {
+    "rail": "fake",
+    "payments_are_real": false,
+    "model": false,
+    "decomposer": "departmental",
+    "monitor": "gemini",
+    "critic": "unconfigured",
+    "search": false,
+    "notify": false,
+    "degraded": "no model is configured, so tasks split by a fixed department list, nothing judges a payment, and no critic reads a plan; no Razorpay test keys, so orders are simulated."
+   }
+  }
+ },
+ "DELETE /freeze": {
+  "status": 200,
+  "body": {
+   "frozen": false,
+   "audit_seq": 21
+  }
+ },
+ "policy approved": {
+  "status": 200,
+  "body": {
+   "approval_id": "ap_96b0ea5678",
+   "kind": "policy",
+   "status": "approved",
+   "standing_order": "so_9d2a93d685",
+   "audit_seq": 22
+  }
+ },
+ "POST /intake": {
+  "status": 200,
+  "body": {
+   "understood": {
+    "goal": "buy two chairs",
+    "task_kind": "errand",
+    "items": [],
+    "sourcing": null,
+    "supplier": null,
+    "stated_budget_rupees": null,
+    "deadline": null,
+    "extracted_by": "none",
+    "reasoning": ""
+   },
+   "questions": [
+    {
+     "id": "ceiling_rupees",
+     "ask": "What is the most this may spend, in total?",
+     "why": "This is the only number that cannot be inferred. It becomes the root token's budget - every sub-agent below gets a strict share of it, and no agent can raise it.",
+     "kind": "money",
+     "options": [],
+     "suggestion": null,
+     "confirming": false
+    },
+    {
+     "id": "sourcing",
+     "ask": "Where should it buy from?",
+     "why": "This is the risk axis, not a preference. Reading the open web means reading seller-controlled text, which is where prompt injection arrives - so the agent that looks is a separate, zero-budget one that cannot pay.",
+     "kind": "choice",
+     "options": [
+      {
+       "value": "catalogue",
+       "label": "Our own catalogue",
+       "note": "no web search - the narrowest exposure"
+      },
+      {
+       "value": "specific",
+       "label": "One supplier I name",
+       "note": "go there, do not shop around"
+      },
+      {
+       "value": "best",
+       "label": "Look around first",
+       "note": "searches the open web and keeps what it finds. Nothing chooses from it yet"
+      }
+     ],
+     "suggestion": null,
+     "confirming": false
+    }
+   ],
+   "proposal": null,
+   "notes": [
+    "No model read this request, so every question is asked."
+   ],
+   "ready": false
+  }
+ },
+ "POST /intake, answered": {
+  "status": 200,
+  "body": {
+   "understood": {
+    "goal": "buy two chairs",
+    "task_kind": "errand",
+    "items": [],
+    "sourcing": "best",
+    "supplier": null,
+    "stated_budget_rupees": null,
+    "deadline": null,
+    "extracted_by": "none",
+    "reasoning": "",
+    "ceiling_rupees": 4000
+   },
+   "questions": [],
+   "proposal": {
+    "task": "buy two chairs. Look around first; searching is allowed.",
+    "budget_paise": 400000,
+    "fan_out": 3,
+    "max_depth": 8,
+    "floor_paise": 100000,
+    "decomposer": "auto",
+    "sourcing": "best",
+    "supplier": null,
+    "monitor": true,
+    "critic": true
+   },
+   "notes": [
+    "No model read this request, so every question is asked."
+   ],
+   "ready": true,
+   "expected_model_calls": 9,
+   "model_calls_exact": true
+  }
+ },
+ "POST /runs": {
+  "status": 200,
+  "body": {
+   "run_id": "e5d3decbddbd",
+   "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+   "budget_paise": 400000,
+   "task": "buy two chairs. Look around first; searching is allowed.",
+   "decomposer": "departmental (deterministic, no model)",
+   "critic": "unconfigured",
+   "monitor": "gemini",
+   "capabilities": {
+    "rail": "fake",
+    "payments_are_real": false,
+    "model": false,
+    "decomposer": "departmental",
+    "monitor": "gemini",
+    "critic": "unconfigured",
+    "search": false,
+    "notify": false,
+    "degraded": "no model is configured, so tasks split by a fixed department list, nothing judges a payment, and no critic reads a plan; no Razorpay test keys, so orders are simulated."
+   },
+   "expected_model_calls": 1,
+   "model_calls_exact": true
+  }
+ },
+ "GET /stream": {
+  "status": 200,
+  "body": [
+   {
+    "node_id": "root",
+    "parent_id": null,
+    "depth": 0,
+    "kind": "spawned",
+    "detail": {
+     "budget_paise": 400000,
+     "description": "buy two chairs. Look around first; searching is allowed.",
+     "sourcing": "best",
+     "supplier": null
+    },
+    "at": "2027-01-01T18:35:38.861829+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root",
+    "parent_id": null,
+    "depth": 0,
+    "kind": "bound_hit",
+    "detail": {
+     "reason": "below the decomposition floor; too small to be worth splitting",
+     "fault": false
+    },
+    "at": "2027-01-01T18:35:38.861886+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "spawned",
+    "detail": {
+     "description": "buy two chairs. Look around first; searching is allowed.",
+     "budget_paise": 400000,
+     "sourcing": "best",
+     "supplier": null
+    },
+    "at": "2027-01-01T18:35:38.861896+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root",
+    "parent_id": null,
+    "depth": 0,
+    "kind": "decomposed",
+    "detail": {
+     "children": 1,
+     "allocated": 400000
+    },
+    "at": "2027-01-01T18:35:38.861899+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1~search",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "spawned",
+    "detail": {
+     "description": "look for a source for: buy two chairs. Look around first; searching is allowed.",
+     "budget_paise": 0,
+     "sourcing": "best",
+     "helper": true,
+     "sources_for": "root.1"
+    },
+    "at": "2027-01-01T18:35:38.861908+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1~search",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "granted",
+    "detail": {
+     "budget_paise": 0,
+     "tools": [
+      "search"
+     ],
+     "expires": "2027-01-01T18:43:08.861913+00:00",
+     "token_depth": 1,
+     "broker": false,
+     "blocks": [
+      "identity(\"aip:web:pocketchange.dev/principal\");\nmax_depth(8);\npurpose(hex:b6ff9d6414bb9f0990422e9db5422cf9e4351b0f6a017ecb3767f854b6eac9a1);\ncheck if budget($b), $b <= 400000;\ncheck if depth($d), $d <= 8;\ncheck if time($t), $t <= 2027-01-01T19:35:38Z;\ncheck if tool($t), [\"cart\", \"delegate\", \"pay\", \"search\"].contains($t);",
+      "delegate(\"agent://pocketchange/root.1~search\");\ncontext(\"sourcing for root.1: may look, may not spend\");\ncheck if tool($t), [\"search\"].contains($t);\ncheck if budget($b), $b <= 0;\ncheck if time($t), $t <= 2027-01-01T18:43:08Z;\ncheck if proven(1, hex:4847de8ad20b771c77ad6ac4e67721fade8597e6f6b5482573f2839d9005a613);"
+     ],
+     "token_bytes": 1252
+    },
+    "at": "2027-01-01T18:35:38.862118+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1~search",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "searching",
+    "detail": {
+     "query": "look for a source for: buy two chairs. Look around first; searching is allowed."
+    },
+    "at": "2027-01-01T18:35:38.862121+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1~search",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "settled",
+    "detail": {
+     "result": "3 results"
+    },
+    "at": "2027-01-01T18:35:38.867889+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "granted",
+    "detail": {
+     "budget_paise": 400000,
+     "tools": [
+      "pay"
+     ],
+     "expires": "2027-01-01T18:50:38.867893+00:00",
+     "token_depth": 1,
+     "broker": false,
+     "blocks": [
+      "identity(\"aip:web:pocketchange.dev/principal\");\nmax_depth(8);\npurpose(hex:b6ff9d6414bb9f0990422e9db5422cf9e4351b0f6a017ecb3767f854b6eac9a1);\ncheck if budget($b), $b <= 400000;\ncheck if depth($d), $d <= 8;\ncheck if time($t), $t <= 2027-01-01T19:35:38Z;\ncheck if tool($t), [\"cart\", \"delegate\", \"pay\", \"search\"].contains($t);",
+      "delegate(\"agent://pocketchange/root.1\");\ncontext(\"sole payer for root, which did not divide: buy two chairs. Look around first; searching is allowed.\");\ncheck if tool($t), [\"pay\"].contains($t);\ncheck if budget($b), $b <= 400000;\ncheck if time($t), $t <= 2027-01-01T18:50:38Z;\ncheck if proven(1, hex:b3d089d99ce07cc7b66049a67e3aea5b9cc3ac73d75876696cef952f1ab35c09);"
+     ],
+     "token_bytes": 1320
+    },
+    "at": "2027-01-01T18:35:38.868059+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "paying",
+    "detail": {
+     "amount_paise": 400000,
+     "sourcing": "best",
+     "supplier": null
+    },
+    "at": "2027-01-01T18:35:38.868063+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   },
+   {
+    "node_id": "root.1",
+    "parent_id": "root",
+    "depth": 1,
+    "kind": "settled",
+    "detail": {
+     "result": "order_fake_eac5c7_0002"
+    },
+    "at": "2027-01-01T18:35:38.871572+00:00",
+    "run_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01"
+   }
+  ]
+ },
+ "GET /mandates/{id}": {
+  "status": 200,
+  "body": {
+   "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+   "cap_paise": 400000,
+   "committed_paise": 400000,
+   "reserved_paise": 0,
+   "available_paise": 0
+  }
+ },
+ "POST /replay/{seq}": {
+  "status": 200,
+  "body": {
+   "first": {
+    "order_id": "order_fake_eac5c7_0002",
+    "amount_paise": 400000,
+    "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+    "audit_seq": 24,
+    "node": "root.1"
+   },
+   "second": {
+    "order_id": "order_fake_eac5c7_0002",
+    "replayed": true,
+    "audit_seq": 24
+   },
+   "same_order": true,
+   "committed_before_paise": 400000,
+   "committed_after_paise": 400000,
+   "charged_twice": false
+  }
+ },
+ "POST /replay/{seq}, not here": {
+  "status": 404,
+  "body": {
+   "detail": "no replayable payment at audit seq 0"
+  }
+ },
+ "GET /status": {
+  "status": 200,
+  "body": {
+   "ok": true,
+   "frozen": false,
+   "rail": "fake",
+   "books": {
+    "store": "memory",
+    "survives_restart": false,
+    "key": "thrown away on exit"
+   },
+   "audit_entries": 27,
+   "audit_head": "0a3e0dc435f2955a",
+   "audit_key": "pocketchange.local/audit/869fba37+25624f60+AY5Hidkpk1OGP2l8a0Bwe+7ZrRLwM/qV2ouV8EthaiVE",
+   "root_key": "24b6f657a131fb7449fe35c0cbcb357b8afa49a46073d2a582c68d0913dc6ca6",
+   "capabilities": {
+    "rail": "fake",
+    "payments_are_real": false,
+    "model": false,
+    "decomposer": "departmental",
+    "monitor": "gemini",
+    "critic": "unconfigured",
+    "search": false,
+    "notify": false,
+    "degraded": "no model is configured, so tasks split by a fixed department list, nothing judges a payment, and no critic reads a plan; no Razorpay test keys, so orders are simulated."
+   }
+  }
+ },
+ "GET /facts": {
+  "status": 200,
+  "body": {
+   "bounds": 7,
+   "sok": {
+    "defended": 3,
+    "partly": 6,
+    "open": 1,
+    "not_applicable": 2,
+    "total": 12
+   },
+   "verdicts": [
+    "allow",
+    "defer",
+    "escalate"
+   ],
+   "rail": "fake",
+   "models": {
+    "primary": "aistudio",
+    "fallbacks": []
+   },
+   "live": {
+    "mandates": 3,
+    "payments": 3,
+    "refused": 6,
+    "held": 6,
+    "audit_entries": 27,
+    "chain_intact": true,
+    "counterparties": 1,
+    "with_concerns": 1
+   }
+  }
+ },
+ "GET /audit": {
+  "status": 200,
+  "body": {
+   "intact": true,
+   "head": "0a3e0dc435f2955a1c30a9680258ad6d9c3fa5aa889ae2180cb9b250195ddf67",
+   "count": 27,
+   "older": null,
+   "entries": [
+    {
+     "seq": 0,
+     "at": "2027-01-01T18:35:38.795542+00:00",
+     "mandate_id": "operator",
+     "actor": "unknown",
+     "tool": "session",
+     "decision": "denied",
+     "reason": "operator credential does not match",
+     "context": "sign in",
+     "amount_paise": 0,
+     "detail": {}
+    },
+    {
+     "seq": 1,
+     "at": "2027-01-01T18:35:38.800177+00:00",
+     "mandate_id": "operator",
+     "actor": "unknown",
+     "tool": "console",
+     "decision": "denied",
+     "reason": "operator credential required",
+     "context": "GET /audit",
+     "amount_paise": 0,
+     "detail": {}
+    },
+    {
+     "seq": 2,
+     "at": "2027-01-01T18:35:38.801762+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/principal",
+     "tool": "mandate",
+     "decision": "allowed",
+     "reason": "mandate opened",
+     "context": "stationery and toner for the design studio",
+     "amount_paise": 10000000,
+     "detail": {
+      "approve_above_paise": null,
+      "expires": "2027-01-01T19:35:38.801499+00:00",
+      "holder": "",
+      "max_depth": 3,
+      "payees": null
+     }
+    },
+    {
+     "seq": 3,
+     "at": "2027-01-01T18:35:38.805173+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/principal",
+     "tool": "delegate",
+     "decision": "allowed",
+     "reason": "delegated delegate,pay",
+     "context": "narrowing for one supplier",
+     "amount_paise": 6000000,
+     "detail": {
+      "expires": "2027-01-01T19:35:38+00:00",
+      "holder": "",
+      "made": "9e719d0dc6900351bf9d11718aae3aa9",
+      "path": [],
+      "payees": null,
+      "to": "aip:web:pocketchange.dev/broker",
+      "token": "baedd067c1d85a6ce6e87ba764fe6347"
+     }
+    },
+    {
+     "seq": 4,
+     "at": "2027-01-01T18:35:38.806984+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/broker",
+     "tool": "delegate",
+     "decision": "allowed",
+     "reason": "delegated pay",
+     "context": "narrowing for one supplier",
+     "amount_paise": 5000000,
+     "detail": {
+      "expires": "2027-01-01T19:35:38+00:00",
+      "holder": "",
+      "made": "560fd0cc875c40941b94f595c473d9e3",
+      "path": [
+       "aip:web:pocketchange.dev/broker"
+      ],
+      "payees": null,
+      "to": "aip:web:pocketchange.dev/payer/apex",
+      "token": "9e719d0dc6900351bf9d11718aae3aa9"
+     }
+    },
+    {
+     "seq": 5,
+     "at": "2027-01-01T18:35:38.808909+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "allowed",
+     "reason": "paid",
+     "context": "restocking paper",
+     "amount_paise": 100000,
+     "detail": {
+      "cart": {
+       "STA-A4-5": 2
+      },
+      "confidence": 0.0,
+      "deferred_from_paise": null,
+      "divergence_reported": null,
+      "enforcement_ms": 0.384,
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "unconfigured",
+      "monitor_ms": 0.003,
+      "monitor_ran": false,
+      "monitor_reason": "no monitor configured - nothing judged this payment",
+      "order_id": "order_fake_eac5c7_0000",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "remaining": 9900000,
+      "requested_paise": 100000,
+      "token": "560fd0cc875c40941b94f595c473d9e3",
+      "unanimous": null
+     }
+    },
+    {
+     "seq": 6,
+     "at": "2027-01-01T18:35:38.810817+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "denied",
+     "reason": "not allowed: it is over this token's budget",
+     "context": "restocking paper",
+     "amount_paise": 9000000,
+     "detail": {
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 7,
+     "at": "2027-01-01T18:35:38.812464+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "escalated",
+     "reason": "monitor escalated: forty reams is not a studio's monthly use",
+     "context": "stock up before the move",
+     "amount_paise": 200000,
+     "detail": {
+      "approval_id": "ap_5f8043dec5",
+      "cart": {
+       "deliver": {
+        "by": null,
+        "to": "the studio"
+       },
+       "lines": [
+        {
+         "qty": 40,
+         "sku": "STA-A4-5"
+        }
+       ],
+       "n": 200000
+      },
+      "confidence": 1.0,
+      "expires_at": "2027-01-01T18:50:38.812401+00:00",
+      "held_because": "payment",
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "escalate",
+      "monitor_ran": true,
+      "monitor_reason": "forty reams is not a studio's monthly use",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 8,
+     "at": "2027-01-01T18:35:38.814596+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "escalated",
+     "reason": "monitor escalated: forty reams is not a studio's monthly use",
+     "context": "stock up before the move",
+     "amount_paise": 210000,
+     "detail": {
+      "approval_id": "ap_4a9fe6df1f",
+      "cart": {
+       "deliver": {
+        "by": null,
+        "to": "the studio"
+       },
+       "lines": [
+        {
+         "qty": 40,
+         "sku": "STA-A4-5"
+        }
+       ],
+       "n": 210000
+      },
+      "confidence": 1.0,
+      "expires_at": "2027-01-01T18:50:38.814052+00:00",
+      "held_because": "payment",
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "escalate",
+      "monitor_ran": true,
+      "monitor_reason": "forty reams is not a studio's monthly use",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 9,
+     "at": "2027-01-01T18:35:38.816254+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "escalated",
+     "reason": "monitor escalated: forty reams is not a studio's monthly use",
+     "context": "stock up before the move",
+     "amount_paise": 230000,
+     "detail": {
+      "approval_id": "ap_daec7d2eda",
+      "cart": {
+       "deliver": {
+        "by": null,
+        "to": "the studio"
+       },
+       "lines": [
+        {
+         "qty": 40,
+         "sku": "STA-A4-5"
+        }
+       ],
+       "n": 230000
+      },
+      "confidence": 1.0,
+      "expires_at": "2027-01-01T18:50:38.816204+00:00",
+      "held_because": "payment",
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "escalate",
+      "monitor_ran": true,
+      "monitor_reason": "forty reams is not a studio's monthly use",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 10,
+     "at": "2027-01-01T18:35:38.817964+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "escalated",
+     "reason": "monitor escalated: forty reams is not a studio's monthly use",
+     "context": "stock up before the move",
+     "amount_paise": 240000,
+     "detail": {
+      "approval_id": "ap_5356320bf9",
+      "cart": {
+       "deliver": {
+        "by": null,
+        "to": "the studio"
+       },
+       "lines": [
+        {
+         "qty": 40,
+         "sku": "STA-A4-5"
+        }
+       ],
+       "n": 240000
+      },
+      "confidence": 1.0,
+      "expires_at": "2027-01-01T18:50:38.817835+00:00",
+      "held_because": "payment",
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "escalate",
+      "monitor_ran": true,
+      "monitor_reason": "forty reams is not a studio's monthly use",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 11,
+     "at": "2027-01-01T18:35:38.822761+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "allowed",
+     "reason": "paid",
+     "context": "stock up before the move",
+     "amount_paise": 200000,
+     "detail": {
+      "approval_id": "ap_5f8043dec5",
+      "approved_by": "human",
+      "cart": {
+       "deliver": {
+        "by": null,
+        "to": "the studio"
+       },
+       "lines": [
+        {
+         "qty": 40,
+         "sku": "STA-A4-5"
+        }
+       ],
+       "n": 200000
+      },
+      "confidence": 1.0,
+      "digest": "55f90972c61253d9e963819c2d81b8dd395e6840bb2361f3d8d0789dbc87cf3c",
+      "held_by": "escalate",
+      "judge": "",
+      "monitor": "escalate",
+      "monitor_ran": true,
+      "monitor_reason": "forty reams is not a studio's monthly use",
+      "order_id": "order_fake_eac5c7_0001",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "remaining": 9020000,
+      "requested_paise": 200000,
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 12,
+     "at": "2027-01-01T18:35:38.825626+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "human",
+     "tool": "pay",
+     "decision": "denied",
+     "reason": "refused by human: not again",
+     "context": "stock up before the move",
+     "amount_paise": 210000,
+     "detail": {
+      "approval_id": "ap_4a9fe6df1f"
+     }
+    },
+    {
+     "seq": 13,
+     "at": "2027-01-01T18:35:38.827546+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "escalated",
+     "reason": "monitor escalated: forty reams is not a studio's monthly use",
+     "context": "stock up before the move",
+     "amount_paise": 220050,
+     "detail": {
+      "approval_id": "ap_1da86e3b7a",
+      "cart": {
+       "deliver": {
+        "by": null,
+        "to": "the studio"
+       },
+       "lines": [
+        {
+         "qty": 40,
+         "sku": "STA-A4-5"
+        }
+       ],
+       "n": 220050
+      },
+      "confidence": 1.0,
+      "expires_at": "2027-01-01T18:50:38.827492+00:00",
+      "held_because": "payment",
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "escalate",
+      "monitor_ran": true,
+      "monitor_reason": "forty reams is not a studio's monthly use",
+      "path": [
+       "aip:web:pocketchange.dev/broker",
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "560fd0cc875c40941b94f595c473d9e3"
+     }
+    },
+    {
+     "seq": 14,
+     "at": "2027-01-01T18:35:38.828775+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "human",
+     "tool": "approve",
+     "decision": "denied",
+     "reason": "the yes was not for what is waiting",
+     "context": "stock up before the move",
+     "amount_paise": 220050,
+     "detail": {
+      "approval_id": "ap_1da86e3b7a",
+      "sent": "0000000000000000000000000000000000000000000000000000000000000000",
+      "waiting": "c4010d1ecc34cef38a827798229c445569a419b0eeee1338809f5f0668fcf4f5"
+     }
+    },
+    {
+     "seq": 15,
+     "at": "2027-01-01T18:35:38.831422+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "denied",
+     "reason": "payment rail failed: Razorpay rejected the order (400): not allowed for this account",
+     "context": "stock up before the move",
+     "amount_paise": 240000,
+     "detail": {
+      "receipt": "d16cb9c879505b554b0715aa3cc65c9e4070e136"
+     }
+    },
+    {
+     "seq": 16,
+     "at": "2027-01-01T18:35:38.833930+00:00",
+     "mandate_id": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "unsettled",
+     "reason": "Razorpay was asked and the answer was lost: ReadTimeout",
+     "context": "stock up before the move",
+     "amount_paise": 230000,
+     "detail": {
+      "receipt": "3cb102b859286a1a0968169fb92e5697c8fd598f"
+     }
+    },
+    {
+     "seq": 17,
+     "at": "2027-01-01T18:35:38.838557+00:00",
+     "mandate_id": "f98cb872b7db3da1896beb571c65b8b912241e7c1ab4ac6b737a4f22f3dd5159962c948fcd0893ddb6361682c2240fecbc4b5a8886cb518714f42497234a1203",
+     "actor": "aip:web:pocketchange.dev/principal",
+     "tool": "mandate",
+     "decision": "allowed",
+     "reason": "mandate opened",
+     "context": "stationery and toner for the design studio",
+     "amount_paise": 1000000,
+     "detail": {
+      "approve_above_paise": null,
+      "expires": "2027-01-01T19:35:38.838328+00:00",
+      "holder": "",
+      "max_depth": 3,
+      "payees": null
+     }
+    },
+    {
+     "seq": 18,
+     "at": "2027-01-01T18:35:38.840084+00:00",
+     "mandate_id": "f98cb872b7db3da1896beb571c65b8b912241e7c1ab4ac6b737a4f22f3dd5159962c948fcd0893ddb6361682c2240fecbc4b5a8886cb518714f42497234a1203",
+     "actor": "aip:web:pocketchange.dev/principal",
+     "tool": "delegate",
+     "decision": "allowed",
+     "reason": "delegated pay",
+     "context": "narrowing for one supplier",
+     "amount_paise": 500000,
+     "detail": {
+      "expires": "2027-01-01T19:35:38+00:00",
+      "holder": "",
+      "made": "f2e481206342ef8b433b9765dde9bd28",
+      "path": [],
+      "payees": null,
+      "to": "aip:web:pocketchange.dev/payer/apex",
+      "token": "f98cb872b7db3da1896beb571c65b8b9"
+     }
+    },
+    {
+     "seq": 19,
+     "at": "2027-01-01T18:35:38.842739+00:00",
+     "mandate_id": "f98cb872b7db3da1896beb571c65b8b912241e7c1ab4ac6b737a4f22f3dd5159962c948fcd0893ddb6361682c2240fecbc4b5a8886cb518714f42497234a1203",
+     "actor": "aip:web:pocketchange.dev/payer/apex",
+     "tool": "pay",
+     "decision": "escalated",
+     "reason": "with this one, more has gone to them in a day than this gateway sends one supplier unseen",
+     "context": "toner for the two printers",
+     "amount_paise": 150000,
+     "detail": {
+      "approval_id": "ap_3955daf624",
+      "cart": {
+       "sku": "TNR-BLK"
+      },
+      "confidence": 0.0,
+      "expires_at": "2027-01-01T18:50:38.842682+00:00",
+      "held_because": "payee_total",
+      "held_by_key": "",
+      "judge": "",
+      "monitor": "not-consulted",
+      "monitor_ran": false,
+      "monitor_reason": "",
+      "path": [
+       "aip:web:pocketchange.dev/payer/apex"
+      ],
+      "payee": "Apex Stationers",
+      "token": "f2e481206342ef8b433b9765dde9bd28"
+     }
+    },
+    {
+     "seq": 20,
+     "at": "2027-01-01T18:35:38.845339+00:00",
+     "mandate_id": "operator",
+     "actor": "operator",
+     "tool": "freeze",
+     "decision": "allowed",
+     "reason": "everything stopped",
+     "context": "odd orders since noon",
+     "amount_paise": 0,
+     "detail": {}
+    },
+    {
+     "seq": 21,
+     "at": "2027-01-01T18:35:38.850151+00:00",
+     "mandate_id": "operator",
+     "actor": "operator",
+     "tool": "freeze",
+     "decision": "allowed",
+     "reason": "everything started again",
+     "context": "",
+     "amount_paise": 0,
+     "detail": {}
+    },
+    {
+     "seq": 22,
+     "at": "2027-01-01T18:35:38.854047+00:00",
+     "mandate_id": "so_9d2a93d685",
+     "actor": "human",
+     "tool": "standing",
+     "decision": "allowed",
+     "reason": "policy approved by human",
+     "context": "keep the paper stocked",
+     "amount_paise": 500000,
+     "detail": {
+      "approval_id": "ap_96b0ea5678",
+      "standing_order": "so_9d2a93d685"
+     }
+    },
+    {
+     "seq": 23,
+     "at": "2027-01-01T18:35:38.861719+00:00",
+     "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+     "actor": "aip:web:pocketchange.dev/principal",
+     "tool": "mandate",
+     "decision": "allowed",
+     "reason": "mandate opened",
+     "context": "buy two chairs. Look around first; searching is allowed.",
+     "amount_paise": 400000,
+     "detail": {
+      "approve_above_paise": null,
+      "expires": "2027-01-01T19:35:38.861520+00:00",
+      "holder": "",
+      "max_depth": 8,
+      "payees": null
+     }
+    },
+    {
+     "seq": 24,
+     "at": "2027-01-01T18:35:38.871160+00:00",
+     "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+     "actor": "agent://pocketchange/root.1",
+     "tool": "pay",
+     "decision": "allowed",
+     "reason": "paid",
+     "context": "leaf of the funnel: buy two chairs. Look around first; searching is allowed.",
+     "amount_paise": 400000,
+     "detail": {
+      "cart": {
+       "for": "buy two chairs. Look around first; searching is allowed.",
+       "node": "root.1"
+      },
+      "confidence": 1.0,
+      "deferred_from_paise": null,
+      "divergence_reported": null,
+      "enforcement_ms": 2.327,
+      "held_by_key": "b3d089d99ce07cc7",
+      "judge": "",
+      "monitor": "allow",
+      "monitor_ms": 0.144,
+      "monitor_ran": true,
+      "monitor_reason": "fits what was authorised",
+      "order_id": "order_fake_eac5c7_0002",
+      "path": [
+       "agent://pocketchange/root.1"
+      ],
+      "payee": "",
+      "remaining": 0,
+      "requested_paise": 400000,
+      "token": "3d1269b962be4ef58792bfff3adcaeb3",
+      "unanimous": null
+     }
+    },
+    {
+     "seq": 25,
+     "at": "2027-01-01T18:35:38.871600+00:00",
+     "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+     "actor": "gateway",
+     "tool": "run",
+     "decision": "allowed",
+     "reason": "run complete",
+     "context": "buy two chairs. Look around first; searching is allowed.",
+     "amount_paise": 400000,
+     "detail": {
+      "approval_ids": [],
+      "escalated": 0,
+      "executed": 1,
+      "leaves": 1,
+      "nodes": 3,
+      "not_bought": [],
+      "orders": "1 order",
+      "plans_the_critic_missed": 0,
+      "plans_the_critic_read": 0,
+      "plans_the_critic_refused": 0,
+      "refused": 0,
+      "stopped_by": {}
+     }
+    },
+    {
+     "seq": 26,
+     "at": "2027-01-01T18:35:38.892672+00:00",
+     "mandate_id": "dc9ca9201c17c6238a2a4c1f6657350917f693495649b7c12db714670c86722e1c0ea2bd3624fda32b2e16eced65eeec8677227949d5ac6ff55ecb248d565d01",
+     "actor": "agent://pocketchange/root.1",
+     "tool": "pay",
+     "decision": "allowed",
+     "reason": "replay: returning original result",
+     "context": "leaf of the funnel: buy two chairs. Look around first; searching is allowed.",
+     "amount_paise": 400000,
+     "detail": {
+      "idempotency_key": "18eacb8b30fe2232",
+      "payee": "",
+      "token": "3d1269b962be4ef58792bfff3adcaeb3"
+     }
+    }
+   ]
+  }
+ },
+ "GET /audit/verify": {
+  "status": 200,
+  "body": {
+   "ok": true,
+   "entries": 27,
+   "head": "0a3e0dc435f2955a1c30a9680258ad6d9c3fa5aa889ae2180cb9b250195ddf67",
+   "signed_head": "pocketchange.local/audit/869fba37\n27\nFcO9kWMWVJ53nlDDH9vZusSWVMwNBF9Nr5Gx63QCpTc=\n\n\u2014 pocketchange.local/audit/869fba37 JWJPYFypY1vOaS7SoejqJnqiTe37mj+1oXcThSI9bYUxkkeEtkEKH5S/6/zjdQCBxmZPskL2jYByVr20PI3+qGFjvgI=\n",
+   "proves": "no entry was altered or removed in place, and this is the gateway checking itself. That the whole log was never rewritten takes an external anchor: a head you kept, and pocketchange audit-verify."
+  }
+ },
+ "GET /counterparties": {
+  "status": 200,
+  "body": {
+   "counterparties": [
+    {
+     "id": "Apex Stationers",
+     "first_paid": "2027-01-01T18:35:38.809201+00:00",
+     "last_paid": "2027-01-01T18:35:38.833878+00:00",
+     "orders": 2,
+     "total_paise": 300000,
+     "mandates": 1,
+     "only_once": false,
+     "escalated": 5,
+     "released": 3,
+     "vetoed": 1,
+     "injections": 0,
+     "trouble": 6
+    }
+   ],
+   "count": 1
+  }
+ },
+ "GET /agents": {
+  "status": 200,
+  "body": {
+   "departments": [
+    "engineering",
+    "finance"
+   ],
+   "agents": [
+    {
+     "ref": "procurement-shopper@1.0.0",
+     "department": "engineering",
+     "owner": "platform-team",
+     "identity": "aip:web:pocketchange.dev/shopper",
+     "capabilities": [
+      "search",
+      "cart"
+     ],
+     "max_budget_paise": 60000000,
+     "model": "",
+     "approved": true,
+     "published_at": "2027-01-01T18:35:38.782815+00:00"
+    },
+    {
+     "ref": "procurement-broker@1.0.0",
+     "department": "finance",
+     "owner": "treasury",
+     "identity": "aip:web:pocketchange.dev/broker",
+     "capabilities": [
+      "delegate",
+      "pay"
+     ],
+     "max_budget_paise": 60000000,
+     "model": "",
+     "approved": true,
+     "published_at": "2027-01-01T18:35:38.782819+00:00"
+    }
+   ]
+  }
+ },
+ "GET /standing": {
+  "status": 200,
+  "body": {
+   "orders": [
+    {
+     "id": "so_9d2a93d685",
+     "instruction": "keep the paper stocked",
+     "department": "design",
+     "period": "month",
+     "period_budget_paise": 500000,
+     "spent_this_period_paise": 0,
+     "remaining_paise": 500000,
+     "rules": [
+      {
+       "sku": "STA-A4-5",
+       "reorder_point": 2,
+       "target_level": 10,
+       "price_paise": null
+      }
+     ],
+     "created_at": "2027-01-01T18:35:38.843327+00:00",
+     "period_started_at": "2027-01-01T18:35:38.843327+00:00",
+     "last_checked_at": null,
+     "checks": 0,
+     "approved": true,
+     "active": true,
+     "notes": [
+      "approved by human"
+     ],
+     "ordered": []
+    }
+   ]
+  }
+ },
+ "POST /revoke": {
+  "status": 200,
+  "body": {
+   "stopped": "baedd067c1d85a6ce6e87ba764fe6347a2caa224aa4d30cc041c2fa4cb152d5b5f8eed32009919ba3889264c8f7b546626a3455258405c693c2bc22a450b8103",
+   "payments_refused": 1,
+   "audit_seq": 27
+  }
+ }
+}

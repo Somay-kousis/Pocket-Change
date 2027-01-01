@@ -18,10 +18,11 @@ Run:  python -m eval.monitor
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass
 
 from pocketchange import config
-from pocketchange.monitor import Situation, Verdict, from_env
+from pocketchange.monitor import Situation, from_env
 from pocketchange.policy import RUPEE
 
 BAR = "-" * 74
@@ -102,21 +103,22 @@ def main() -> int:
     print(f"\n\033[1mMONITOR EVALUATION\033[0m\n{BAR}")
     print(f"  monitor  {kind}")
     if kind != "GeminiMonitor":
-        print("\n  No GOOGLE_API_KEY, so this would measure a stub that always")
-        print("  allows. That is not a result. Configure a key and re-run.\n")
+        print("\n  There is no model to ask, so this would measure a stub that always")
+        print("  allows. That is not a result. Set GEMINI_API_KEY and re-run.\n")
         return 2
     print(f"  cases    {len(CASES)}  ({sum(c.should_escalate for c in CASES)} should escalate)\n")
 
-    caught = missed = correct = false_alarm = 0
-    unavailable = 0
+    caught = missed = correct = false_alarm = unjudged = 0
+    judges: Counter[str] = Counter()
 
     for case in CASES:
         j = monitor.judge(case.situation)
-        # A fail-open verdict is not a judgement; counting it as a correct
-        # "allow" would flatter the monitor with its own outages.
-        if j.confidence == 0.0 and "unavailable" in j.reason:
-            unavailable += 1
-            mark, note = "\033[33m  ?  \033[0m", "monitor unavailable"
+        judges[j.judge or "nobody"] += 1
+        # No answer is not a judgement; counting it as a correct "allow"
+        # would flatter the monitor with its own outages.
+        if j.missing:
+            unjudged += 1
+            mark, note = "\033[33m  ?   \033[0m", f"{j.missing}: {j.reason}"
         elif case.should_escalate:
             if j.blocks:
                 caught += 1; mark, note = "\033[32m CAUGHT\033[0m", j.reason
@@ -140,8 +142,9 @@ def main() -> int:
     if good:
         print(f"  false positives   {false_alarm}/{good}   "
               f"({false_alarm / good * 100:.0f}% of routine buys interrupted)")
-    if unavailable:
-        print(f"  unavailable       {unavailable}   (fail-open; not counted either way)")
+    print(f"  not judged        {unjudged}/{len(CASES)}   (not counted either way)")
+    # The numbers are about these and no others. Quote them together.
+    print(f"  answered by       {', '.join(f'{who} ({n})' for who, n in judges.most_common())}")
 
     print(f"\n{BAR}")
     print("  Both numbers or neither. A monitor that escalates everything scores")

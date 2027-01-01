@@ -7,15 +7,16 @@ token's lifetime is indistinguishable from a legitimate one at the signature
 layer. The token really is valid. It is *supposed* to authorise a payment. It
 just already did.
 
-Razorpay does not close this for us either. It offers idempotency on payouts
-(X-Payout-Idempotency), transfers and refunds, but there is no documented
-idempotency header on Orders creation - which is exactly the endpoint a checkout
-uses. So this layer is not defence in depth. On the order path it is the only
-defence there is.
+The rail can help with one part of this. Since 2026 Razorpay returns the first
+order again when a request carries the same receipt and `unique_receipt: true`,
+and razorpay_client.py always sends it. But the receipt has to be the same, and
+somebody has to decide which requests are the same payment. That is decided here.
 
-The fingerprint covers the cart AND the amount. It once covered only the cart,
-which meant the same basket at a different price hashed identical and the second
-call was handed the first receipt - a price change disappearing in silence.
+The fingerprint covers the cart, the amount AND who is paid. It once covered only
+the cart, so the same basket at a different price hashed identical and the second
+call was handed the first receipt - a price change disappearing in silence. Then
+it left out the supplier, and two payers buying the same thing at the same price
+from two suppliers got one order between them.
 
 What remains after that is narrower and cannot be fixed by hashing harder: an
 honest repurchase of the same cart at the same price inside the TTL is, byte for
@@ -33,10 +34,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from .policy import canonical_name
+from .records import MemoryRecords, Records, delete
 
 # The longest any mandate may live. /mandates refuses a longer ttl, and every
 # delegated child is bounded by its parent's expiry, so no token outlives this.
@@ -76,6 +79,26 @@ def derive_key(*, mandate_id: str, tool: str, payload: Any) -> str:
     return hashlib.sha256(material.encode()).hexdigest()
 
 
+ANY_NAME = "*"
+
+
+def for_payee(key: str, payee: str) -> str:
+    """The key of this cart at this price, paid to this party.
+
+    Left out, the key stays as it is. The name is folded the way the supplier book
+    folds it, so a capital letter does not buy the same thing twice.
+    """
+    name = canonical_name(payee)
+    return f"{key}@{hashlib.sha256(name.encode()).hexdigest()[:16]}" if name else key
+
+
+def _with_or_without_a_name(key: str) -> str:
+    """Where the receipt would be if this was sent before with the name added, or
+    dropped. That is a resend that changed a detail, not another purchase."""
+    cart, _, name = key.partition("@")
+    return cart if name else f"{cart}@{ANY_NAME}"
+
+
 @dataclass(frozen=True)
 class Replay:
     """A previously completed action, returned instead of repeating it."""
@@ -97,16 +120,21 @@ class ReplayStore:
     request anyway, so keeping the record longer buys nothing and grows forever.
     """
 
-    def __init__(self, ttl: timedelta = DEFAULT_TTL) -> None:
+    KIND = "receipts"
+
+    def __init__(self, ttl: timedelta = DEFAULT_TTL, records: Records | None = None) -> None:
         self._ttl = ttl
-        self._lock = threading.Lock()
-        self._seen: dict[str, Replay] = {}
+        self._records = records if records is not None else MemoryRecords()
 
     def get(self, key: str) -> Replay | None:
         """The prior result for this key, or None if this is genuinely new."""
-        with self._lock:
-            self._evict()
-            return self._seen.get(key)
+        return self._live(key, self._records.get(self.KIND, key))
+
+    def paid(self, key: str) -> Replay | None:
+        """The receipt for this payment, whichever way it was sent first."""
+        other = _with_or_without_a_name(key)
+        found = self._records.get_all(self.KIND, [key, other])
+        return self._live(key, found.get(key)) or self._live(other, found.get(other))
 
     def next_occurrence(self, base_key: str) -> int:
         """How many times this exact action has already been paid for.
@@ -121,15 +149,11 @@ class ReplayStore:
         So the number is counted here, from payments this gateway actually
         settled. The first repeat is occurrence 1, and its key is
         `<base>#1`. Nothing an agent can send changes the answer.
-
-        Counting only survivors of the TTL is correct rather than convenient:
-        once the original has expired there is no replay left to be confused
-        with, so the disambiguation is not needed any more.
         """
-        with self._lock:
-            self._evict()
-            prefix = f"{base_key}#"
-            return 1 + sum(1 for k in self._seen if k.startswith(prefix))
+        number = 1
+        while self.get(f"{base_key}#{number}") is not None:
+            number += 1
+        return number
 
     def record(self, key: str, result: Any) -> Replay:
         """Remember a completed action.
@@ -138,14 +162,17 @@ class ReplayStore:
         result stands, because that is the answer the first caller already
         received and a replay must be told the same thing.
         """
-        with self._lock:
-            self._evict()
-            existing = self._seen.get(key)
-            if existing is not None:
-                return existing
-            entry = Replay(key=key, result=result, first_seen=datetime.now(timezone.utc))
-            self._seen[key] = entry
-            return entry
+        fresh = {"result": result, "first_seen": datetime.now(timezone.utc).isoformat()}
+
+        def first(where: str) -> dict[str, Any]:
+            return self._records.update(
+                self.KIND, where, lambda now: now if self._live(where, now) else fresh) or fresh
+
+        cart, _, name = key.partition("@")
+        if name:
+            first(f"{cart}@{ANY_NAME}")          # for a resend that leaves the name out
+        # Its own one last. Being there means that all of it is written.
+        return self._replay(key, first(key))
 
     def forget(self, key: str) -> None:
         """Drop a key so the action can be attempted again.
@@ -153,17 +180,23 @@ class ReplayStore:
         Used when a payment fails. A charge that never happened must stay
         retryable; only success is permanent.
         """
-        with self._lock:
-            self._seen.pop(key, None)
+        delete(self._records, self.KIND, key)
 
-    def _evict(self) -> None:
-        """Called with the lock held."""
-        cutoff = datetime.now(timezone.utc) - self._ttl
-        stale = [k for k, v in self._seen.items() if v.first_seen < cutoff]
-        for k in stale:
-            del self._seen[k]
+    def purge(self) -> int:
+        """Drop everything past its window. Returns how many went."""
+        stale = [k for k, v in self._records.all(self.KIND) if self._live(k, v) is None]
+        for key in stale:
+            self.forget(key)
+        return len(stale)
+
+    def _replay(self, key: str, value: dict[str, Any]) -> Replay:
+        return Replay(key, value["result"], datetime.fromisoformat(value["first_seen"]))
+
+    def _live(self, key: str, value: dict[str, Any] | None) -> Replay | None:
+        if value is None:
+            return None
+        found = self._replay(key, value)
+        return found if found.age <= self._ttl else None
 
     def __len__(self) -> int:
-        with self._lock:
-            self._evict()
-            return len(self._seen)
+        return sum(self._live(k, v) is not None for k, v in self._records.all(self.KIND))

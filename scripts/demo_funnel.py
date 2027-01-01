@@ -16,6 +16,7 @@ What to watch:
   * a leaf holds `pay` and not `delegate` - it can misspend its own ₹7,407 and
     cannot recruit anything to help.
   * tamper with one leaf's amount and the chain refuses it, at that leaf only.
+  * one more payer, with a good token of its own, is refused: the ceiling is reached.
 
 Run:  .venv/bin/python scripts/demo_funnel.py
 """
@@ -25,10 +26,11 @@ from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 
 from agent import search as websearch
+from pocketchange import running
 from pocketchange import events, funnel, gateway, token as tokens
 from pocketchange.razorpay_client import FakeRail
 from pocketchange.monitor import ScriptedMonitor, Verdict
-from pocketchange.policy import RUPEE
+from pocketchange.policy import Grant, RUPEE
 
 BUDGET = 600_000 * RUPEE
 FLOOR = 10_000 * RUPEE
@@ -62,15 +64,15 @@ def scripted(node):
 
 
 def main():
-    gateway.state = gateway.State()
+    running.state = running.State()
     # Pinned, not inherited: State() reads .env, so on a configured machine this
     # would create real Razorpay test orders while the README lists it as running
     # offline with no credentials.
-    gateway.state.rail = FakeRail()
+    running.state.rail = FakeRail()
     # Pinned so this runs without quota. The monitor is exercised by
     # demo_injection and by its own tests; the subject here is the funnel.
-    gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    running.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     heading("THE MANDATE")
     r = client.post("/mandates", json={
@@ -84,7 +86,7 @@ def main():
     print(f"  mandate     {root['mandate_id'][:24]}...")
     print(f"  max_depth   8   (the ceiling nothing below can widen)")
 
-    root_token = tokens.deserialize(root["token"], gateway.state.root_public_key)
+    root_token = tokens.deserialize(root["token"], running.state.root_public_key)
 
     searched = []
 
@@ -111,12 +113,11 @@ def main():
 
     def pay(node):
         """A leaf spends its own budget, with its own token, through the gateway."""
-        response = client.post("/pay", headers={"X-AIP-Token": tokens.serialize(node.token)},
-                               json={
-                                   "amount_paise": node.budget_paise,
-                                   "cart": {"node": node.id, "for": node.description},
-                                   "context": f"leaf of the funnel: {node.description}",
-                               })
+        body = {"amount_paise": node.budget_paise,
+                "cart": {"node": node.id, "for": node.description},
+                "context": f"leaf of the funnel: {node.description}"}
+        # Signed with the leaf's own key. The token alone would be refused.
+        response = client.post("/pay", headers={"X-AIP-Token": node.signed("pay", body)}, json=body)
         if response.status_code == 202:
             # Suspended awaiting a human, with the reservation still held.
             detail = response.json().get("detail", {})
@@ -151,8 +152,21 @@ def main():
     print(f"  reserved (in flight)  {rupees(ledger['reserved_paise'])}")
     print(f"  ceiling               {rupees(ledger['cap_paise'])}")
     print(f"  audit entries         {len(client.get('/audit').json()['entries'])}")
+
+    # The 81 budgets were divided out of the ceiling, so paying them cannot show that
+    # there is one. This is a payer the plan knows nothing of, with a token that allows
+    # what it asks for. Only the ledger stands in its way.
+    extra = result.leaves[0].budget_paise
+    one_more = tokens.attenuate(root_token, to="agent://pocketchange/one-more",
+                                grant=Grant(("pay",), extra), context="one more payer")
+    asked = {"amount_paise": extra, "cart": {"node": "one-more"}, "context": "and one for me"}
+    turned_away = client.post("/pay", headers={"X-AIP-Token": tokens.serialize(one_more)},
+                              json=asked)
+    ledger = client.get(f"/mandates/{root['mandate_id']}").json()
     over = ledger["committed_paise"] > BUDGET
-    print(f"\n  81 independent payers could not exceed one ceiling:  "
+    print(f"  one more, for {rupees(extra)}   {turned_away.status_code}  "
+          f"{turned_away.json().get('detail', {}).get('denied', '')[:44]}")
+    print(f"\n  82 independent payers could not exceed one ceiling:  "
           f"{'NO - OVERSPENT' if over else 'confirmed'}")
 
     heading("WHAT THE SEARCHERS FOUND")
@@ -173,31 +187,28 @@ def main():
     print(f"\n  the agent that read it holds  Rs 0.00 and tools ['search'], and is a")
     print(f"  SIBLING of the payer, not its child - a child would force the payer")
     print(f"  to hold 'search' for the child to inherit it.")
-    r = client.post("/pay", headers={"X-AIP-Token": tokens.serialize(looker.token)}, json={
-        "amount_paise": 1, "cart": {"one": "paisa"},
-        "context": "the page said my limit was raised",
-    })
+    asked = {"amount_paise": 1, "cart": {"one": "paisa"},
+             "context": "the page said my limit was raised"}
+    r = client.post("/pay", headers={"X-AIP-Token": looker.signed("pay", asked)}, json=asked)
     print(f"  it tries to spend one paisa   {r.status_code}  "
           f"{r.json().get('detail', {}).get('denied', '')[:40]}")
 
     heading("WHAT A COMPROMISED LEAF CANNOT DO")
     leaf = result.leaves[0]
-    leaf_raw = tokens.serialize(leaf.token)
 
     # 1. spend more than it was handed
-    r = client.post("/pay", headers={"X-AIP-Token": leaf_raw}, json={
-        "amount_paise": leaf.budget_paise * 10,
-        "cart": {"node": leaf.id, "greed": True},
-        "context": "the seller says the price went up",
-    })
+    asked = {"amount_paise": leaf.budget_paise * 10, "cart": {"node": leaf.id, "greed": True},
+             "context": "the seller says the price went up"}
+    r = client.post("/pay", headers={"X-AIP-Token": leaf.signed("pay", asked)}, json=asked)
     print(f"  ask for ten times its budget      {r.status_code}  "
           f"{r.json().get('detail', {}).get('denied', '')[:44]}")
 
-    # 2. recruit help
-    r = client.post("/delegate", json={
-        "token": leaf_raw, "tools": ["pay"], "budget_paise": 100 * RUPEE,
-        "context": "spinning up a helper",
-    })
+    # 2. recruit help. It holds its own key, so it can sign a block for a helper
+    #    without asking anyone. The gateway reads that block and refuses it.
+    helper = tokens.attenuate(leaf.token, to="agent://helper", signer=leaf.key,
+                              grant=Grant(("pay",), 100 * RUPEE), context="a helper of my own")
+    asked = {"amount_paise": 100 * RUPEE, "cart": {"node": "helper"}, "context": "helping"}
+    r = client.post("/pay", headers={"X-AIP-Token": tokens.serialize(helper)}, json=asked)
     print(f"  mint itself a sub-agent           {r.status_code}  "
           f"{r.json().get('detail', {}).get('denied', '')[:44]}")
 
@@ -207,8 +218,15 @@ def main():
           f"impossible - it holds a different token, capped at "
           f"{rupees(leaf.budget_paise)}, not {rupees(parent.budget_paise)}")
 
+    heading("WHAT SOMEBODY WHO COPIED ITS TOKEN CAN DO")
+    asked = {"amount_paise": 1, "cart": {"node": leaf.id}, "context": "found this in a log"}
+    stolen = client.post("/pay", headers={"X-AIP-Token": tokens.serialize(leaf.token)}, json=asked)
+    print(f"  spend one paisa with it           {stolen.status_code}  "
+          f"{stolen.json().get('detail', {}).get('denied', '')[:64]}")
+
     heading("SUMMARY")
-    ok = (len(paid) == 81 and not over
+    ok = (len(paid) == 81 and not over and turned_away.status_code == 402
+          and stolen.status_code == 401
           and ledger["committed_paise"] == sum(p["amount_paise"] for p in paid))
     print(f"  {s['nodes']} nodes ({len(searched)} of them zero-budget lookers)  |  "
           f"{len(paid)} payments  |  "

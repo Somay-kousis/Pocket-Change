@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent.nodes import establish, intake_node, plan_requisition, tick
+from agent.nodes.planner_node import smaller_budget
 
 
 class NotSupported(Exception):
@@ -64,12 +65,12 @@ class Intent:
         if self.requisition:
             out["assumptions"] = self.requisition["assumptions"]
             out["problem"] = self.requisition["problem"]
-        if self.standing_order is not None:
-            out["standing_order"] = self.standing_order.as_dict()
             out["dropped"] = [
                 f"{l['sku']} ({l['priority']})" for l in self.requisition["dropped"]
             ]
             out["affordable"] = self.requisition["affordable"]
+        if self.standing_order is not None:
+            out["standing_order"] = self.standing_order.as_dict()
         return out
 
 
@@ -102,11 +103,13 @@ def interpret(
 
     A standing request produces no purchase. It produces a policy, which is the
     distinction that makes it safe to set up and forget.
+
+    A budget named in the text counts only when it is smaller than `budget_paise`.
     """
     classified = intake_node({"request": request})
     kind = classified.get("task_kind", "errand")
     commands = classified.get("commands") or {}
-    budget = commands.get("budget_paise") or budget_paise
+    budget = smaller_budget(commands.get("budget_paise"), budget_paise)
 
     if kind == "standing":
         if not budget:
@@ -166,9 +169,9 @@ def register_standing(
     if intent.kind != "standing" or intent.standing_order is None:
         raise NotSupported("this request did not produce a standing policy")
 
-    # `bank or ...` would be wrong: InMemoryBank defines __len__, so an empty
+    # `bank or ...` would be wrong: StandingOrders defines __len__, so an empty
     # one is falsy and the caller's store would be silently discarded for a
     # fresh one. Test the sentinel, not the truthiness.
-    store = memory.from_env() if bank is None else bank
+    store = memory.StandingOrders() if bank is None else bank
     order = store.remember(intent.standing_order)
     return order, tick(order)

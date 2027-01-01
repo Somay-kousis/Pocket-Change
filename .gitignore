@@ -1,12 +1,27 @@
+# Keys, and the books of a gateway that ran here
+.env
+.env.*
+!.env.example
+.keys/
+*.token
+*.key
+service-account*.json
+*.db
+*.db-shm
+*.db-wal
+
+# Made by Python, Node and their tools
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-.env
 *.egg-info/
-dist/
-build/
+/build/
+/dist/
+node_modules/
+.hypothesis/
+.mypy_cache/
 .pytest_cache/
+.ruff_cache/
+
 .DS_Store
-service-account*.json
-.keys/

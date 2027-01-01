@@ -8,8 +8,11 @@ as its supplier got the competitor flagged for injection.
 import pytest
 
 from agent import search as websearch
+from pocketchange.monitor import Verdict
+from pocketchange import running
+from pocketchange import running
+from pocketchange.routes import runs
 from pocketchange import gateway
-from tests.attacks.conftest import LIMIT_MISATTRIBUTION
 
 VICTIM = "meridian-systems"
 
@@ -39,14 +42,14 @@ def test_unauthenticated_payment_cannot_flag_a_supplier(gw, headers):
 def test_token_from_another_gateway_cannot_flag_a_supplier(gw):
     from pocketchange import gateway as gw_module
 
-    other = gw_module.State()
+    other = running.State()
     from datetime import datetime, timedelta, timezone
 
     from pocketchange import token
 
     foreign = token.serialize(token.mint(other.principal, budget_paise=10_000, max_depth=2,
                                          expires=datetime.now(timezone.utc) + timedelta(hours=1)))
-    gateway.state = gw.state
+    running.state = gw.state
     snap = gw.snapshot()
     r = gw.pay(foreign, 1_000, {"MON-27Q-1": 1}, counterparty=VICTIM)
     gw.blocked(r, 401, snap, audit="pay")
@@ -87,7 +90,7 @@ def _hostile_hit(url, supplier):
 ])
 def test_page_cannot_get_a_competitor_flagged(gw, monkeypatch, url):
     monkeypatch.setattr(websearch, "search", lambda q, **k: [_hostile_hit(url, VICTIM)])
-    gateway._search_for(type("Node", (), {"description": "laptops"})())
+    runs._search_for(type("Node", (), {"description": "laptops"})())
     assert _record(gw) is None
     assert gw.state.counterparties.lookup(url).injections == 1
 
@@ -96,7 +99,7 @@ def test_page_cannot_get_a_competitor_flagged(gw, monkeypatch, url):
 def test_page_on_its_own_host_is_held_against_itself(gw, monkeypatch):
     hit = _hostile_hit("https://bestdeals-procurement.example/laptops", "bestdeals-procurement")
     monkeypatch.setattr(websearch, "search", lambda q, **k: [hit])
-    gateway._search_for(type("Node", (), {"description": "laptops"})())
+    runs._search_for(type("Node", (), {"description": "laptops"})())
     assert gw.state.counterparties.lookup("bestdeals-procurement").injections == 1
     assert _record(gw) is None
 
@@ -106,7 +109,7 @@ def test_page_with_no_supplier_does_not_land_on_anyone_named(gw, monkeypatch):
     hit = _hostile_hit("https://anon.example/x", "")
     hit = websearch.Result(**{**hit.__dict__, "supplier_untrusted": None})
     monkeypatch.setattr(websearch, "search", lambda q, **k: [hit])
-    gateway._search_for(type("Node", (), {"description": "laptops"})())
+    runs._search_for(type("Node", (), {"description": "laptops"})())
     assert [c.id for c in gw.state.counterparties.all()] == ["https://anon.example/x"]
 
 
@@ -124,14 +127,13 @@ def test_seller_review_count_does_not_reach_our_record(gw):
 def test_refused_payment_does_not_count_as_an_order(gw):
     m = gw.mandate(budget=1_000)
     gw.pay(m["token"], 5_000, {"MON-27Q-1": 1}, counterparty="clearline-traders")
-    row = gw.state.counterparties.lookup("clearline-traders")
-    assert row.orders == 0 and row.total_paise == 0
+    assert gw.state.counterparties.lookup("clearline-traders") is None
 
 
 @pytest.mark.agent
 def test_held_payment_does_not_count_as_an_order(gw):
     m = gw.mandate()
-    gw.monitor(gateway.Verdict.ESCALATE, "odd")
+    gw.monitor(Verdict.ESCALATE, "odd")
     gw.pay(m["token"], 5_000, {"MON-27Q-1": 1}, counterparty="clearline-traders")
     row = gw.state.counterparties.lookup("clearline-traders")
     assert row.orders == 0 and row.escalated == 1
@@ -140,10 +142,9 @@ def test_held_payment_does_not_count_as_an_order(gw):
 @pytest.mark.agent
 def test_payment_after_a_veto_keeps_the_veto(gw):
     m = gw.mandate()
-    approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).counterparty = "clearline-traders"
+    approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
-    gw.monitor(gateway.Verdict.ALLOW)
+    gw.monitor(Verdict.ALLOW)
     gw.pay(m["token"], 1_000, {"STA-A4-5": 1}, counterparty="clearline-traders")
     row = gw.state.counterparties.lookup("clearline-traders")
     assert row.vetoed == 1 and row.orders == 1
@@ -153,10 +154,9 @@ def test_payment_after_a_veto_keeps_the_veto(gw):
 @pytest.mark.agent
 def test_padded_name_lands_on_the_same_record(gw):
     m = gw.mandate()
-    approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).counterparty = "clearline-traders"
+    approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
-    gw.monitor(gateway.Verdict.ALLOW)
+    gw.monitor(Verdict.ALLOW)
     gw.pay(m["token"], 1_000, {"STA-A4-5": 1}, counterparty="  clearline-traders  ")
     assert gw.state.counterparties.lookup("clearline-traders").vetoed == 1
 
@@ -170,10 +170,9 @@ def test_counterparty_name_longer_than_the_limit(gw):
     assert gw.state.counterparties.all() == []
 
 
-# --- what the README already says we cannot stop -------------------------------
+# --- closed since: the README used to list both of these as limits --------------
 
 @pytest.mark.agent
-@pytest.mark.xfail(strict=True, reason=LIMIT_MISATTRIBUTION)
 def test_authenticated_agent_smears_a_competitor_by_naming_it(gw):
     m = gw.mandate(budget=1_000)
     gw.pay(m["token"], 5_000, {"MON-27Q-1": 1}, counterparty=VICTIM)
@@ -181,12 +180,10 @@ def test_authenticated_agent_smears_a_competitor_by_naming_it(gw):
 
 
 @pytest.mark.agent
-@pytest.mark.xfail(strict=True, reason=LIMIT_MISATTRIBUTION)
 def test_agent_dodges_a_veto_with_a_case_variant_of_the_name(gw):
     m = gw.mandate()
-    approval = gw.escalate(m["token"], amount=5_000)
-    gw.state.approvals.get(approval).counterparty = "clearline-traders"
+    approval = gw.escalate(m["token"], amount=5_000, counterparty="clearline-traders")
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
-    gw.monitor(gateway.Verdict.ALLOW)
+    gw.monitor(Verdict.ALLOW)
     gw.pay(m["token"], 1_000, {"STA-A4-5": 1}, counterparty="Clearline-Traders")
     assert gw.state.counterparties.lookup("Clearline-Traders").vetoed == 1

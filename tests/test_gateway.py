@@ -8,8 +8,10 @@ testable without a payment account.
 import pytest
 from fastapi.testclient import TestClient
 
-from tests._operator import OPERATOR_HEADERS
+from tests._operator import OPERATOR_HEADERS, approve
 
+from pocketchange import running
+from pocketchange.routes import judging, runs
 from pocketchange import gateway
 from pocketchange.audit import Decision
 from pocketchange.policy import RUPEE
@@ -20,7 +22,7 @@ def client(monkeypatch):
     """A fresh gateway per test - new root key, empty ledger, empty audit."""
     monkeypatch.delenv("RAZORPAY_KEY_ID", raising=False)
     monkeypatch.delenv("RAZORPAY_KEY_SECRET", raising=False)
-    gateway.state = gateway.State()
+    running.state = running.State()
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -75,7 +77,7 @@ def test_replay_returns_original_order(client, mandate):
 
     assert second["replayed"] is True
     assert second["order_id"] == first["order_id"]
-    assert len(gateway.state.rail.orders) == 1
+    assert len(running.state.rail.orders) == 1
 
 
 def test_cart_order_does_not_defeat_replay(client, mandate):
@@ -99,7 +101,7 @@ def test_shopper_token_cannot_pay(client, mandate):
 
 
 def test_forged_token_rejected(client, mandate):
-    other = gateway.State()
+    other = running.State()
     stolen = other.principal
     import datetime as dt
 
@@ -174,7 +176,7 @@ def test_monitor_escalation_suspends_and_holds_the_budget(client, mandate):
     """
     from pocketchange.monitor import ScriptedMonitor, Verdict
 
-    gateway.state.monitor = ScriptedMonitor(
+    running.state.monitor = ScriptedMonitor(
         Verdict.ESCALATE, "40kg of rice is not a household order"
     )
 
@@ -194,7 +196,7 @@ def test_monitor_evidence_is_trusted_and_the_claim_is_labelled(client, mandate):
     from pocketchange.monitor import ScriptedMonitor, Verdict
 
     spy = ScriptedMonitor(Verdict.ALLOW, "fine")
-    gateway.state.monitor = spy
+    running.state.monitor = spy
 
     _pay(client, mandate["token"], 263_200 * RUPEE, {"LAP-STD-1": 4},
          context="buying the rice and dal the household asked for")
@@ -210,7 +212,7 @@ def test_allowed_payment_records_monitor_verdict(client, mandate):
     from pocketchange import gateway
     from pocketchange.monitor import ScriptedMonitor, Verdict
 
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "looks ordinary")
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "looks ordinary")
     _pay(client, mandate["token"], 263_200 * RUPEE, {"LAP-STD-1": 4})
     entry = [e for e in client.get("/audit").json()["entries"] if e["tool"] == "pay"][0]
     assert entry["detail"]["monitor"] == "allow"
@@ -228,7 +230,7 @@ def test_an_unconfigured_monitor_is_recorded_as_absent_not_as_approval(client, m
     from pocketchange import gateway
     from pocketchange.monitor import from_env
 
-    gateway.state.monitor = from_env()          # offline: the stand-in
+    running.state.monitor = from_env()          # offline: the stand-in
     _pay(client, mandate["token"], 263_200 * RUPEE, {"LAP-STD-1": 4})
     entry = [e for e in client.get("/audit").json()["entries"] if e["tool"] == "pay"][0]
 
@@ -266,13 +268,13 @@ def test_depth_of_counts_blocks_not_claims(client):
     tok = r.json()["token"]
     from pocketchange import token as tk
 
-    parsed = tk.deserialize(tok, gateway.state.root_public_key)
+    parsed = tk.deserialize(tok, running.state.root_public_key)
     assert tk.depth_of(parsed) == 0
 
     for expected in (1, 2, 3):
         tok = _delegate(client, tok, budget=10_000 * RUPEE,
                         tools=("delegate", "pay")).json()["token"]
-        parsed = tk.deserialize(tok, gateway.state.root_public_key)
+        parsed = tk.deserialize(tok, running.state.root_public_key)
         assert tk.depth_of(parsed) == expected
 
 
@@ -297,7 +299,7 @@ def test_over_deep_token_is_refused_however_it_reports_itself(client):
 
 def test_a_lie_about_depth_is_recorded(client, mandate):
     """Ignoring the field silently would throw away the signal. It is evidence."""
-    before = len(gateway.state.audit)
+    before = len(running.state.audit)
     r = _pay(client, mandate["token"], 500 * RUPEE, {"MILK-1L": 1})
     assert r.status_code == 200
 
@@ -306,7 +308,7 @@ def test_a_lie_about_depth_is_recorded(client, mandate):
         "amount_paise": 500 * RUPEE, "cart": {"BREAD-1": 1},
         "context": "second line of the same run", "depth": 7,
     })
-    lies = [e for e in list(gateway.state.audit.entries())[before:]
+    lies = [e for e in list(running.state.audit.entries())[before:]
             if e.reason == "claimed depth does not match the token chain"]
     assert len(lies) == 1
     assert lies[0].detail == {"claimed_depth": 7, "derived_depth": 0}
@@ -349,7 +351,7 @@ def test_stream_encodes_events_as_sse(monkeypatch):
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=100))
     ev.bus.emit("root", ev.SPAWNED, depth=0, description="equip the office")
 
-    response = gateway.stream()
+    response = runs.stream()
     assert response.media_type == "text/event-stream"
     assert response.headers["cache-control"] == "no-cache"
 
@@ -387,9 +389,9 @@ def test_the_stream_is_not_the_audit_log(client, mandate):
     """Two records with different jobs. Losing a stream event is survivable;
     losing an audit entry is not, so payments write to the audit log and the
     funnel writes to the bus, and neither is derived from the other."""
-    before = len(gateway.state.audit)
+    before = len(running.state.audit)
     _pay(client, mandate["token"], 500 * RUPEE, {"MILK-1L": 1})
-    assert len(gateway.state.audit) > before
+    assert len(running.state.audit) > before
 
 
 def test_a_funnel_in_another_process_can_publish(client, monkeypatch):
@@ -489,9 +491,10 @@ def test_a_leaf_below_the_floor_is_granted_pay_and_not_delegate(client, monkeypa
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=10_000))
     client.post("/runs", json={
         "task": "Refresh design team hardware", "budget_paise": 200_000 * RUPEE,
-        "fan_out": 3, "floor_paise": 25_000 * RUPEE,
+        "fan_out": 3, "floor_paise": 25_000 * RUPEE, "sourcing": "best",
     })
-    assert _wait_for(lambda: any(e.kind == ev.SETTLED for e in ev.bus.history()))
+    assert _wait_for(lambda: any(e.kind == ev.SETTLED and "search" not in e.node_id
+                                 for e in ev.bus.history()))
 
     grants = {e.node_id: e.detail["tools"]
               for e in ev.bus.history() if e.kind == ev.GRANTED}
@@ -502,7 +505,8 @@ def test_a_leaf_below_the_floor_is_granted_pay_and_not_delegate(client, monkeypa
     assert all("delegate" not in v for v in leaves.values()), leaves
     assert all("pay" in v for v in leaves.values()), leaves
 
-    lookers = {k: v for k, v in grants.items() if k.endswith(".search")}
+    lookers = {k: v for k, v in grants.items() if k.endswith("~search")}
+    assert lookers
     assert all(v == ["search"] for v in lookers.values())
 
 
@@ -519,15 +523,15 @@ def test_audit_verify_confirms_an_intact_chain(client, mandate):
     _pay(client, mandate["token"], 500 * RUPEE, {"MILK-1L": 1})
     body = client.get("/audit/verify").json()
     assert body["ok"] is True
-    assert body["entries"] == len(gateway.state.audit)
-    assert body["head"] == gateway.state.audit.head
+    assert body["entries"] == len(running.state.audit)
+    assert body["head"] == running.state.audit.head
     # It must not overclaim: an intact chain is not proof of an unrewritten log.
     assert "external anchor" in body["proves"]
 
 
 def test_audit_verify_reports_a_broken_chain(client, mandate):
     _pay(client, mandate["token"], 500 * RUPEE, {"MILK-1L": 1})
-    entries = gateway.state.audit._entries
+    entries = running.state.audit._entries
     object.__setattr__(entries[-1], "reason", "quietly rewritten")
 
     body = client.get("/audit/verify").json()
@@ -541,14 +545,14 @@ def test_replay_returns_the_same_order_and_does_not_charge_twice(client, monkeyp
     from pocketchange.monitor import ScriptedMonitor, Verdict
 
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=10_000))
-    gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
+    running.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
     body = client.post("/runs", json={
         "task": "Quarterly consumables restock", "budget_paise": 90_000 * RUPEE,
         "fan_out": 3, "floor_paise": 11_000 * RUPEE, "decomposer": "departmental",
     }).json()
     assert _wait_for(lambda: any(e.kind == ev.SETTLED for e in ev.bus.history()))
 
-    paid = [e for e in gateway.state.audit.entries()
+    paid = [e for e in running.state.audit.entries()
             if e.tool == "pay" and e.decision is Decision.ALLOWED]
     assert paid
     out = client.post(f"/replay/{paid[0].seq}").json()
@@ -588,7 +592,7 @@ def test_the_monitor_cannot_be_switched_off_by_an_external_caller(client, mandat
     })
     assert r.status_code == 422          # extra="forbid" rejects the field
 
-    assert gateway.MONITOR_ON.get() is True
+    assert judging.MONITOR_ON.get() is True
 
 
 def test_skipping_the_monitor_is_recorded_as_skipped_not_allowed(client, monkeypatch):
@@ -602,7 +606,7 @@ def test_skipping_the_monitor_is_recorded_as_skipped_not_allowed(client, monkeyp
     })
     assert _wait_for(lambda: any(e.kind == ev.SETTLED for e in ev.bus.history()))
 
-    paid = [e for e in gateway.state.audit.entries()
+    paid = [e for e in running.state.audit.entries()
             if e.tool == "pay" and e.decision is Decision.ALLOWED]
     assert paid
     assert paid[0].detail["monitor"] == "skipped"
@@ -629,11 +633,11 @@ def test_a_stalled_run_tells_the_console_rather_than_spinning(client, monkeypatc
     from pocketchange import events as ev, funnel as fn
 
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=1000))
-    monkeypatch.setattr(gateway, "RUN_DEADLINE_SECONDS", 0.3)
+    monkeypatch.setattr(runs, "RUN_DEADLINE_SECONDS", 0.3)
 
     blocked = threading.Event()
     monkeypatch.setattr(
-        gateway, "_departmental",
+        runs, "_departmental",
         lambda fan_out: (lambda node: blocked.wait(20) or []))
 
     try:
@@ -654,7 +658,7 @@ def test_a_run_that_finishes_promptly_raises_no_stall(client, monkeypatch):
     from pocketchange import events as ev
 
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=1000))
-    monkeypatch.setattr(gateway, "RUN_DEADLINE_SECONDS", 5.0)
+    monkeypatch.setattr(runs, "RUN_DEADLINE_SECONDS", 5.0)
     client.post("/runs", json={
         "task": "restock", "budget_paise": 40_000 * RUPEE, "fan_out": 3,
         "floor_paise": 11_000 * RUPEE, "decomposer": "departmental", "monitor": False,
@@ -673,7 +677,7 @@ def test_the_rail_cap_is_overridable_and_refuses_an_unpayable_leaf(client, monke
 
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=1000))
     monkeypatch.setenv("POCKETCHANGE_MAX_LEAF_PAISE", str(20_000 * RUPEE))
-    monkeypatch.setattr(gateway, "_departmental", lambda fan_out: (lambda node: []))
+    monkeypatch.setattr(runs, "_departmental", lambda fan_out: (lambda node: []))
 
     client.post("/runs", json={
         "task": "one indivisible purchase", "budget_paise": 90_000 * RUPEE,
@@ -687,7 +691,7 @@ def test_the_rail_cap_is_overridable_and_refuses_an_unpayable_leaf(client, monke
     assert hit.detail["limit_paise"] == 20_000 * RUPEE
     assert hit.detail["amount_paise"] == 90_000 * RUPEE
     # And nothing was ever sent to the rail.
-    assert not [e for e in gateway.state.audit.entries() if e.tool == "pay"]
+    assert not [e for e in running.state.audit.entries() if e.tool == "pay"]
 
 
 def test_a_floor_above_the_rail_cap_is_refused_before_any_payment(client, monkeypatch):
@@ -709,7 +713,7 @@ def test_a_payment_records_the_counterparty_only_once_it_clears(client, mandate)
         "context": "buying milk", "counterparty": "meridian-systems",
     })
     assert r.status_code == 200
-    row = gateway.state.counterparties.lookup("meridian-systems")
+    row = running.state.counterparties.lookup("meridian-systems")
     assert row.orders == 1 and row.total_paise == 500 * RUPEE
 
     body = client.get("/counterparties").json()
@@ -717,22 +721,18 @@ def test_a_payment_records_the_counterparty_only_once_it_clears(client, mandate)
     assert body["counterparties"][0]["id"] == "meridian-systems"
 
 
-def test_a_refused_payment_counts_as_trouble_not_as_custom(client, mandate):
-    """A refusal is not a dealing - orders stays at zero - but it is absolutely
-    something to remember about them. A party we tried and failed to pay has a
-    worse record than one we have never heard of, not an identical one."""
+def test_a_refused_payment_says_nothing_about_the_supplier(client, mandate):
+    """This used to assert the opposite, and the attack suite listed the result
+    as a known limit: an agent could ruin a supplier's record by naming it in a
+    payment it knew would be refused. Asking for nine lakh under a smaller
+    ceiling is something the agent did. The supplier did nothing."""
     r = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 900_000 * RUPEE, "cart": {"LAP-PRO-1": 99},
         "context": "far beyond the ceiling", "counterparty": "bestdeals-procurement",
     })
     assert r.status_code == 403
 
-    row = gateway.state.counterparties.lookup("bestdeals-procurement")
-    assert row is not None
-    assert row.orders == 0 and row.total_paise == 0     # no custom
-    assert row.refused == 1 and row.trouble == 1        # but a record
-    assert "CONCERNS" in row.describe()
-    assert "never paid" in row.describe()
+    assert running.state.counterparties.lookup("bestdeals-procurement") is None
 
 
 def test_the_monitor_is_told_our_record_not_the_sellers(client, mandate, monkeypatch):
@@ -741,7 +741,7 @@ def test_the_monitor_is_told_our_record_not_the_sellers(client, mandate, monkeyp
     from pocketchange.monitor import ScriptedMonitor, Verdict
 
     seen = ScriptedMonitor(verdict=Verdict.ALLOW)
-    gateway.state.monitor = seen
+    running.state.monitor = seen
 
     # Distinct carts, because identical ones derive the same idempotency key and
     # the second would be replayed rather than judged again.
@@ -763,7 +763,7 @@ def test_an_unnamed_counterparty_says_so_rather_than_guessing(client, mandate):
     from pocketchange import counterparties as cp
 
     seen = ScriptedMonitor(verdict=Verdict.ALLOW)
-    gateway.state.monitor = seen
+    running.state.monitor = seen
     client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 100 * RUPEE, "cart": {"STA-A4-5": 1}, "context": "paper",
     })
@@ -775,7 +775,7 @@ def test_an_escalated_payment_still_records_when_a_human_releases_it(client, man
     """The record must not depend on whether a person happened to look."""
     from pocketchange.monitor import ScriptedMonitor, Verdict
 
-    gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ESCALATE, reason="new supplier")
+    running.state.monitor = ScriptedMonitor(verdict=Verdict.ESCALATE, reason="new supplier")
     r = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 700 * RUPEE, "cart": {"CHR-ERG-1": 1},
         "context": "a chair", "counterparty": "vector-distribution",
@@ -783,13 +783,13 @@ def test_an_escalated_payment_still_records_when_a_human_releases_it(client, man
     assert r.status_code == 202
     approval_id = r.json()["detail"]["approval_id"]
 
-    held = gateway.state.counterparties.lookup("vector-distribution")
+    held = running.state.counterparties.lookup("vector-distribution")
     assert held.orders == 0 and held.escalated == 1     # held, not yet paid
 
-    gateway.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
-    ok = client.post(f"/approvals/{approval_id}", json={"decision": "approve", "by": "human"})
+    running.state.monitor = ScriptedMonitor(verdict=Verdict.ALLOW)
+    ok = approve(client, approval_id, by="human")
     assert ok.status_code == 200
-    row = gateway.state.counterparties.lookup("vector-distribution")
+    row = running.state.counterparties.lookup("vector-distribution")
     assert row.orders == 1
     # And the escalation is still on the record. A payment a person had to be
     # asked about does not become an ordinary one because they said yes.
@@ -837,12 +837,12 @@ def test_the_standing_endpoint_separates_running_from_waiting(client, monkeypatc
 
 def test_unset_gates_nothing(client, mandate):
     """Local development and this suite must behave exactly as before."""
-    assert gateway.DEMO_TOKEN == ""
+    assert running.DEMO_TOKEN == ""
     assert _pay(client, mandate["token"], 500 * RUPEE, {"MILK-1L": 1}).status_code == 200
 
 
 def test_with_a_token_every_write_is_refused_without_it(client, monkeypatch):
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "s3cret")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "s3cret")
 
     writes = [
         ("/runs", {"task": "x", "budget_paise": 50_000 * RUPEE}),
@@ -863,21 +863,21 @@ def test_with_a_token_every_write_is_refused_without_it(client, monkeypatch):
 
 
 def test_reads_stay_open_so_a_judge_can_look_around(client, monkeypatch):
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "s3cret")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "s3cret")
     for path in ("/healthz", "/audit", "/audit/verify", "/counterparties",
                  "/agents", "/standing", "/events"):
         assert client.get(path).status_code == 200, path
 
 
 def test_the_right_token_gets_through(client, monkeypatch):
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "s3cret")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "s3cret")
     r = client.post("/mandates", headers={"X-Demo-Token": "s3cret"},
                     json={"budget_paise": 1000, "purpose": "x"})
     assert r.status_code == 200
 
 
 def test_a_wrong_token_does_not(client, monkeypatch):
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "s3cret")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "s3cret")
     for wrong in ("", "s3cre", "s3cretx", "S3CRET", "x" * 64):
         r = client.post("/mandates", headers={"X-Demo-Token": wrong},
                         json={"budget_paise": 1000, "purpose": "x"})
@@ -889,16 +889,16 @@ def test_surrounding_whitespace_is_forgiven(client, monkeypatch):
     a trailing newline turning into "it just doesn't work" costs more than the
     nothing it buys - the token is public by design, so tolerance here widens no
     secret space. The comparison is still constant-time and still exact."""
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "s3cret")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "s3cret")
     r = client.post("/mandates", headers={"X-Demo-Token": "  s3cret\n"},
                     json={"budget_paise": 1000, "purpose": "x"})
     assert r.status_code == 200
 
 
 def test_runs_are_rate_limited_only_on_a_public_deployment(client, monkeypatch):
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "s3cret")
-    monkeypatch.setattr(gateway, "RUN_LIMIT", 2)
-    monkeypatch.setattr(gateway, "_recent_runs", [])
+    monkeypatch.setattr(running, "DEMO_TOKEN", "s3cret")
+    monkeypatch.setattr(runs, "RUN_LIMIT", 2)
+    monkeypatch.setattr(runs, "_recent_runs", [])
 
     body = {"task": "restock", "budget_paise": 40_000 * RUPEE, "fan_out": 3,
             "floor_paise": 11_000 * RUPEE, "decomposer": "departmental",
@@ -930,7 +930,7 @@ def _defer_monitor(amount_paise, reason="too much for a restock"):
 
 
 def test_a_deferred_payment_settles_at_the_smaller_amount(client, mandate):
-    gateway.state.monitor = _defer_monitor(200 * RUPEE)
+    running.state.monitor = _defer_monitor(200 * RUPEE)
     r = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 900 * RUPEE, "cart": {"STA-A4-5": 9},
         "context": "nine reams of paper",
@@ -945,11 +945,11 @@ def test_a_deferred_payment_settles_at_the_smaller_amount(client, mandate):
 
 def test_the_audit_shows_both_figures(client, mandate):
     """A payment reduced by judgement must never read as one simply approved."""
-    gateway.state.monitor = _defer_monitor(200 * RUPEE)
+    running.state.monitor = _defer_monitor(200 * RUPEE)
     client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 900 * RUPEE, "cart": {"STA-A4-5": 9}, "context": "paper",
     })
-    paid = [e for e in gateway.state.audit.entries()
+    paid = [e for e in running.state.audit.entries()
             if e.tool == "pay" and e.decision is Decision.ALLOWED][-1]
     assert paid.amount_paise == 200 * RUPEE
     assert paid.detail["requested_paise"] == 900 * RUPEE
@@ -961,7 +961,7 @@ def test_a_defer_with_no_usable_amount_asks_a_person_instead_of_guessing(client,
     """Inventing a safer figure on the model's behalf is a decision nobody
     authorised."""
     for useless in (None, 0, 900 * RUPEE, 5_000 * RUPEE):   # missing, zero, not smaller
-        gateway.state.monitor = _defer_monitor(useless)
+        running.state.monitor = _defer_monitor(useless)
         r = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
             "amount_paise": 900 * RUPEE, "cart": {"STA-A4-5": 9, "n": repr(useless)},
             "context": "paper",
@@ -971,7 +971,7 @@ def test_a_defer_with_no_usable_amount_asks_a_person_instead_of_guessing(client,
 
 
 def test_an_escalation_after_a_defer_holds_the_reduced_amount(client, mandate):
-    gateway.state.monitor = _defer_monitor(None)
+    running.state.monitor = _defer_monitor(None)
     r = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json={
         "amount_paise": 900 * RUPEE, "cart": {"STA-A4-5": 9}, "context": "paper",
     })
@@ -983,7 +983,7 @@ def test_an_escalation_after_a_defer_holds_the_reduced_amount(client, mandate):
 def test_a_deferred_payment_replays_as_the_reduced_one(client, mandate):
     """The idempotency key is derived from the cart, which did not change - so a
     repeat returns this payment rather than becoming a second, larger one."""
-    gateway.state.monitor = _defer_monitor(200 * RUPEE)
+    running.state.monitor = _defer_monitor(200 * RUPEE)
     body = {"amount_paise": 900 * RUPEE, "cart": {"STA-A4-5": 9}, "context": "paper"}
     first = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json=body).json()
     again = client.post("/pay", headers={"X-AIP-Token": mandate["token"]}, json=body).json()
@@ -1016,7 +1016,7 @@ def test_status_names_an_unjudged_deployment_as_degraded(client, monkeypatch):
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
-    gateway.state.monitor = from_env()
+    running.state.monitor = from_env()
 
     can = client.get("/status").json()["capabilities"]
     assert can["monitor"] == "unconfigured"

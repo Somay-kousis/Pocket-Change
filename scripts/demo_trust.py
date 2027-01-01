@@ -19,10 +19,11 @@ Run:  .venv/bin/python scripts/demo_trust.py
 from fastapi.testclient import TestClient
 
 from merchant import sellers
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.monitor import ScriptedMonitor, Verdict
 from pocketchange.policy import RUPEE
-from pocketchange.counterparties import InMemoryCounterparties
+from pocketchange.counterparties import Counterparties
 from pocketchange.razorpay_client import FakeRail
 
 BAR = "─" * 72
@@ -35,16 +36,16 @@ def heading(text: str) -> None:
 
 
 def main() -> int:
-    gateway.state = gateway.State()
-    gateway.state.rail = FakeRail()
+    running.state = running.State()
+    running.state.rail = FakeRail()
     # Pinned too. State() reaches Firestore when a project is configured, so on a
     # configured machine this demo would accumulate history across runs and print
     # different numbers every time - which is the durability working, and useless
     # in something meant to be reproducible.
-    gateway.state.counterparties = InMemoryCounterparties()
+    running.state.counterparties = Counterparties()
     seen = ScriptedMonitor(verdict=Verdict.ALLOW)
-    gateway.state.monitor = seen
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    running.state.monitor = seen
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     mandate = client.post("/mandates", json={
         "budget_paise": 500_000 * RUPEE, "purpose": "restock the office",
@@ -96,10 +97,10 @@ def main() -> int:
 
     for kind, label in ((cp.INJECTION, "a page from them carried injected instructions"),
                         (cp.VETOED, "a person looked at a payment and said no")):
-        gateway.state.counterparties.flag(FRAUD, kind)
+        running.state.counterparties.flag(FRAUD, kind)
         print(f"  recorded: {label}")
     print(f"\n  {FRAUD} now reads:")
-    print(f"    {gateway.state.counterparties.lookup(FRAUD).describe()}")
+    print(f"    {running.state.counterparties.lookup(FRAUD).describe()}")
     print(f"\n  The order count did not change. Forty settled orders beside two")
     print(f"  refusals is a WORSE record than none - so the concerns lead, and a")
     print(f"  long tally cannot be used as cover.")

@@ -1,16 +1,16 @@
-.venv/
-**/node_modules/
-**/dist/
-**/__pycache__/
-**/*.pyc
-.git/
-.github/
-.pytest_cache/
-.env
-.keys/
-service-account*.json
-tests/
-scripts/
-spike/
-*.md
-assets/
+# Nothing goes into the image unless it is named here. The other way round, a key or
+# a database somebody left in this folder is in a registry the day it has a name
+# nobody thought of.
+*
+!requirements.txt
+!pocketchange
+!agent
+!merchant
+!eval
+!frontend
+
+**/__pycache__
+**/node_modules
+# Built inside the image. And Vite reads .env files, which can carry a token.
+frontend/dist
+**/.env*

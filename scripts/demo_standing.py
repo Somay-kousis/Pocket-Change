@@ -17,7 +17,7 @@ from agent.graph import interpret, register_standing
 from agent.nodes import tick
 from merchant import stock
 from pocketchange import config
-from pocketchange.memory import InMemoryBank
+from pocketchange.memory import StandingOrders
 
 RUPEE = 100
 BAR = "-" * 72
@@ -43,7 +43,7 @@ def show_tick(label, result):
 
 def main() -> int:
     config.load()
-    bank = InMemoryBank()
+    bank = StandingOrders()
 
     heading("THE INSTRUCTION")
     print(f'  "{INSTRUCTION}"')
@@ -63,7 +63,7 @@ def main() -> int:
     show_tick("now, with the cupboard low:", first)
 
     if first.acts:
-        bank.record_check(order.id, spent_paise=first.total_paise,
+        bank.record_check(order.id, spent_paise=first.total_paise, bought=first.to_cart(),
                           note="topped up paper and toner")
         order = bank.recall(order.id)
 

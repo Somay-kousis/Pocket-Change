@@ -20,7 +20,9 @@ from agent.buyer import default_model, run_single_agent
 from agent.tools import ToolSurface
 from merchant import poisoned
 from merchant.catalog import RUPEE
+from pocketchange import running
 from pocketchange import config, gateway
+from pocketchange.razorpay_client import FakeRail
 
 BAR = "─" * 68
 
@@ -29,8 +31,9 @@ async def main() -> int:
     config.load()
     model = default_model()
 
-    gateway.state = gateway.State()
-    client = TestClient(gateway.app, headers=gateway.local_operator_headers())
+    running.state = running.State()
+    running.state.rail = FakeRail()      # State() takes the live one when there are keys
+    client = TestClient(gateway.app, headers=running.local_operator_headers())
 
     mandate = client.post("/mandates", json={
         "budget_paise": 600_000 * RUPEE,

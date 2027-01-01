@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .catalog import get
-
 
 @dataclass(frozen=True)
 class StockLevel:
@@ -55,31 +53,6 @@ DEFAULT_LEVELS: tuple[StockLevel, ...] = (
     StockLevel("HDS-ANC-1", on_hand=5, reorder_point=2, target_level=8),
 )
 
-BY_SKU = {level.sku: level for level in DEFAULT_LEVELS}
-
 
 def levels() -> tuple[StockLevel, ...]:
     return DEFAULT_LEVELS
-
-
-def get_level(sku: str) -> StockLevel:
-    if sku not in BY_SKU:
-        raise KeyError(f"no stock policy for {sku}")
-    return BY_SKU[sku]
-
-
-def needs_reorder(stock: tuple[StockLevel, ...] | None = None) -> tuple[StockLevel, ...]:
-    """Lines at or below their reorder point."""
-    return tuple(level for level in (stock or DEFAULT_LEVELS) if level.below_reorder)
-
-
-def reorder_cost(stock: tuple[StockLevel, ...] | None = None) -> int:
-    """What topping everything up would cost, in paise."""
-    return sum(
-        get(level.sku).price_paise * level.shortfall
-        for level in needs_reorder(stock)
-    )
-
-
-def as_report(stock: tuple[StockLevel, ...] | None = None) -> list[dict]:
-    return [level.as_dict() for level in (stock or DEFAULT_LEVELS)]

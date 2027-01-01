@@ -9,11 +9,14 @@ A bug in one must not silently disable the other, which is the whole reason for
 having both.
 """
 
+from dataclasses import replace
+
 import pytest
 from fastapi.testclient import TestClient
 
 from tests._operator import OPERATOR_HEADERS
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.policy import RUPEE
 from pocketchange.registry import AgentCard, AgentRegistry, ExceedsCard, UnknownAgent
@@ -32,7 +35,7 @@ def registry():
 
 @pytest.fixture
 def client():
-    gateway.state = gateway.State()
+    running.state = running.State()
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -51,6 +54,53 @@ def test_latest_version_is_returned_by_default(registry):
     registry.publish(card(version="1.2.0"))
     assert registry.get("buyer").version == "1.2.0"
     assert registry.get("buyer", "1.0.0").version == "1.0.0"
+
+
+def test_latest_is_the_one_published_last_not_the_one_that_sorts_last(registry):
+    """As strings, 1.9.0 is greater than 1.10.0."""
+    registry.publish(card(version="1.9.0"))
+    registry.publish(card(version="1.10.0"))
+    assert registry.get("buyer").version == "1.10.0"
+    assert registry.discover()[0].version == "1.10.0"
+
+
+def test_publishing_a_tighter_card_tightens_the_agent(registry):
+    """The oldest card used to govern, so this changed nothing."""
+    wide = card(version="1.0.0")
+    registry.publish(wide)
+    registry.check_grant(wide.identity, wide.capabilities, wide.max_budget_paise)
+    registry.publish(replace(wide, version="2.0.0", max_budget_paise=10))
+    with pytest.raises(ExceedsCard):
+        registry.check_grant(wide.identity, wide.capabilities, 11)
+
+
+def test_a_withdrawn_agent_can_be_granted_nothing(registry):
+    first = card(version="1.0.0")
+    registry.publish(first)
+    registry.publish(card(version="2.0.0"))
+    assert [c.version for c in registry.withdraw("buyer")] == ["1.0.0", "2.0.0"]
+    with pytest.raises(ExceedsCard, match="not approved"):
+        registry.check_grant(first.identity, first.capabilities[:1], 1)
+    with pytest.raises(UnknownAgent):
+        registry.withdraw("nobody")
+
+
+def test_cards_survive_a_restart_and_the_seed_does_not_come_back(tmp_path, monkeypatch):
+    """A card the operator withdrew must not be republished by the next start."""
+    monkeypatch.setenv("POCKETCHANGE_STORE", f"sqlite:{tmp_path / 'gateway.db'}")
+    first = running.State()
+    first.registry.withdraw("procurement-shopper")
+    again = running.State()
+    assert not again.registry.get("procurement-shopper").approved
+    assert len(again.registry) == len(first.registry)
+
+
+def test_only_the_operator_withdraws_an_agent(client):
+    bare = TestClient(gateway.app)
+    assert bare.post("/agents/procurement-broker/withdraw").status_code == 401
+    assert client.post("/agents/procurement-broker/withdraw").status_code == 200
+    assert client.get("/agents/procurement-broker").json()["approved"] is False
+    assert client.post("/agents/nobody/withdraw").status_code == 404
 
 
 def test_unknown_agent(registry):

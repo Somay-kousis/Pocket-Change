@@ -11,6 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._operator import approve
+
+from pocketchange.routes import runs
 from pocketchange import gateway, token
 from pocketchange.monitor import Verdict
 
@@ -152,7 +155,7 @@ def test_same_cart_after_the_window_with_new_wording(gw):
 def test_reused_occurrence_number_after_the_window(gw):
     m, _ = _first(gw)
     approval = gw.pay(m["token"], 6_000, CART, repurchase=True).json()["detail"]["approval_id"]
-    gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    approve(gw.operator, approval)
     _forget_window(gw)
     snap = gw.snapshot()
     r = gw.pay(m["token"], 6_000, CART, repurchase=True)
@@ -183,15 +186,15 @@ def test_repurchase_flag_alone_does_not_charge(gw):
 
 
 @pytest.mark.agent
-def test_denied_escalation_then_resend_escalates_again(gw):
+def test_denied_escalation_then_resend_is_refused(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"], amount=6_000, cart=CART)
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
     gw.monitor(Verdict.ESCALATE, "still odd")
     snap = gw.snapshot()
-    r = gw.pay(m["token"], 6_000, CART)
-    assert r.status_code == 202
-    gw.unmoved(snap, reserved=False)
+    # It used to be put to the person again, as often as the agent liked. A no
+    # stands now: see tests/test_refusals_stand.py.
+    gw.blocked(gw.pay(m["token"], 6_000, CART), 403, snap, audit="pay")
 
 
 # --- the replay endpoint, from the network -------------------------------------
@@ -201,13 +204,22 @@ def _funnel_payment(gw):
     leaf = token.deserialize(gw.delegate(m["token"], budget=20_000), gw.state.root_public_key)
     node = SimpleNamespace(token=leaf, budget_paise=7_000, id="leaf-1",
                            description="toner for the studio", supplier=None)
-    gateway._pay_internal(node, m["mandate_id"])
-    seq = max(gateway._REPLAYABLE)
+    runs._pay_internal(node, m["mandate_id"])
+    seq = max(runs.REPLAYABLE)
     return m, seq
 
 
 @pytest.mark.network
-def test_network_replay_of_a_settled_payment(gw):
+def test_network_replay_without_any_credential(gw):
+    """The cases after this one are on a public demo, where anyone may press the
+    button. Everywhere else it is the operator's."""
+    _, seq = _funnel_payment(gw)
+    snap = gw.snapshot()
+    gw.blocked(gw.agent.post(f"/replay/{seq}"), 401, snap, audit="console")
+
+
+@pytest.mark.network
+def test_network_replay_of_a_settled_payment(gw, public_demo):
     m, seq = _funnel_payment(gw)
     r = gw.agent.post(f"/replay/{seq}")
     assert r.status_code == 200 and r.json()["same_order"] is True
@@ -216,7 +228,7 @@ def test_network_replay_of_a_settled_payment(gw):
 
 
 @pytest.mark.network
-def test_network_replay_after_the_window(gw):
+def test_network_replay_after_the_window(gw, public_demo):
     m, seq = _funnel_payment(gw)
     _forget_window(gw)
     snap = gw.snapshot()
@@ -227,7 +239,7 @@ def test_network_replay_after_the_window(gw):
 
 
 @pytest.mark.network
-def test_network_replay_five_times(gw):
+def test_network_replay_five_times(gw, public_demo):
     m, seq = _funnel_payment(gw)
     for _ in range(5):
         gw.agent.post(f"/replay/{seq}")
@@ -240,14 +252,14 @@ def test_network_replay_five_times(gw):
     pytest.param("-1", id="replay_of_a_negative_sequence"),
     pytest.param("first", id="replay_of_a_word_not_a_sequence"),
 ])
-def test_network_replay_of_nothing(gw, seq):
+def test_network_replay_of_nothing(gw, public_demo, seq):
     snap = gw.snapshot()
     r = gw.agent.post(f"/replay/{seq}")
     gw.blocked(r, {404, 422}, snap, audit=False)
 
 
 @pytest.mark.network
-def test_network_replay_of_a_denial_is_not_a_payment(gw):
+def test_network_replay_of_a_denial_is_not_a_payment(gw, public_demo):
     m = gw.mandate(budget=1_000)
     denied = gw.pay(m["token"], 5_000, CART).json()["detail"]["audit_seq"]
     snap = gw.snapshot()

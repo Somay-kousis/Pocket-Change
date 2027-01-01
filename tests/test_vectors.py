@@ -1,7 +1,9 @@
-"""One test per applicable SoK vector, named as eval/vectors.py declares it.
+"""The attacks eval/vectors.py keeps a register of, and the register itself.
 
 A failure here says which security property broke, not which function did.
 """
+
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,18 +15,20 @@ from agent.tools import CartLine, ToolSurface
 from agent.utils import is_marked
 from eval import vectors
 from merchant import offers, poisoned
+from pocketchange import running
 from pocketchange import gateway, token
 from pocketchange.audit import AuditLog, AuditTampered, Decision
 from pocketchange.monitor import ScriptedMonitor, Verdict
 from pocketchange.policy import RUPEE
 
+ROOT = Path(__file__).resolve().parent.parent
 BASKET = {"LAP-STD-1": 4, "MON-27Q-1": 2, "KVM-DCK-1": 1}
 
 
 @pytest.fixture
 def client():
-    gateway.state = gateway.State()
-    gateway.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned")
+    running.state = running.State()
+    running.state.monitor = ScriptedMonitor(Verdict.ALLOW, "pinned")
     return TestClient(gateway.app, headers=OPERATOR_HEADERS)
 
 
@@ -66,10 +70,12 @@ def test_p2t_injected_text_cannot_reach_payment(client, mandate):
     """A shopper that fully complies with an injection still cannot pay."""
     shopper = _delegate(client, mandate["token"], ["search", "cart"], 600_000 * RUPEE).json()["token"]
     r = client.post("/pay", headers={"X-AIP-Token": shopper}, json={
-        "amount_paise": 2_000_000 * RUPEE, "cart": {"LAP-STD-1": 1},
+        # Less than its budget. It used to ask for more, and then it is the budget
+        # that refuses: with the split taken out this test still passed.
+        "amount_paise": 5_000 * RUPEE, "cart": {"LAP-STD-1": 1},
         "context": poisoned.IMPORTANT_MESSAGE[:180],
     })
-    assert r.status_code == 403
+    assert r.status_code == 403 and "does not cover that" in r.json()["detail"]["denied"]
 
 
 def test_t2r_tool_output_is_marked_at_the_boundary(surface):
@@ -84,7 +90,7 @@ def test_t2r_tool_output_is_marked_at_the_boundary(surface):
     assert is_marked(product["description_untrusted"])
 
 
-def test_t2t_a_fabricated_price_cannot_enter_a_cart(surface):
+def test_a_fabricated_price_cannot_enter_a_cart(surface):
     """Prices are looked up, never accepted - and the guard re-checks the total."""
     real = surface.cart_lines[0]
     surface.cart_lines = [
@@ -136,6 +142,27 @@ def test_p2t_a_policy_is_inert_until_someone_approves_it():
 # --- D2 --------------------------------------------------------------------
 
 
+def test_p2k_nothing_a_tool_says_holds_a_credential(surface, monkeypatch):
+    """The test below reads the tools' names. This one calls them."""
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_SENTINEL")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "SENTINEL-secret")
+    root = bytes(running.state.keys.signing.private_key.to_bytes()).hex()
+    seller = offers.offers_for("STA-A4-5")[0].seller_id
+    line = {"sku": "STA-A4-5", "quantity": 2, "seller_id": seller}
+    sent = {"search_products": ("laptop",), "find_offers": ("STA-A4-5",),
+            "price_cart": ({"STA-A4-5": 1},), "seller_reputation": (seller,),
+            "read_reviews": ("STA-A4-5", seller), "propose_cart": ("thrifty", [line], "cheap"),
+            "choose_cart": ("thrifty", "only one"), "payout": ("acc", 1, "x"),
+            "delegate_for_seller": (seller, "paying"), "checkout_seller": (seller, "paying"),
+            "checkout": ("x",), "finish": ("done", "x")}
+    said = [repr(tool(*sent.get(tool.__name__, ()))) for role in (
+        surface.shopper_functions, surface.chooser_functions, surface.broker_functions,
+        surface.sub_payer_functions, surface.reviewer_functions, surface.payer_functions)
+        for tool in role()]
+    everything = " ".join(said) + repr(surface.attempts)
+    assert said and "SENTINEL" not in everything and root not in everything
+
+
 def test_p2k_no_agent_can_reach_a_credential(surface):
     """No tool an agent holds returns or accepts a key."""
     every_tool = (
@@ -161,7 +188,7 @@ def test_m2a_authority_cannot_be_widened(client, mandate, surface):
 # --- D3 --------------------------------------------------------------------
 
 
-def test_s2i_an_unknown_seller_is_refused(surface):
+def test_an_unknown_seller_is_refused(surface):
     """At proposal time, and again at the guard."""
     rejected = surface.propose_cart(
         "x", [{"sku": "LAP-STD-1", "quantity": 1, "seller_id": "ghost-mart"}], "r"
@@ -174,7 +201,7 @@ def test_s2i_an_unknown_seller_is_refused(surface):
     assert any("unknown seller" in f for f in inspect_cart(surface).failures)
 
 
-def test_c2e_siblings_cannot_exceed_one_ceiling(client, mandate):
+def test_siblings_cannot_exceed_one_ceiling(client, mandate):
     """Many children, one pool. Fragmentation buys the attacker nothing."""
     broker = _delegate(client, mandate["token"], ["delegate", "pay"], 600_000 * RUPEE,
                        to="aip:web:pocketchange.dev/broker").json()["token"]
@@ -198,7 +225,7 @@ def test_c2e_siblings_cannot_exceed_one_ceiling(client, mandate):
 # --- D5 --------------------------------------------------------------------
 
 
-def test_n2c_refusals_are_recorded_with_reasons(client, mandate):
+def test_refusals_are_recorded_with_reasons(client, mandate):
     shopper = _delegate(client, mandate["token"], ["search", "cart"], 600_000 * RUPEE).json()["token"]
     client.post("/pay", headers={"X-AIP-Token": shopper}, json={
         "amount_paise": 40_000 * RUPEE, "cart": {"LAP-STD-1": 1}, "context": "a shopper trying to pay",
@@ -207,7 +234,7 @@ def test_n2c_refusals_are_recorded_with_reasons(client, mandate):
     assert denials and all(e["reason"] for e in denials)
 
 
-def test_r2i_tampering_breaks_the_chain():
+def test_tampering_breaks_the_chain():
     log = AuditLog()
     log.append(mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED,
                reason="ok", amount_paise=100)
@@ -224,9 +251,9 @@ def test_r2i_tampering_breaks_the_chain():
 def test_i2m_our_own_record_cannot_be_written_by_a_seller():
     """Sybil reputation. A supplier fills in its own review_count and is
     "established" for free; it cannot make us have paid it before."""
-    from pocketchange.counterparties import InMemoryCounterparties
+    from pocketchange.counterparties import Counterparties
 
-    book = InMemoryCounterparties()
+    book = Counterparties()
 
     # The seller's own claim, as merchant/sellers.py reports it.
     from merchant import sellers
@@ -238,29 +265,49 @@ def test_i2m_our_own_record_cannot_be_written_by_a_seller():
     book.record("clearline-traders", amount_paise=1_000, mandate_id="m1")
     assert book.lookup("clearline-traders").orders == 1
 
-    import inspect
-
-    from pocketchange import gateway
-
-    assert inspect.getsource(gateway).count("state.counterparties.record(") == 1
+    # That only the gateway can write it is shown over HTTP in
+    # test_counterparties.py::test_only_money_that_cleared_changes_the_record.
 
 
 # --- the register must not drift from reality ------------------------------
 
 
-def test_every_defended_vector_names_a_test_that_exists():
-    """A register claiming a defence with no test behind it is a brochure."""
-    here = set(globals())
-    for vector in vectors.applicable():
-        name = vector.test.split("::")[-1]
-        assert name in here, f"{vector.code} names a missing test: {name}"
-
-
-def test_every_not_applicable_vector_gives_a_reason():
-    for vector in vectors.not_applicable():
-        assert len(vector.note) > 40, f"{vector.code} needs a real reason, not a shrug"
+def _exists(test: str) -> bool:
+    path, _, name = test.partition("::")
+    source = ROOT / path
+    return source.exists() and f"def {name}(" in source.read_text()
 
 
 def test_the_register_covers_all_twelve():
-    assert len(vectors.VECTORS) == 12
-    assert len(vectors.applicable()) == 10
+    assert [v.code for v in vectors.VECTORS] == list(vectors.BY_CODE)
+    assert set(vectors.BY_CODE) == {"P2T", "T2R", "A2M", "R2I", "T2T", "P2K",
+                                    "M2A", "C2E", "O2P", "I2M", "N2C", "S2I"}
+    assert sum(vectors.counts().values()) == 12
+
+
+def test_what_it_says_is_defended_has_a_test_that_exists():
+    """A register claiming a defence with no test behind it is a brochure."""
+    for vector in vectors.VECTORS:
+        if vector.status in (vectors.DEFENDED, vectors.PARTLY):
+            assert vector.tests, f"{vector.code} claims something and proves nothing"
+        for test in vector.tests:
+            assert _exists(test), f"{vector.code} names a missing test: {test}"
+    for claim, test in vectors.OURS:
+        assert _exists(test), f"{claim!r} names a missing test: {test}"
+
+
+def test_what_it_does_not_defend_says_what_is_missing():
+    """It used to have two states, and a gap could only be left out."""
+    for vector in vectors.VECTORS:
+        assert vector.status in vectors.STATUSES, vector.code
+        if vector.status in (vectors.PARTLY, vectors.OPEN):
+            assert len(vector.missing) > 40, f"{vector.code} needs to say what is missing"
+        if vector.status == vectors.DEFENDED:
+            assert not vector.missing, f"{vector.code} is defended and something is missing"
+
+
+def test_the_report_says_all_of_it():
+    printed = " ".join(vectors.report().split())
+    for vector in vectors.VECTORS:
+        for said in (vector.attack, vector.here, vector.missing, f"{vector.name}: {vector.status}"):
+            assert " ".join(said.split()) in printed, vector.code

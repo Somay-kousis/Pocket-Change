@@ -20,11 +20,13 @@ the suite says so instead of quietly passing.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from pocketchange import running
 from pocketchange import gateway
 from pocketchange.audit import Decision
 from pocketchange.monitor import ScriptedMonitor, Verdict
@@ -41,10 +43,6 @@ REGISTER = "test_register.py"
 # README limitations, quoted, for xfail reasons. One place, so the wording in
 # the corpus cannot drift from the wording in the README.
 LIMIT_DEMO_GATE = "README Limitations: The demo gate is not authentication."
-LIMIT_MISATTRIBUTION = ("README Limitations: The counterparty identity is agent-supplied "
-                        "and therefore misattributable.")
-LIMIT_FAILS_OPEN = "README Limitations: The monitor fails open."
-LIMIT_NO_REVOCATION = "README Limitations: No revocation."
 LIMIT_POLICY_SEPARATION = ("README Limitations: Branch separation is policy, not "
                            "cryptography.")
 
@@ -120,11 +118,11 @@ class Snapshot:
 class Gateway:
     """A fresh gateway, an agent with no operator credential, and an operator."""
 
-    state: gateway.State = field(default=None)  # type: ignore[assignment]
+    state: running.State = field(default=None)  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
-        gateway.state = gateway.State()
-        self.state = gateway.state
+        running.state = running.State()
+        self.state = running.state
         # raise_server_exceptions=False: a 500 must arrive as a response the
         # assertion can name, not as an exception that reads like a test bug.
         self.agent = TestClient(gateway.app, raise_server_exceptions=False)
@@ -166,12 +164,17 @@ class Gateway:
                 "context": context, **extra}
         return self.agent.post("/pay", headers=headers, json=body)
 
-    def escalate(self, tok: str, amount: int = 5_000, cart=None) -> str:
+    def escalate(self, tok: str, amount: int = 5_000, cart=None, **extra) -> str:
         """Get one payment held for a person; returns the approval id."""
         self.monitor(Verdict.ESCALATE, "forty reams is not a studio's monthly use")
-        r = self.pay(tok, amount, cart or {"STA-A4-5": 40})
+        r = self.pay(tok, amount, cart or {"STA-A4-5": 40}, **extra)
         assert r.status_code == 202, r.text
         return r.json()["detail"]["approval_id"]
+
+    def let_expire(self, approval_id: str) -> None:
+        """Move one approval's deadline into the past, where it is stored."""
+        past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        self.state.records.update("approvals", approval_id, lambda row: {**row, "expires_at": past})
 
     # --- the money -----------------------------------------------------------
 
@@ -225,3 +228,11 @@ class Gateway:
 @pytest.fixture
 def gw() -> Gateway:
     return Gateway()
+
+
+@pytest.fixture
+def public_demo(gw, monkeypatch):
+    """A public demo. Its token ships inside the page, so the attacker has it too."""
+    monkeypatch.setattr(running, "DEMO_TOKEN", "printed-in-the-page")
+    monkeypatch.setattr(running, "PUBLIC_DEMO", True)
+    gw.agent.headers["X-Demo-Token"] = gw.operator.headers["X-Demo-Token"] = "printed-in-the-page"

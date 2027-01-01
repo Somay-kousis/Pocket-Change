@@ -21,7 +21,9 @@ not *when* to ask.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
+from typing import Iterable
 
 from pydantic import BaseModel, Field
 
@@ -49,8 +51,14 @@ COMPANY = "Meridian Industries"
 # So the model proposes levels and code decides whether they are sane, exactly
 # as the planner proposes lines and fit_to_budget decides what survives.
 
-# A single top-up of more than this is a stockpile, not replenishment.
+# A single top-up of more than this is a stockpile, not replenishment. An empty shelf
+# takes the whole target, so that is what is held against it: a reorder point of 40
+# under a target of 64 passed as 24, and bought 62.
 MAX_TOPUP = 24
+
+# How far today's price may be above the one a person approved. Nobody reads the price
+# of an order that runs by itself, so somebody has to when it has moved.
+MAX_PRICE_RISE_PERCENT = 10
 
 # A single line's full top-up may not exceed one period's budget. Deliberately
 # loose: per-tick affordability is already enforced at tick time against
@@ -89,6 +97,11 @@ def bound_rules(
     line_ceiling = int(budget_paise * MAX_LINE_SHARE)
 
     for line in lines:
+        if any(rule.sku == line.sku for rule in kept):
+            # Each rule buys on its own, so twice in the list is twice the limit.
+            rejected.append(Rejection(line.sku, "listed twice"))
+            continue
+
         if line.sku not in catalog.BY_SKU:
             rejected.append(Rejection(line.sku, "not in the catalogue"))
             continue
@@ -116,6 +129,12 @@ def bound_rules(
             ))
             continue
 
+        if line.target_level > MAX_TOPUP:
+            rejected.append(Rejection(
+                line.sku, f"an empty shelf would take {line.target_level} at once, "
+                          f"limit is {MAX_TOPUP}"))
+            continue
+
         worst_case = product.price_paise * line.target_level
         if worst_case > line_ceiling:
             rejected.append(Rejection(
@@ -126,9 +145,24 @@ def bound_rules(
             continue
 
         kept.append(ReorderRule(sku=line.sku, reorder_point=line.reorder_point,
-                                target_level=line.target_level))
+                                target_level=line.target_level,
+                                price_paise=product.price_paise))
 
     return tuple(kept), tuple(rejected)
+
+
+def without_covered(order: StandingOrder, others: Iterable[StandingOrder]) -> StandingOrder:
+    """Leave out what another policy already keeps in stock.
+
+    Two policies look at the same shelf and neither knows what the other bought.
+    """
+    covered = {rule.sku: other.id for other in others for rule in other.rules}
+    twice = [rule.sku for rule in order.rules if rule.sku in covered]
+    notes = tuple(f"rejected {sku}: {covered[sku]} already covers it" for sku in twice)
+    rules = tuple(rule for rule in order.rules if rule.sku not in covered)
+    if not rules:
+        raise ValueError(f"no usable reorder rules: {'; '.join(notes)}")
+    return replace(order, rules=rules, notes=order.notes + notes)
 
 
 class PolicyLine(BaseModel):
@@ -207,6 +241,15 @@ def establish(
     return order
 
 
+def _dearer(today_paise: int, approved_paise: int | None) -> bool:
+    return (approved_paise is not None
+            and today_paise * 100 > approved_paise * (100 + MAX_PRICE_RISE_PERCENT))
+
+
+def _rupees(paise: int) -> str:
+    return f"Rs {paise // 100:,}.{paise % 100:02}"
+
+
 def tick(order: StandingOrder, levels: tuple[stock.StockLevel, ...] | None = None) -> TickResult:
     """Decide what to buy right now. Pure arithmetic, no model.
 
@@ -214,26 +257,47 @@ def tick(order: StandingOrder, levels: tuple[stock.StockLevel, ...] | None = Non
     outcome and the one an unattended agent must get right. A standing order
     that finds something to buy every time it runs is not a policy, it is a
     leak.
+
+    What it was told to buy last time counts as on the shelf until it has had time to
+    arrive, if whoever bought it told `record_check` what it was. Everything that needs
+    a person is in the reason at once, not one thing per tick.
     """
     if not order.approved:
         return TickResult(order.id, (), 0, order.remaining_paise, False,
                           "this policy has not been approved by anyone yet")
 
-    on_hand = {level.sku: level for level in (levels or stock.levels())}
+    if not order.active:
+        return TickResult(order.id, (), 0, order.remaining_paise, False,
+                          "this policy was stopped")
+
+    order = order.this_period()
+    on_hand = {level.sku: level for level in (stock.levels() if levels is None else levels)}
+    coming: Counter[str] = Counter()
+    for ordered in order.on_the_way():
+        coming[ordered.sku] += ordered.quantity
     due: list[dict] = []
+    holds: list[str] = []
     total = 0
 
     for rule in order.rules:
         level = on_hand.get(rule.sku)
-        if level is None or level.on_hand > rule.reorder_point:
+        if level is None or level.on_hand + coming[rule.sku] > rule.reorder_point:
             continue
-        quantity = rule.target_level - level.on_hand
+        quantity = rule.target_level - level.on_hand - coming[rule.sku]
         if quantity <= 0:
             continue
-        cost = catalog.get(rule.sku).price_paise * quantity
+        price = catalog.get(rule.sku).price_paise
+        cost = price * quantity
         due.append({"sku": rule.sku, "quantity": quantity, "cost_paise": cost,
-                    "on_hand": level.on_hand, "reorder_point": rule.reorder_point})
+                    "on_hand": level.on_hand, "on_the_way": coming[rule.sku],
+                    "reorder_point": rule.reorder_point})
         total += cost
+        if quantity > MAX_TOPUP:
+            holds.append(f"{quantity} of {rule.sku} at one time needs a person, "
+                         f"the limit is {MAX_TOPUP}")
+        if _dearer(price, rule.price_paise):
+            holds.append(f"{rule.sku} costs {_rupees(price)} now and was approved at "
+                         f"{_rupees(rule.price_paise)}, so this needs a person")
 
     if not due:
         return TickResult(order.id, (), 0, order.remaining_paise, True,
@@ -243,10 +307,7 @@ def tick(order: StandingOrder, levels: tuple[stock.StockLevel, ...] | None = Non
         # Partial spending is not obviously right and is not the agent's call:
         # a person set a period budget, and quietly buying some of the list
         # would be a decision nobody authorised.
-        return TickResult(
-            order.id, tuple(due), total, order.remaining_paise, False,
-            f"needs {total}p, only {order.remaining_paise}p left this {order.period}",
-        )
+        holds.append(f"needs {total}p, only {order.remaining_paise}p left this {order.period}")
 
     # Even an approved policy is triaged on what it is about to buy. A tick that
     # has grown large - prices moved, several lines came due together - should
@@ -257,10 +318,11 @@ def tick(order: StandingOrder, levels: tuple[stock.StockLevel, ...] | None = Non
         supplier_ids=(), ask_model=False,
     )
     if decision.policy.human_approval:
-        return TickResult(
-            order.id, tuple(due), total, order.remaining_paise, False,
-            f"{decision.tier.value} tier: a tick this size needs a person",
-        )
+        holds.append(f"{decision.tier.value} tier: a tick this size needs a person")
+
+    if holds:
+        return TickResult(order.id, tuple(due), total, order.remaining_paise, False,
+                          "; ".join(holds))
 
     return TickResult(order.id, tuple(due), total, order.remaining_paise, True,
                       f"{len(due)} line(s) below reorder point")

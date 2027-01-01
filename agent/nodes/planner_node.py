@@ -59,6 +59,13 @@ class Plan(BaseModel):
 planner_chain = StructuredChain(system=PLANNER_PROMPT, schema=Plan)
 
 
+def smaller_budget(said: int | None, given: int | None) -> int | None:
+    """What may be spent, when the text of a request names one budget and whoever sent
+    it gave another. The text can come from anywhere, so it can only make it less."""
+    stated = [said] if said and said > 0 else []
+    return min(stated + ([given] if given is not None else []), default=None)
+
+
 @dataclass(frozen=True)
 class Requisition:
     """A plan, cut to fit, with what was dropped recorded."""
@@ -202,7 +209,7 @@ def planner_node(state: dict) -> dict:
         return {}
 
     commands = state.get("commands") or {}
-    budget = commands.get("budget_paise") or state.get("budget_paise")
+    budget = smaller_budget(commands.get("budget_paise"), state.get("budget_paise"))
     if not budget:
         # No stated cap and none inherited. Planning against an unknown budget
         # would be inventing permission to spend.

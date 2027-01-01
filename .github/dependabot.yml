@@ -1,0 +1,35 @@
+# Everything here is pinned, so somebody has to move it. A new version waits a week
+# first: most stolen releases are found and pulled by then. Security fixes do not wait.
+version: 2
+updates:
+  # Only uv.lock. The ranges in pyproject.toml are what was tried, and the two versions it
+  # holds back need a change to the code. A pull request from here stays red until somebody
+  # has written requirements.txt again, which Dependabot cannot do: see CONTRIBUTING.md.
+  - package-ecosystem: uv
+    directory: /
+    versioning-strategy: lockfile-only
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

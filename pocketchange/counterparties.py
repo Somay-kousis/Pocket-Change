@@ -27,15 +27,32 @@ Be precise about what is and is not trusted:
 So this does not answer "is this supplier honest". It answers "have we, in fact,
 dealt with whoever this payment says it is dealing with" - which is exactly the
 question the review-count signal cannot be trusted to answer.
+
+And be careful what counts against somebody. This used to note every payment the
+gateway refused as a mark against the supplier it named. Those refusals are about
+the agent: over budget, expired, out of scope. So any agent with a real token
+could ruin a supplier's record by naming it in a payment it knew would fail. What
+counts now is what a supplier or a person did: their page addressed our agent, or
+somebody looked and said no.
+
+Mandates and pages are told apart by the last 200 short ids of each, because keeping
+every id made the record of a busy supplier grow for ever. The price is that the two
+counts can be too high: a mandate or a page that comes back after 200 others is
+counted again. Orders and totals are exact.
 """
 
 from __future__ import annotations
 
-import os
-import threading
-from dataclasses import dataclass, replace
+import hashlib
+import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Any, Protocol
+
+from merchant import sellers
+
+from .policy import canonical_name
+from .records import MemoryRecords, Records
 
 
 @dataclass(frozen=True)
@@ -47,7 +64,7 @@ class Counterparty:
     last_paid: datetime
     orders: int
     total_paise: int
-    mandates: int          # distinct mandates that have paid them
+    mandates: int          # distinct mandates that have paid them, see KEPT_IDS
 
     # --- how it went ---------------------------------------------------------
     #
@@ -57,14 +74,14 @@ class Counterparty:
     # history at all, and a summary that reports only the forty reproduces the
     # sybil problem one level up - the thing this module exists to fix.
     escalated: int = 0     # the monitor stopped a payment to them for a person
-    refused: int = 0       # the gateway denied a payment naming them
+    released: int = 0      # how many of those a person then approved. not trouble
     vetoed: int = 0        # a HUMAN looked and said no. the strongest signal here
     injections: int = 0    # pages attributed to them carried instruction-shaped text
 
     @property
     def trouble(self) -> int:
         """Everything that went wrong, however it went wrong."""
-        return self.escalated + self.refused + self.vetoed + self.injections
+        return self.escalated + self.vetoed + self.injections
 
     @property
     def only_once(self) -> bool:
@@ -87,7 +104,7 @@ class Counterparty:
             "mandates": self.mandates,
             "only_once": self.only_once,
             "escalated": self.escalated,
-            "refused": self.refused,
+            "released": self.released,
             "vetoed": self.vetoed,
             "injections": self.injections,
             "trouble": self.trouble,
@@ -112,7 +129,9 @@ class Counterparty:
         elif self.orders == 1:
             settled = f"paid once before, {rupees}"
         else:
-            settled = f"paid {self.orders} times{span}, {rupees} in total"
+            # Thirty-four orders from one mandate are one agent's doing.
+            settled = (f"paid {self.orders} times{span}, {rupees} in total, "
+                       f"under {self.mandates} mandate{'' if self.mandates == 1 else 's'}")
 
         if not self.trouble:
             return settled
@@ -123,9 +142,8 @@ class Counterparty:
         if self.injections:
             bad.append(f"{self.injections} page(s) from them carried injected instructions")
         if self.escalated:
-            bad.append(f"{self.escalated} held for review")
-        if self.refused:
-            bad.append(f"{self.refused} refused by the gateway")
+            bad.append(f"{self.escalated} held for review" + (
+                f" ({self.released} of those then approved by a person)" if self.released else ""))
         return f"CONCERNS: {'; '.join(bad)} - and {settled}"
 
 
@@ -133,197 +151,133 @@ UNKNOWN = "not stated"
 NEW = "never paid before"
 
 
-# What can go wrong, and be remembered.
+# What can be remembered, apart from a payment.
 ESCALATED = "escalated"   # the monitor stopped a payment for a person
-REFUSED = "refused"       # the gateway denied a payment naming them
 VETOED = "vetoed"         # a person looked and said no
 INJECTION = "injections"  # a page attributed to them carried instructions
-FLAGS = (ESCALATED, REFUSED, VETOED, INJECTION)
+RELEASED = "released"     # a person approved a payment that was stopped that way
+FLAGS = (ESCALATED, VETOED, INJECTION, RELEASED)
+
+KEPT_IDS = 200
+
+
+def _note_id(ids: list[str], name: str) -> tuple[list[str], bool]:
+    """The ids with this one added last, and whether it was new."""
+    short = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return [*(i for i in ids if i != short), short][-KEPT_IDS:], short not in ids
+
+
+_ONLY_A_HOST = re.compile(r"(?:https?://)?(?:www\.)?([^/?#@:\\]+)/?")
+
+
+def party(name: str) -> str:
+    """One key for one party. A supplier of ours named by its host is that supplier.
+
+    By its host and nothing more. The agent writes this name, so "evil@apex.example"
+    and "apex.example/pay/evil" are somebody else. Read as a page they are apex's, and
+    that lent a stranger the good record of a supplier, or his bad one to them.
+    """
+    key = canonical_name(name)
+    host = _ONLY_A_HOST.fullmatch(key)
+    seller = sellers.BY_HOST.get(host[1]) if host else None
+    return seller.id if seller else key
 
 
 class CounterpartyBook(Protocol):
     def record(self, counterparty: str, *, amount_paise: int, mandate_id: str) -> Counterparty: ...
-    def flag(self, counterparty: str, kind: str) -> Counterparty: ...
+    def flag(self, counterparty: str, kind: str, *, page: str = "") -> Counterparty: ...
     def lookup(self, counterparty: str) -> Counterparty | None: ...
     def all(self) -> list[Counterparty]: ...
 
 
-class InMemoryCounterparties:
-    """Process-local. Loses history on restart, which is honest about what it is."""
+class Counterparties:
+    """The book, on the record store. As durable as the store it is given."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._rows: dict[str, Counterparty] = {}
-        self._mandates: dict[str, set[str]] = {}
+    KIND = "counterparties"
+
+    def __init__(self, records: Records | None = None) -> None:
+        self._records = records if records is not None else MemoryRecords()
 
     def record(self, counterparty: str, *, amount_paise: int, mandate_id: str) -> Counterparty:
-        key = counterparty.strip()
-        if not key:
-            raise ValueError("a counterparty needs an identifier to be remembered")
-        now = datetime.now(timezone.utc)
-        with self._lock:
-            seen = self._mandates.setdefault(key, set())
-            seen.add(mandate_id)
-            prior = self._rows.get(key)
-            # replace(), not a fresh construction: building a new Counterparty
-            # here silently dropped every flag, so a party we had refused or
-            # caught injecting became clean again the moment they were paid -
-            # rewarding exactly the behaviour the flags exist to remember.
-            base = prior or Counterparty(key, now, now, 0, 0, 0)
-            row = replace(
-                base,
-                first_paid=prior.first_paid if prior else now,
-                last_paid=now,
-                orders=base.orders + 1,
-                total_paise=base.total_paise + amount_paise,
-                mandates=len(seen),
-            )
-            self._rows[key] = row
-            return row
+        """A payment to them cleared."""
+        def settled(row: dict[str, Any]) -> dict[str, Any]:
+            mandates, new = _note_id(row["mandates"], mandate_id)
+            return {**row,
+                    "first_paid": row["first_paid"] if row["orders"] else row["last_paid"],
+                    "orders": row["orders"] + 1,
+                    "total_paise": row["total_paise"] + amount_paise,
+                    "mandates": mandates, "mandate_count": row["mandate_count"] + new}
 
-    def flag(self, counterparty: str, kind: str) -> Counterparty:
+        return self._change(counterparty, settled, "remembered")
+
+    def flag(self, counterparty: str, kind: str, *, page: str = "") -> Counterparty:
         """Remember that something went wrong with this party.
+
+        With `page`, the same page again is not another mark. Ten lookers that find one
+        page used to read as ten pages.
 
         A flag needs no settled payment behind it - that is the point. A supplier
         whose pages carry injected instructions, or whose payment a person
         refused, has a record with us even though we never paid them, and that
         record is worth more than the absence of one.
         """
-        key = counterparty.strip()
-        if not key:
-            raise ValueError("a counterparty needs an identifier to be flagged")
         if kind not in FLAGS:
             raise ValueError(f"unknown flag {kind!r}; expected one of {FLAGS}")
-        now = datetime.now(timezone.utc)
-        with self._lock:
-            prior = self._rows.get(key)
-            base = prior or Counterparty(key, now, now, 0, 0, 0)
-            row = replace(base, **{kind: getattr(base, kind) + 1})
-            self._rows[key] = row
-            return row
+
+        def flagged(row: dict[str, Any]) -> dict[str, Any]:
+            if not page:
+                return {**row, kind: row[kind] + 1}
+            pages, new = _note_id(row["pages"], page.partition("#")[0])
+            return {**row, "pages": pages, kind: row[kind] + new}
+
+        return self._change(counterparty, flagged, "flagged")
 
     def lookup(self, counterparty: str) -> Counterparty | None:
-        return self._rows.get(counterparty.strip())
+        row = self._records.get(self.KIND, party(counterparty))
+        return _as_counterparty(row) if row else None
 
     def all(self) -> list[Counterparty]:
-        with self._lock:
-            return sorted(self._rows.values(), key=lambda c: -c.orders)
+        return sorted((_as_counterparty(row) for _, row in self._records.all(self.KIND)),
+                      key=lambda c: -c.orders)
+
+    def _change(self, counterparty: str, change, verb: str) -> Counterparty:
+        key = party(counterparty)
+        if not key:
+            raise ValueError(f"a counterparty needs an identifier to be {verb}")
+        at = datetime.now(timezone.utc).isoformat()
+        blank = {"id": counterparty.strip() if key == canonical_name(counterparty) else key,
+                 "first_paid": at, "orders": 0, "total_paise": 0,
+                 "mandates": [], "mandate_count": 0, "pages": [],
+                 "escalated": 0, "released": 0, "vetoed": 0, "injections": 0}
+
+        def update(row: dict[str, Any] | None) -> dict[str, Any]:
+            return change({**blank, **_as_written_now(row or {}), "last_paid": at})
+
+        row = self._records.update(self.KIND, key, update)
+        assert row is not None
+        return _as_counterparty(row)
 
     def __len__(self) -> int:
-        return len(self._rows)
+        return len(self._records.all(self.KIND))
 
 
-class FirestoreCounterparties:
-    """Durable, so the record survives a restart and spans deployments.
-
-    Layout:
-        counterparties/{id}   first_paid, last_paid, orders, total_paise, mandates[]
-
-    A transaction per settlement, matching FirestoreLedger. The list of mandate
-    ids is kept rather than a count so the figure stays correct when the same
-    mandate pays a supplier twice.
-    """
-
-    def __init__(self, project: str | None = None, prefix: str = "counterparties") -> None:
-        from google.cloud import firestore
-
-        self._firestore = firestore
-        self._db = firestore.Client(project=project) if project else firestore.Client()
-        self._prefix = prefix
-
-    def _ref(self, counterparty: str):
-        return self._db.collection(self._prefix).document(counterparty)
-
-    def record(self, counterparty: str, *, amount_paise: int, mandate_id: str) -> Counterparty:
-        key = counterparty.strip()
-        if not key:
-            raise ValueError("a counterparty needs an identifier to be remembered")
-        ref = self._ref(key)
-        now = datetime.now(timezone.utc)
-
-        @self._firestore.transactional
-        def apply(txn):
-            snap = ref.get(transaction=txn)
-            data = snap.to_dict() if snap.exists else {}
-            mandates = set(data.get("mandates", []))
-            mandates.add(mandate_id)
-            row = {
-                "first_paid": data.get("first_paid", now),
-                "last_paid": now,
-                "orders": int(data.get("orders", 0)) + 1,
-                "total_paise": int(data.get("total_paise", 0)) + amount_paise,
-                "mandates": sorted(mandates),
-            }
-            txn.set(ref, row)
-            return row
-
-        row = apply(self._db.transaction())
-        return _row_to_counterparty(key, row)
-
-    def flag(self, counterparty: str, kind: str) -> Counterparty:
-        key = counterparty.strip()
-        if not key:
-            raise ValueError("a counterparty needs an identifier to be flagged")
-        if kind not in FLAGS:
-            raise ValueError(f"unknown flag {kind!r}; expected one of {FLAGS}")
-        ref = self._ref(key)
-        now = datetime.now(timezone.utc)
-
-        @self._firestore.transactional
-        def apply(txn):
-            snap = ref.get(transaction=txn)
-            data = dict(snap.to_dict()) if snap.exists else {}
-            data.setdefault("first_paid", now)
-            data.setdefault("last_paid", now)
-            data[kind] = int(data.get(kind, 0)) + 1
-            txn.set(ref, data)
-            return data
-
-        return _row_to_counterparty(key, apply(self._db.transaction()))
-
-    def lookup(self, counterparty: str) -> Counterparty | None:
-        snap = self._ref(counterparty.strip()).get()
-        if not snap.exists:
-            return None
-        return _row_to_counterparty(counterparty.strip(), snap.to_dict())
-
-    def all(self) -> list[Counterparty]:
-        rows = [_row_to_counterparty(d.id, d.to_dict())
-                for d in self._db.collection(self._prefix).stream()]
-        return sorted(rows, key=lambda c: -c.orders)
+def _as_written_now(row: dict[str, Any]) -> dict[str, Any]:
+    """A record from when it held every mandate id in full, and no count."""
+    if not row or "mandate_count" in row:
+        return row
+    short: list[str] = []
+    for mandate_id in row["mandates"]:
+        short, _ = _note_id(short, mandate_id)
+    return {**row, "mandates": short, "mandate_count": len(row["mandates"])}
 
 
-def _as_datetime(value) -> datetime:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc)
-
-
-def _row_to_counterparty(key: str, row: dict) -> Counterparty:
+def _as_counterparty(row: dict[str, Any]) -> Counterparty:
+    row = _as_written_now(row)
     return Counterparty(
-        id=key,
-        first_paid=_as_datetime(row.get("first_paid")),
-        last_paid=_as_datetime(row.get("last_paid")),
-        orders=int(row.get("orders", 0)),
-        total_paise=int(row.get("total_paise", 0)),
-        mandates=len(row.get("mandates", []) or []),
-        escalated=int(row.get("escalated", 0)),
-        refused=int(row.get("refused", 0)),
-        vetoed=int(row.get("vetoed", 0)),
-        injections=int(row.get("injections", 0)),
+        id=row["id"],
+        first_paid=datetime.fromisoformat(row["first_paid"]),
+        last_paid=datetime.fromisoformat(row["last_paid"]),
+        orders=row["orders"], total_paise=row["total_paise"], mandates=row["mandate_count"],
+        escalated=row["escalated"], vetoed=row["vetoed"], injections=row["injections"],
+        released=row.get("released", 0),
     )
-
-
-def from_env() -> CounterpartyBook:
-    """Firestore when a project is configured, in-memory otherwise.
-
-    Same degradation as the ledger: local work and tests must never need cloud
-    credentials, and an unreachable Firestore must not stop a payment.
-    """
-    project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
-    if not project:
-        return InMemoryCounterparties()
-    try:
-        return FirestoreCounterparties(project=project)
-    except Exception:  # noqa: BLE001
-        return InMemoryCounterparties()

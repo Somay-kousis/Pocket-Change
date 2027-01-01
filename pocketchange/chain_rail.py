@@ -1,4 +1,6 @@
-"""Settlement on a chain, as one more PaymentRail.
+"""Settlement on a chain: an example of another PaymentRail.
+
+The gateway does not use it. It shows what one has to have.
 
 The whole point of putting `PaymentRail` behind a Protocol is that the layer
 above it - tokens, bounds, the funnel, the monitor, the audit - does not care
@@ -29,8 +31,6 @@ different clothes, so it is refused in the same place and for the same reason.
 from __future__ import annotations
 
 import hashlib
-import os
-from typing import Any
 
 from .razorpay_client import Order, PaymentError
 
@@ -100,6 +100,8 @@ class ChainRail:
         # see what the number meant.
         self.paise_per_unit = paise_per_unit
 
+    is_simulated = True             # it builds the transfer and nobody sends it
+
     @property
     def is_test_mode(self) -> bool:
         """Always. The constructor refuses every chain for which it is not."""
@@ -112,8 +114,7 @@ class ChainRail:
         the amount the ledger reserved. The remainder is lost to rounding, which
         is the correct direction for it to be lost in.
         """
-        units = amount_paise / self.paise_per_unit
-        return int(units * (10 ** self.decimals))
+        return amount_paise * 10 ** self.decimals // self.paise_per_unit
 
     def create_order(
         self, *, amount_paise: int, receipt: str, notes: dict[str, str]
@@ -159,18 +160,6 @@ class ChainRail:
             raw=intent,
         )
 
-
-def from_env() -> ChainRail | None:
-    """A chain rail if one is configured, otherwise None.
-
-    Returns None rather than raising so `gateway.State` can keep Razorpay as the
-    default and treat the chain as opt-in. A deployment that has never heard of
-    this module behaves exactly as it did.
-    """
-    if not os.getenv("POCKETCHANGE_CHAIN_ID"):
+    def find_order(self, receipt: str) -> Order | None:
+        """None, always. Nothing was ever sent, so nothing can be out there."""
         return None
-    return ChainRail(
-        chain_id=int(os.environ["POCKETCHANGE_CHAIN_ID"]),
-        token_address=os.getenv("POCKETCHANGE_CHAIN_TOKEN", ""),
-        payer=os.getenv("POCKETCHANGE_CHAIN_PAYER", ""),
-    )

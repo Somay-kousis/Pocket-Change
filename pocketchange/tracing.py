@@ -7,10 +7,8 @@ causes confusion later:
                and can refuse them.
   this module  developer observability. It watches, records, and changes nothing.
 
-Langfuse rather than LangSmith for three reasons, only one of which is technical:
-Langfuse publishes a maintained ADK integration, it is open source so running the
-adversarial harness thousands of times is not metered, and it is the employer
-this project is partly aimed at. On tooling merit alone the two are close.
+Langfuse because it is open source, so running the adversarial harness thousands of
+times is not metered.
 
 The value here is not that LLM calls get traced - ADK does that on its own. It is
 that each span also carries the *security* story: which token, how deep in the
@@ -58,23 +56,6 @@ def is_enabled() -> bool:
     return _client() is not None
 
 
-def instrument_adk() -> bool:
-    """Attach the ADK instrumentor if it is installed.
-
-    ADK already emits OpenTelemetry GenAI semantic conventions, so every tool
-    call and model completion becomes a span without bespoke code.
-    """
-    if not is_enabled():
-        return False
-    try:
-        from openinference.instrumentation.google_adk import GoogleADKInstrumentor
-
-        GoogleADKInstrumentor().instrument()
-        return True
-    except Exception:  # noqa: BLE001
-        return False
-
-
 @contextmanager
 def span(name: str, **attributes: Any) -> Iterator[Any]:
     """A span carrying pocketchange.* attributes.
@@ -120,13 +101,3 @@ def flush() -> None:
             client.flush()
         except Exception:  # noqa: BLE001
             pass
-
-
-def trace_url() -> str | None:
-    client = _client()
-    if client is None:
-        return None
-    try:
-        return client.get_trace_url()
-    except Exception:  # noqa: BLE001
-        return None

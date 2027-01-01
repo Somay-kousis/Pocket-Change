@@ -6,8 +6,9 @@ payment was held could release it itself. Now it needs X-Operator-Token.
 
 import pytest
 
+from pocketchange import running
 from pocketchange.monitor import Verdict
-from tests._operator import OPERATOR_TOKEN
+from tests._operator import OPERATOR_TOKEN, approve
 
 pytestmark = pytest.mark.usefixtures("gw")
 
@@ -112,7 +113,7 @@ def test_approvals_refuse_when_operator_is_not_configured(gw, monkeypatch):
     approval = gw.escalate(m["token"])
     monkeypatch.delenv("POCKETCHANGE_OPERATOR_TOKEN")
     snap = gw.snapshot()
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval, digest="0" * 64)
     gw.blocked(r, 503, snap, audit="approve")
 
 
@@ -132,9 +133,9 @@ def test_blank_configured_operator_token_is_not_a_wildcard(gw, monkeypatch):
 def test_one_approval_cannot_be_approved_twice(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"])
-    assert gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"}).status_code == 200
+    assert approve(gw.operator, approval).status_code == 200
     snap = gw.snapshot()
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval)
     gw.blocked(r, 409, snap, audit=False)
 
 
@@ -144,19 +145,17 @@ def test_denied_approval_cannot_be_flipped_to_approved(gw):
     approval = gw.escalate(m["token"])
     gw.operator.post(f"/approvals/{approval}", json={"decision": "deny"})
     snap = gw.snapshot()
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval)
     gw.blocked(r, 409, snap, audit=False)
 
 
 @pytest.mark.agent
 def test_expired_approval_cannot_be_released_late(gw):
-    from datetime import datetime, timedelta, timezone
-
     m = gw.mandate()
     approval = gw.escalate(m["token"])
-    gw.state.approvals.get(approval).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    gw.let_expire(approval)
     snap = gw.snapshot()
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval)
     gw.blocked(r, 409, snap, audit=False, reserved=False)
     assert gw.state.rail.orders == []
 
@@ -195,7 +194,7 @@ def test_duplicate_while_held_then_approval_charges_once(gw):
     approval = gw.escalate(m["token"], amount=5_000, cart={"STA-A4-5": 40})
     gw.monitor(Verdict.ALLOW)
     gw.pay(m["token"], 5_000, {"STA-A4-5": 40}, context="routine restock")
-    r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
+    r = approve(gw.operator, approval)
     assert r.status_code == 200
     assert len(gw.state.rail.orders) == 1
     assert gw.state.ledger.state(m["mandate_id"]).committed_paise == 5_000
@@ -263,7 +262,7 @@ def test_network_caller_cannot_approve(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"])
     snap = gw.snapshot()
-    r = gw.agent.post(f"/approvals/{approval}", json={"decision": "approve", "by": "somay"})
+    r = approve(gw.agent, approval, by="somay")
     gw.blocked(r, 401, snap, audit="approve")
 
 
@@ -273,7 +272,7 @@ def test_network_caller_with_demo_token_cannot_approve(gw, monkeypatch):
 
     m = gw.mandate()
     approval = gw.escalate(m["token"])
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "public-demo")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "public-demo")
     snap = gw.snapshot()
     r = gw.agent.post(f"/approvals/{approval}", headers={"X-Demo-Token": "public-demo"},
                       json={"decision": "approve"})
@@ -284,7 +283,7 @@ def test_network_caller_with_demo_token_cannot_approve(gw, monkeypatch):
 def test_non_ascii_demo_token_is_refused_not_crashed(gw, monkeypatch):
     from pocketchange import gateway
 
-    monkeypatch.setattr(gateway, "DEMO_TOKEN", "public-demo")
+    monkeypatch.setattr(running, "DEMO_TOKEN", "public-demo")
     snap = gw.snapshot()
     r = gw.agent.post("/pay", headers={"X-Demo-Token": "démo".encode("latin-1")},
                       json={"amount_paise": 1, "cart": {}, "context": "x"})

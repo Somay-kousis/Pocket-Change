@@ -5,24 +5,36 @@ catalogue nobody consults is documentation, so this one is load-bearing: the
 gateway refuses to grant an agent a capability its published card does not
 declare, and refuses a budget above its published ceiling.
 
-That gives a second, independent bound on authority. Attenuation already stops a
-token being widened; the registry stops one being *minted* wider than the agent
-was ever approved for. They fail differently, which is the point - a bug in one
-does not silently disable the other.
+That gives a second bound on authority, of another kind. Attenuation already stops
+a token being widened; the registry stops one being *minted* wider than the agent
+was ever approved for.
 
   attenuation   a token cannot exceed its parent          cryptographic
   registry      an agent cannot exceed its approved card  organisational
 
+It binds agents that go by their own name. A name in a token is a claim, and an
+agent nobody registered is let through, so somebody set on passing a card can use
+another name. What they cannot pass is the budget and the scope they were given.
+
 Versioning matters for the same reason it matters for any deployed software: an
 agent whose prompt changed is a different agent, and a procurement team needs to
 know which one spent their money.
+
+The last card published is the one that governs. It used to be the first one
+found for an identity, so publishing a tighter card for an agent that had gone
+wrong changed nothing, and "latest" was decided by comparing version strings,
+where 1.9.0 is greater than 1.10.0.
 """
 
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from typing import Any
+
+from .identity import one_spelling, same
+from .records import MemoryRecords, RecordExists, Records, create
 
 
 class RegistryError(Exception):
@@ -43,7 +55,7 @@ class ExceedsCard(RegistryError):
 
 @dataclass(frozen=True)
 class AgentCard:
-    """What an agent is, and the most it may ever be trusted with."""
+    """What an agent is, and the most any one grant to it may carry."""
 
     name: str
     version: str
@@ -51,7 +63,7 @@ class AgentCard:
     owner: str
     identity: str                       # aip:web:... - the cryptographic id
     capabilities: tuple[str, ...]       # tools it may ever be granted
-    max_budget_paise: int               # ceiling it may ever be granted
+    max_budget_paise: int               # the most one grant may carry, not a running total
     model: str = ""
     description: str = ""
     approved: bool = True
@@ -93,11 +105,18 @@ class AgentCard:
 
 
 class AgentRegistry:
-    """Publish, version, discover. In-process, shaped so Firestore can replace it."""
+    """Publish, version, withdraw, discover. On the record store."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._cards: dict[str, dict[str, AgentCard]] = {}   # name -> version -> card
+    KIND = "cards"
+
+    def __init__(self, records: Records | None = None) -> None:
+        self._records = records if records is not None else MemoryRecords()
+        self._publishing = threading.Lock()
+
+    def _all(self) -> list[AgentCard]:
+        """Every card, in the order they were published."""
+        rows = [row for _, row in self._records.all(self.KIND)]
+        return [_as_card(row) for row in sorted(rows, key=lambda r: r["seq"])]
 
     def publish(self, card: AgentCard) -> AgentCard:
         """Register a version. Re-publishing the same version is refused.
@@ -106,41 +125,55 @@ class AgentRegistry:
         overwriting a version in place would make the audit trail unable to say
         which one spent the money.
         """
-        with self._lock:
-            versions = self._cards.setdefault(card.name, {})
-            if card.version in versions:
+        if one_spelling(card.identity) != card.identity or not card.identity.startswith("aip:"):
+            raise ValueError("a card is for an agent, named aip:web:... or aip:key:...")
+        with self._publishing:                   # two at once got the same number
+            seq = 1 + max((row["seq"] for _, row in self._records.all(self.KIND)), default=0)
+            try:
+                create(self._records, self.KIND, card.ref, {**_as_row(card), "seq": seq})
+            except RecordExists as exc:
                 raise RegistryError(
-                    f"{card.ref} is already published; publish a new version instead"
-                )
-            versions[card.version] = card
-            return card
+                    f"{card.ref} is already published; publish a new version instead") from exc
+        return card
+
+    def is_withdrawn(self, name: str) -> bool:
+        cards = [c for c in self._all() if c.name == name]
+        return bool(cards) and not any(c.approved for c in cards)
+
+    def withdraw(self, name: str) -> list[AgentCard]:
+        """Take an agent out of service. Every version of it, at once.
+
+        Withdrawing only the newest would put the one before it back in charge.
+        """
+        cards = [c for c in self._all() if c.name == name]
+        if not cards:
+            raise UnknownAgent(f"no agent published as {name}")
+        for card in cards:
+            self._records.update(self.KIND, card.ref,
+                                 lambda row: {**row, "approved": False} if row else None)
+        return [replace(c, approved=False) for c in cards]
 
     def get(self, name: str, version: str | None = None) -> AgentCard:
-        with self._lock:
-            versions = self._cards.get(name)
-            if not versions:
-                raise UnknownAgent(f"no agent published as {name}")
-            if version is None:
-                return versions[max(versions)]
-            if version not in versions:
-                raise UnknownAgent(f"{name} has no version {version}")
-            return versions[version]
+        cards = [c for c in self._all() if c.name == name]
+        if not cards:
+            raise UnknownAgent(f"no agent published as {name}")
+        if version is None:
+            return cards[-1]
+        for card in cards:
+            if card.version == version:
+                return card
+        raise UnknownAgent(f"{name} has no version {version}")
 
     def by_identity(self, identity: str) -> AgentCard | None:
-        """Find the card for a token's delegate id. None if unregistered."""
-        with self._lock:
-            for versions in self._cards.values():
-                for card in versions.values():
-                    if card.identity == identity:
-                        return card
-        return None
+        """The card that governs a token's delegate id. None if unregistered."""
+        cards = [c for c in self._all() if same(c.identity, identity)]
+        return cards[-1] if cards else None
 
     def discover(
         self, *, capability: str | None = None, department: str | None = None
     ) -> list[AgentCard]:
         """Cross-department discovery: who can do this, and who owns them."""
-        with self._lock:
-            latest = [versions[max(versions)] for versions in self._cards.values()]
+        latest = {card.name: card for card in self._all()}.values()
         return sorted(
             (
                 card for card in latest
@@ -168,13 +201,18 @@ class AgentRegistry:
             raise ExceedsCard(reason)
 
     def departments(self) -> list[str]:
-        with self._lock:
-            return sorted({
-                card.department
-                for versions in self._cards.values()
-                for card in versions.values()
-            })
+        return sorted({card.department for card in self._all()})
 
     def __len__(self) -> int:
-        with self._lock:
-            return sum(len(v) for v in self._cards.values())
+        return len(self._records.all(self.KIND))
+
+
+def _as_row(card: AgentCard) -> dict[str, Any]:
+    return {**asdict(card), "capabilities": list(card.capabilities),
+            "published_at": card.published_at.isoformat()}
+
+
+def _as_card(row: dict[str, Any]) -> AgentCard:
+    row = {k: v for k, v in row.items() if k != "seq"}
+    return AgentCard(**{**row, "capabilities": tuple(row["capabilities"]),
+                        "published_at": datetime.fromisoformat(row["published_at"])})

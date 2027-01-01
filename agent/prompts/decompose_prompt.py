@@ -1,7 +1,7 @@
 """The one question a model is asked per branch node of the funnel.
 
 Everything else in pocketchange/funnel.py - allocating budgets, appending
-delegation blocks, checking the six bounds - is arithmetic. This is the single
+delegation blocks, checking the seven bounds - is arithmetic. This is the single
 judgement, and it is asked once per branch rather than once per node: 40 calls
 for a 121-node tree, not 121.
 
@@ -47,10 +47,10 @@ RULES
    purchase they chose it for.
      catalogue  our own catalogue. No external text at all.
      specific   one named supplier. You must name it; never invent one.
-     best       find the source by searching the open web.
-   You may only narrow: catalogue is narrower than specific, which is narrower
-   than best. A wider value is clamped back to the parent's and ignored, so
-   asking for `best` under a catalogue task achieves nothing.
+     best       the open web is looked at before this is bought.
+   Only under `best` can you change anything: there a sub-task may be `specific`
+   or `catalogue`. Under `catalogue` and `specific` every sub-task is sourced
+   exactly as its parent is, and a named supplier stays, whatever you answer.
 4. You are dividing work. You are not choosing products, quoting prices, or
    deciding what is affordable. Do not do those things here.
 """
