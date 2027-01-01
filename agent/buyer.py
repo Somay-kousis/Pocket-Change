@@ -23,7 +23,6 @@ behaving well; it depends on Gemini being unable to widen a token.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any
 

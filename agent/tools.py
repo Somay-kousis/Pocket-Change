@@ -651,12 +651,6 @@ class ToolSurface:
             "attempts_so_far": self.iteration,
         }
 
-    def clear_cart(self) -> dict[str, Any]:
-        """Empty the cart so a smaller one can be built."""
-        self.cart.clear()
-        self.cart_lines = []
-        return {"cart": {}, "total_paise": 0}
-
     def finish(self, decision: str, note: str, tool_context=None) -> dict[str, Any]:
         """End the errand. decision is 'done', 'give_up', or 'continue'.
 
@@ -732,7 +726,3 @@ class ToolSurface:
     def reviewer_functions(self) -> list:
         """Decides whether the errand is over."""
         return [self.review_outcome, self.finish]
-
-
-def http_client(base_url: str = "http://localhost:8080", timeout: float = 20.0) -> httpx.Client:
-    return httpx.Client(base_url=base_url, timeout=timeout)

@@ -70,10 +70,9 @@ def test_checkout_of_our_own_catalogue_names_whoever_publishes_it(gw, tools):
     assert gw.state.counterparties.lookup(catalog.CATALOGUE_OWNER).orders == 1
 
 
-def test_an_earlier_cart_does_not_decide_who_is_paid_for_this_one(gw, tools):
+def test_a_cart_that_was_added_to_is_no_longer_that_sellers(gw, tools):
     (sku, seller), _ = two_sellers()
     adopt(tools, (sku, seller))
-    tools.clear_cart()
     tools.add_to_cart("STA-A4-5", 1)
     assert tools.checkout("paper")["order_id"]
     assert gw.state.counterparties.lookup(catalog.CATALOGUE_OWNER).orders == 1
