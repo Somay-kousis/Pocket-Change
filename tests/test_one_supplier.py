@@ -12,7 +12,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from merchant import sellers
 from pocketchange import gateway
+from pocketchange.monitor import Verdict
 from tests._operator import approve
 from tests.attacks.conftest import Gateway
 
@@ -81,3 +83,17 @@ def test_yesterday_does_not_count(gw, monkeypatch):
 def test_unset_it_does_nothing_and_unreadable_it_always_asks(gw, monkeypatch, setting, status):
     monkeypatch.setenv("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE", setting)
     assert pay(gw, 90_000).status_code == status
+
+
+def test_a_supplier_and_its_host_are_one_party_here_too(monkeypatch):
+    """The book knows them as one. Counted apart, two spellings were two allowances."""
+    monkeypatch.setenv("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE", "10000")
+    gw = Gateway()
+    gw.monitor(Verdict.ALLOW)
+    host, seller = next(iter(sellers.BY_HOST.items()))
+    token = gw.mandate()["token"]
+    assert gw.pay(token, 6_000, {"n": 1}, counterparty=seller.id).status_code == 200
+    second = gw.pay(token, 6_000, {"n": 2}, counterparty=f"https://{host}")
+    assert second.status_code == 202
+    approve(gw.operator, second.json()["detail"]["approval_id"])
+    assert gw.pay(token, 6_000, {"n": 3}, counterparty=seller.id).status_code == 200

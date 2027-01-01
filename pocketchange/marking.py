@@ -40,7 +40,7 @@ _CARRIES_TEXT = re.compile("[\ufe00-\ufe0f\U000e0000-\U000e0fff]")
 _LOOKS_LIKE_NOTHING = re.compile(
     "[\u0000-\u0008\u000e-\u001b\u007f-\u0084\u0086-\u009f\u00ad\u034f\u061c\u115f\u1160"
     "\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff"
-    "\uffa0\ufff0-\ufff8\ue000-\uf8ff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a]")
+    "\uffa0\ufff0-\ufffb\ue000-\uf8ff\U0001bca0-\U0001bca3\U0001d173-\U0001d17a]")
 
 
 def visible(text: str, instead: str = " ") -> str:

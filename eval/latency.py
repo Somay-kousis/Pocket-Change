@@ -70,7 +70,7 @@ def main() -> int:
   A real judge is a model call and adds seconds to the second line. That buys the one
   check rules cannot express, and it can be switched off.
 
-  For comparison, AIP reports 0.049 ms to verify a token (Rust, in-process, the token
+  For comparison, AIP reports 0.049 ms to verify a token (Rust, a plain JWT, the token
   and nothing else) and +2.35 ms end to end. Our first line covers a ledger and a hold
   as well, so it is not the same measurement and should not be quoted as one.
 """)

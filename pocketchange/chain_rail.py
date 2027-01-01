@@ -1,4 +1,6 @@
-"""Settlement on a chain, as one more PaymentRail.
+"""Settlement on a chain: an example of another PaymentRail.
+
+The gateway does not use it. It shows what one has to have.
 
 The whole point of putting `PaymentRail` behind a Protocol is that the layer
 above it - tokens, bounds, the funnel, the monitor, the audit - does not care
@@ -29,7 +31,7 @@ different clothes, so it is refused in the same place and for the same reason.
 from __future__ import annotations
 
 import hashlib
-import os
+
 from .razorpay_client import Order, PaymentError
 
 # Chains this is allowed to address. Test networks, deliberately.
@@ -161,19 +163,3 @@ class ChainRail:
     def find_order(self, receipt: str) -> Order | None:
         """None, always. Nothing was ever sent, so nothing can be out there."""
         return None
-
-
-def from_env() -> ChainRail | None:
-    """A chain rail if one is configured, otherwise None.
-
-    Returns None rather than raising so `gateway.State` can keep Razorpay as the
-    default and treat the chain as opt-in. A deployment that has never heard of
-    this module behaves exactly as it did.
-    """
-    if not os.getenv("POCKETCHANGE_CHAIN_ID"):
-        return None
-    return ChainRail(
-        chain_id=int(os.environ["POCKETCHANGE_CHAIN_ID"]),
-        token_address=os.getenv("POCKETCHANGE_CHAIN_TOKEN", ""),
-        payer=os.getenv("POCKETCHANGE_CHAIN_PAYER", ""),
-    )

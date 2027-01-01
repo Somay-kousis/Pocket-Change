@@ -155,7 +155,7 @@ LONG = "Neither the chairs nor the coffee machine has anything to do with laptop
 
 @pytest.mark.parametrize("reply", [
     '{"approve": false, "reason": "chairs", "confidence": 0.9}',
-    '{"approve": false, "reason": "%s", "confidence": 0.9}' % LONG,
+    f'{{"approve": false, "reason": "{LONG}", "confidence": 0.9}}',
     '{"approve": false, "reason": "chairs", "confidence": 95}',
     '{"approve": false, "reason": "chairs", "confidence": "high"}',
     '{"approve": false, "reason": null}',

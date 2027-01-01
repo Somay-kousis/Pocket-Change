@@ -77,6 +77,7 @@ BODIES = {
     "/intake": {"text": "buy two chairs"},
     "/events": {"node_id": "root", "kind": "spawned"},
     "/standing": {"instruction": "keep paper stocked", "department": "ops", "budget_paise": 100},
+    "/standing/{order_id}/stop": {"reason": "x"},
     "/mandates": {"budget_paise": 100, "purpose": "x"},
     "/freeze": {"reason": "x"},
     "/agents": {"name": "a", "version": "1", "department": "d", "owner": "o", "identity": "i",

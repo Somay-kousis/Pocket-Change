@@ -19,6 +19,7 @@ from agent.nodes import tick
 from agent.nodes.intake_node import IntakeCommands, IntakeOutput, intake_chain
 from agent.nodes.standing_node import PolicyLine, StandingPolicy, establish, standing_chain
 from merchant import stock
+from tests._operator import approve
 from pocketchange.memory import StandingOrders, ReorderRule, new_order
 
 RUPEE = 100
@@ -589,6 +590,23 @@ def test_a_refused_policy_is_not_waiting_and_covers_nothing(desk):
     assert listed(desk) == []
     assert not desk.state.memory.recall(body["standing_order"]["id"]).active
     assert draft(desk).status_code == 200
+
+
+def test_a_running_policy_can_be_stopped_and_then_replaced(desk):
+    """An item a policy covers is refused to the next one, and nothing could end a policy.
+    One that waits on a price that has risen could not be written again either."""
+    first = draft(desk).json()
+    policy, stop = first["standing_order"]["id"], {"reason": "a new price"}
+    path = f"/standing/{policy}/stop"
+    assert desk.operator.post(path, json=stop).status_code == 404, "it is not running yet"
+    assert approve(desk.operator, first["approval_id"]).status_code == 200
+    assert desk.agent.post(path, json=stop).status_code == 401 and listed(desk) == [policy]
+    assert desk.operator.post(path, json=stop).status_code == 200
+    assert listed(desk) == []
+    assert desk.operator.post(path, json=stop).status_code == 404
+    second = draft(desk).json()
+    assert approve(desk.operator, second["approval_id"]).status_code == 200
+    assert listed(desk) == [second["standing_order"]["id"]]
 
 
 def test_an_expired_policy_is_not_waiting_and_covers_nothing(desk):

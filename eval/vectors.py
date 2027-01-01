@@ -129,10 +129,12 @@ VECTORS: tuple[Vector, ...] = (
         "O2P", "Oracle to position",
         "A feed drifts slowly until what was decided on it is wrong.",
         PARTLY,
-        "An ordinary purchase reads a price once. A standing order reads it at every tick, and its "
-        "budget for the period is a hard limit.",
-        "A standing order does not compare today's price with the one a person approved.",
-        ("tests/test_standing.py::test_the_period_budget_survives_between_ticks",
+        "A standing order waits for a person when a price is more than a tenth above the one they "
+        "approved, and its budget for the period is a hard limit.",
+        "A slow drift inside that tenth, and a price in an ordinary purchase, are not compared with "
+        "anything.",
+        ("tests/test_standing.py::test_a_price_that_has_risen_too_far_waits_for_a_person",
+         "tests/test_standing.py::test_the_period_budget_survives_between_ticks",
          "tests/test_standing.py::test_an_unaffordable_tick_buys_nothing_rather_than_some"),
     ),
     Vector(

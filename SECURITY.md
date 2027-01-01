@@ -48,7 +48,7 @@ counts. For example:
 
 ## What does not
 
-- What the README lists under [Limitations](README.md#limitations), and what the threat
+- What the README lists under [Limits](README.md#limits), and what the threat
   model leaves out on purpose. If you think one of those is in the wrong list, say so in an
   ordinary issue.
 - The demo token being readable. It ships in a public page.

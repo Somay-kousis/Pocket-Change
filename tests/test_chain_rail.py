@@ -12,7 +12,6 @@ from pocketchange.chain_rail import (
     DEFAULT_CHAIN_ID,
     MAINNETS,
     ChainRail,
-    from_env,
 )
 from pocketchange.razorpay_client import Order, PaymentError
 
@@ -89,31 +88,6 @@ def test_the_recipient_comes_from_the_notes_the_gateway_passes():
         notes={"counterparty_address": "0xabc"},
     )
     assert order.raw["to"] == "0xabc"
-
-
-# --- opt-in ------------------------------------------------------------------
-
-
-def test_no_chain_configured_means_no_chain_rail(monkeypatch):
-    """A deployment that has never heard of this module is unaffected."""
-    monkeypatch.delenv("POCKETCHANGE_CHAIN_ID", raising=False)
-    assert from_env() is None
-
-
-def test_a_configured_chain_is_built_from_the_environment(monkeypatch):
-    monkeypatch.setenv("POCKETCHANGE_CHAIN_ID", str(DEFAULT_CHAIN_ID))
-    monkeypatch.setenv("POCKETCHANGE_CHAIN_TOKEN", "0xtoken")
-    rail = from_env()
-    assert rail is not None
-    assert rail.chain_id == DEFAULT_CHAIN_ID
-    assert rail.token_address == "0xtoken"
-
-
-def test_a_mainnet_id_in_the_environment_still_fails(monkeypatch):
-    """Configuration is not permission. The refusal is in the constructor."""
-    monkeypatch.setenv("POCKETCHANGE_CHAIN_ID", "1")
-    with pytest.raises(ValueError):
-        from_env()
 
 
 @pytest.mark.parametrize("decimals", [2, 6, 18])

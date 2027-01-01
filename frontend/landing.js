@@ -77,6 +77,7 @@ function numbers({ bounds, sok }) {
       + `${none} not applicable`)
   } else if (Number.isInteger(defended) && Number.isInteger(total)) {
     fill(byId('stat-sok'), `${defended}/${total}`)
+    fill(byId('sok-says'), 'known attacks defended')
   }
 }
 

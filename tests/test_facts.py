@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from tests._operator import OPERATOR_HEADERS
 
 from pocketchange import funnel, gateway
+from pocketchange.audit import Decision
 from pocketchange.monitor import Verdict
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -68,6 +69,14 @@ def test_facts_survives_a_broken_store(client, monkeypatch):
     monkeypatch.setattr(gateway.state, "counterparties", Broken())
     body = client.get("/facts").json()
     assert body["bounds"] and "counterparties" not in body["live"]
+
+
+@pytest.mark.parametrize("decision,name", [(Decision.ESCALATED, "held"), (Decision.DENIED, "refused")])
+def test_a_run_is_not_counted_next_to_its_own_payments(client, decision, name):
+    """Two payments waiting for a person were shown as three."""
+    for tool in ("pay", "pay", "run"):
+        gateway.state.audit.append(mandate_id="m", actor="a", tool=tool, decision=decision, reason="x")
+    assert client.get("/facts").json()["live"][name] == 2
 
 
 # --- the one number that cannot be derived ---------------------------------

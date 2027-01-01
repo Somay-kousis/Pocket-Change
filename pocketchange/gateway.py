@@ -62,7 +62,7 @@ from .ledger import (
 from .monitor import Judgement, Situation, Verdict
 from .monitor import from_env as monitor_from_env
 from .monitor import judges as monitor_judges
-from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation, canonical_name, payee_list
+from .policy import MANDATE_TOOLS, MAX_PAYEES, Grant, Operation, payee_list
 from .registry import AgentCard, AgentRegistry, ExceedsCard, RegistryError, UnknownAgent
 from .razorpay_client import from_env
 from .records import RecordExists, StoreUnavailable, create, delete, put
@@ -962,7 +962,19 @@ def _mount_console() -> None:
     dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
     if not (dist / "index.html").exists():
         return
-    app.mount("/", StaticFiles(directory=str(dist), html=True), name="console")
+    app.mount("/", _Console(directory=str(dist), html=True), name="console")
+
+
+class _Console(StaticFiles):
+    """Files with a hash in their name never change. A page does, and a browser that kept
+    an old one would go on running the old console after an upgrade."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        kept = "/assets/" in str(args[0])
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if kept else "no-cache")
+        return response
 
 
 # --- endpoints -------------------------------------------------------------
@@ -1186,7 +1198,8 @@ def read_request(req: IntakeRequest) -> dict[str, Any]:
         using_model = proposal.decomposer != "departmental" and have_model()
         payload["expected_model_calls"] = _expected_model_calls(
             proposal, using_model=using_model)
-        payload["model_calls_exact"] = not using_model
+        payload["model_calls_exact"] = _model_calls_are_exact(
+            using_model=using_model, critic=proposal.critic and have_model())
     return payload
 
 
@@ -1337,11 +1350,15 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         # only when no model is choosing it. A critic may refuse a part of it. And
         # every payment has to reach the monitor: above these limits a person is
         # asked instead.
-        "model_calls_exact": not (
-            decomposer_name.startswith("model") or critic
-            or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PAISE")
-            or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE")),
+        "model_calls_exact": _model_calls_are_exact(
+            using_model=decomposer_name.startswith("model"), critic=critic is not None),
     }
+
+
+def _model_calls_are_exact(*, using_model: bool, critic: bool) -> bool:
+    return not (using_model or critic
+                or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PAISE")
+                or _limit_from("POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE"))
 
 
 def _write_down_run(mandate_id: str, task: str, result: funnels.FunnelResult) -> None:
@@ -2252,7 +2269,7 @@ def _a_lot_for_one_payee(payee: str, amount_paise: int) -> bool:
         wanted = sum(hours.values()) + amount_paise > limit
         return hours if wanted else {**hours, now: hours.get(now, 0) + amount_paise}
 
-    state.records.update("paid_to", canonical_name(payee), count)
+    state.records.update("paid_to", counterparties.party(payee), count)
     return wanted
 
 
@@ -2716,7 +2733,7 @@ def decide_approval(request: Request, approval_id: str,
     # A person has now seen where this mandate and this supplier stand. Counting
     # starts again.
     put(state.records, "unseen", approval.mandate_id, {"paise": 0})
-    put(state.records, "paid_to", canonical_name(approval.counterparty), {})
+    put(state.records, "paid_to", counterparties.party(approval.counterparty), {})
     return {"approval_id": approval.id, "status": "approved", **result}
 
 
@@ -2936,6 +2953,29 @@ def _policies(department: str | None = None, *,
     return [o.this_period() for o in orders]
 
 
+class StopPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/standing/{order_id}/stop")
+def stop_standing_policy(request: Request, order_id: str, req: StopPolicyRequest) -> dict[str, Any]:
+    """End a policy a person approved. It buys nothing from the next tick on.
+
+    Its items are free again, so this is also how one is replaced: a second policy for
+    the same shelf is refused while the first is running.
+    """
+    require_operator(request, tool="standing", mandate_id=order_id, context=req.reason)
+    running = {o.id for o in _policies(None, include_pending=False)}
+    if order_id not in running:
+        raise HTTPException(404, {"denied": "no such policy is running"})
+    state.memory.deactivate(order_id)
+    entry = state.audit.append(
+        mandate_id=order_id, actor=_who_decided(request, "operator"), tool="standing",
+        decision=Decision.ALLOWED, reason="policy stopped", context=req.reason)
+    return {"standing_order": order_id, "active": False, "audit_seq": entry.seq}
+
+
 @app.get("/standing")
 def list_standing(department: str | None = None,
                   include_pending: bool = False) -> dict[str, Any]:
@@ -3062,10 +3102,11 @@ def facts(request: Request) -> dict[str, Any]:
         entries = state.audit.entries()
         live = {
             "mandates": sum(e.tool == "mandate" for e in entries),
+            # A run also gets one entry of its own, about payments counted here already.
             # One for each order. A repeat that got its old receipt is allowed too.
             "payments": sum(e.tool == "pay" and "order_id" in e.detail for e in entries),
-            "refused": sum(e.decision is Decision.DENIED for e in entries),
-            "held": sum(e.decision is Decision.ESCALATED for e in entries),
+            "refused": sum(e.decision is Decision.DENIED and e.tool != "run" for e in entries),
+            "held": sum(e.decision is Decision.ESCALATED and e.tool != "run" for e in entries),
             "audit_entries": len(entries), "chain_intact": state.audit.intact()}
         try:
             book = state.counterparties.all()

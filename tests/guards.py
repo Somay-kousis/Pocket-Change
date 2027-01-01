@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = "pocketchange"
+PACKAGES = ("pocketchange", "agent")
 WORKERS = 3
 GIVE_UP_AFTER = 240.0            # seconds for one run of some tests
 
@@ -38,7 +38,7 @@ GIVE_UP_AFTER = 240.0            # seconds for one run of some tests
 @dataclass(frozen=True)
 class Guard:
     """`without` is what somebody could do if `line` were `instead`. The line is in the
-    package exactly once. `look` is where it is likely to be noticed. If it is not, the
+    code exactly once. `look` is where it is likely to be noticed. If it is not, the
     whole suite gets to look before this says that nobody did."""
 
     without: str
@@ -82,8 +82,10 @@ GUARDS = [
           'state.registry.check_grant(link.name, link.tools or (), link.budget_paise)',
           "pass", "tests/test_token_chain.py"),
     Guard("a payment gives no reason, and the monitor has nothing to read",
-          "if not context.strip():",
-          "if False:", "tests/test_gateway.py tests/attacks"),
+          """    if not context.strip():
+        raise deny(""",
+          """    if False:
+        raise deny(""", "tests/test_gateway.py tests/attacks"),
     Guard("a signature for one request is good for another",
           "if digest != request.digest:",
           "if False:", "tests/test_holder.py"),
@@ -229,6 +231,23 @@ GUARDS = [
           "wanted = sum(hours.values()) + amount_paise > limit", "wanted = amount_paise > limit",
           "tests/test_one_supplier.py"),
 
+    # --- a run, and what runs by itself ---
+    Guard("a plan shares out more than there is",
+          "if total > node.budget_paise:", "if False:", "tests/test_funnel.py"),
+    Guard("a piece leaves the supplier a person named",
+          """    if parent.sourcing == SPECIFIC:
+        return SPECIFIC, parent.supplier""",
+          """    if False:
+        return SPECIFIC, parent.supplier""", "tests/test_plan_then_pay.py"),
+    Guard("a task is split for ever",
+          "if self._nodes + wanted > self.bounds.max_nodes:", "if False:",
+          "tests/test_funnel.py tests/test_plan_then_pay.py"),
+    Guard("a standing order fills a warehouse",
+          "if quantity > MAX_TOPUP:", "if False:", "tests/test_standing.py"),
+    Guard("a standing order goes on buying at any price",
+          "and today_paise * 100 > approved_paise * (100 + MAX_PRICE_RISE_PERCENT))",
+          "and False)", "tests/test_standing.py"),
+
     # --- the monitor ---
     Guard("whoever can keep the monitor busy spends the whole mandate unjudged",
           "passed = so_far + amount_paise <= allowance", "passed = True",
@@ -280,7 +299,8 @@ GUARDS = [
 
 def where(line: str, root: Path = ROOT) -> Path:
     """The one file this is in. Not written in the list, so code can move."""
-    found = [path for path in sorted((root / PACKAGE).rglob("*.py")) if line in path.read_text()]
+    found = [path for package in PACKAGES for path in sorted((root / package).rglob("*.py"))
+             if line in path.read_text()]
     if len(found) != 1 or found[0].read_text().count(line) != 1:
         raise LookupError(f"in {len(found)} files, and it has to be in one, once: {line[:90]!r}")
     return found[0]

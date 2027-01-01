@@ -177,7 +177,7 @@ def test_a_branch_that_outlives_its_token_gets_another(clock):
         assert len({link.id for link in links}) == len(links)
         # Each is an account of its own in the ledger. Together they must not come to more
         # than the branch was given, beyond what the first had not handed on yet.
-        handed_on = [a.budget_paise - b.budget_paise for a, b in zip(links, links[1:])]
+        handed_on = [a.budget_paise - b.budget_paise for a, b in zip(links, links[1:], strict=False)]
         assert all(paise > 0 for paise in handed_on), name
 
 

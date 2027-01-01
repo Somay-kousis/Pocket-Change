@@ -297,6 +297,14 @@ def test_everything_the_pages_need_is_served_as_what_it_is(client):
     assert {Path(w).suffix for w in found} == set(TYPES)
 
 
+def test_a_page_is_asked_for_again_and_a_file_with_a_hash_is_not(client):
+    """After an upgrade a browser went on running the console it had kept."""
+    for page in ("/", "/app.html"):
+        assert client.get(page).headers["cache-control"] == "no-cache"
+    name = next((DIST / "assets").glob("*.js")).name
+    assert "immutable" in client.get(f"/assets/{name}").headers["cache-control"]
+
+
 def test_nothing_is_left_over_from_an_earlier_build(client):
     """File names change with what is in them, so the old ones stay behind."""
     used = {"index.html", "app.html", *(w.lstrip("/") for w in everything(client))}

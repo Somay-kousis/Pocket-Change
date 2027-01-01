@@ -170,7 +170,7 @@ def _note_id(ids: list[str], name: str) -> tuple[list[str], bool]:
 _ONLY_A_HOST = re.compile(r"(?:https?://)?(?:www\.)?([^/?#@:\\]+)/?")
 
 
-def _party(name: str) -> str:
+def party(name: str) -> str:
     """One key for one party. A supplier of ours named by its host is that supplier.
 
     By its host and nothing more. The agent writes this name, so "evil@apex.example"
@@ -233,7 +233,7 @@ class Counterparties:
         return self._change(counterparty, flagged, "flagged")
 
     def lookup(self, counterparty: str) -> Counterparty | None:
-        row = self._records.get(self.KIND, _party(counterparty))
+        row = self._records.get(self.KIND, party(counterparty))
         return _as_counterparty(row) if row else None
 
     def all(self) -> list[Counterparty]:
@@ -241,7 +241,7 @@ class Counterparties:
                       key=lambda c: -c.orders)
 
     def _change(self, counterparty: str, change, verb: str) -> Counterparty:
-        key = _party(counterparty)
+        key = party(counterparty)
         if not key:
             raise ValueError(f"a counterparty needs an identifier to be {verb}")
         at = datetime.now(timezone.utc).isoformat()

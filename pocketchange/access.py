@@ -60,6 +60,7 @@ ACCESS: dict[tuple[str, str], str] = {
     # Not the console's, even on a demo. Anyone could queue a policy, and the
     # approval card then called it "your instruction".
     ("POST", "/standing"): OPERATOR,
+    ("POST", "/standing/{order_id}/stop"): OPERATOR,
     ("GET", "/audit/lines"): OPERATOR,
 
     ("GET", "/audit"): CONSOLE,

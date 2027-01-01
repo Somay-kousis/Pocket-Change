@@ -320,8 +320,8 @@ def test_the_number_of_model_calls_called_exact_is_exact(monkeypatch):
         run = funnel.Funnel(
             None, description=req.task, budget_paise=budget, bounds=gateway._bounds_for(req),
             bus=events.EventBus(history=1),
-            critic=lambda *_: calls.append("critic") or funnel.CriticVerdict(True))
-        run.run(gateway._departmental(fan_out), lambda node: calls.append("monitor"))
+            critic=lambda *_, calls=calls: calls.append("critic") or funnel.CriticVerdict(True))
+        run.run(gateway._departmental(fan_out), lambda node, calls=calls: calls.append("monitor"))
         tried += 1
         if gateway._expected_model_calls(req, using_model=False) != len(calls):
             wrong.append((budget, fan_out, floor, depth, most))

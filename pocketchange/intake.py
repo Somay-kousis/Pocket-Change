@@ -92,8 +92,8 @@ SOURCING_OPTIONS = [
      "note": "no web search - the narrowest exposure"},
     {"value": "specific", "label": "One supplier I name",
      "note": "go there, do not shop around"},
-    {"value": "best", "label": "Find the best price",
-     "note": "reads the open web, which is where injections live"},
+    {"value": "best", "label": "Look around first",
+     "note": "searches the open web and keeps what it finds. Nothing chooses from it yet"},
 ]
 
 
@@ -367,7 +367,7 @@ def _task_line(text: str, sourcing: str, supplier: str | None) -> tuple[str, lis
              for words in taken]
     where = {
         "specific": f"Buy only from {supplier}; do not shop around.",
-        "best": "Find the best source; searching is allowed.",
+        "best": "Look around first; searching is allowed.",
         "catalogue": "Use our own catalogue; no web search.",
     }[sourcing]
     room = MAX_TASK_CHARS - len(where) - 2

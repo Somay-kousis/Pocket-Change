@@ -286,6 +286,3 @@ The keys that are not ours, for Razorpay and the models, are in
 | `POCKETCHANGE_TOKEN_KEY_FILE` | the token is made out to nobody | The private key that token is made out to. |
 | `POCKETCHANGE_GATEWAY` | `http://localhost:8080` | Where `agent/strands_buyer.py` finds it. |
 | `POCKETCHANGE_BUDGET_RUPEES` | `5000` | What `agent/strands_buyer.py` asks for when it is run by hand. |
-| `POCKETCHANGE_CHAIN_ID` | no chain | A test network for `pocketchange/chain_rail.py`. The gateway does not use that rail yet. |
-| `POCKETCHANGE_CHAIN_TOKEN` | none | The test token's address there. |
-| `POCKETCHANGE_CHAIN_PAYER` | none | The paying address there. |

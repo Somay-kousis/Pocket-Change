@@ -115,6 +115,8 @@ the last two columns are ours.
   pays, and it counts as spent whether or not anybody does.
 - **Whether a price is right.** A cart is not compared with a price list. A merchant that
   signed its carts would fix that, and none of ours does.
+- **A cart that is paid for in part.** When the monitor asks for a smaller amount, that is what is
+  paid, and the cart stays as the agent wrote it. Whoever delivers has to go by the amount.
 - **Who a name belongs to.** The payee is what the agent says, folded to one spelling. Look-alike
   letters from another alphabet are another name. A mandate that lists its suppliers stops that.
 - **Whoever may hand on `pay` can hand it to itself.** A broker is refused when it pays, and it

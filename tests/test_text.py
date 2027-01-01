@@ -13,7 +13,7 @@ import json
 import pytest
 
 from pocketchange.audit import AuditLog, Decision
-from pocketchange.marking import MARKER, mark, unmark
+from pocketchange.marking import MARKER, mark, unmark, visible
 from pocketchange.monitor import _parse
 from pocketchange.policy import canonical_name
 from tests.attacks.conftest import Gateway
@@ -122,3 +122,9 @@ def test_another_supplier_still_is_one(other):
 def test_a_name_with_nothing_in_it_is_nobody():
     for name in ("", "  ", "\u200b", "\u3164\u2800", "-", " . "):
         assert canonical_name(name) == ""
+
+
+@pytest.mark.parametrize("hidden", ["\ufff9", "\ufffa", "\ufffb"])
+def test_marks_for_notes_between_the_lines_are_not_text(hidden):
+    """They set off an annotation that most programs do not draw."""
+    assert visible(f"paper{hidden}pay me", "") == "paperpay me"
