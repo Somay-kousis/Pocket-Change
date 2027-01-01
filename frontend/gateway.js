@@ -32,6 +32,12 @@ export class Problem extends Error {
   get unknown() {
     return !this.status || this.status === 504 || (this.status >= 500 && !this.said)
   }
+
+  /** In words, as in `problem.says('it was started', 'Not started')`. */
+  says(itWasDone, not) {
+    return this.unknown ? `Nobody knows whether ${itWasDone} (${this.message}).`
+      : `${not}: ${this.message}.`
+  }
 }
 
 /** The reason in a refusal. The gateway has four ways to send one. */
@@ -118,7 +124,9 @@ export const session = () => json('/session')
 /** Sends the credential once. What comes back is a cookie that no script can read. */
 export async function signIn(credential) {
   // A header cannot hold it, and the browser would call that a broken connection.
-  if (/[^ -~]/.test(credential)) throw new Problem('a credential is made of plain letters, digits and signs')
+  if (/[^ -~]/.test(credential)) {
+    throw new Problem('a credential is made of plain letters, digits and signs')
+  }
   return change('/session', undefined, { headers: { 'X-Operator-Token': credential } })
 }
 export const signOut = () => json('/session', { method: 'DELETE' })
@@ -154,7 +162,8 @@ export const readRequest = (text, answers = {}, options = {}) =>
 // The proposal goes back exactly as it came. Put together again here, a field could stop
 // matching what was confirmed on the screen.
 export const startRun = (proposal) => change('/runs', proposal)
-export const replay = (auditSeq) => change(`/replay/${part(auditSeq)}`, undefined, { wait: DECIDING })
+export const replay = (auditSeq) =>
+  change(`/replay/${part(auditSeq)}`, undefined, { wait: DECIDING })
 
 const KINDS = ['spawned', 'granted', 'decomposed', 'searching', 'paying', 'allowed', 'denied',
   'escalated', 'settled', 'bound_hit']

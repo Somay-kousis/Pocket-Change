@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
-import { open, problem, settle } from './page.js'
+import { noLine, open, operator, problem, settle } from './page.js'
 import * as gateway from '../gateway.js'
 
 afterEach(() => mock.timers.reset())
@@ -13,11 +13,11 @@ const caught = async (promise) => {
 // --- what went wrong, in words -------------------------------------------------
 
 const SHAPES = [
-  ['detail.denied', { denied: 'everything is stopped on this gateway' }, 'everything is stopped on this gateway'],
-  ['detail.reason', { status: 'unsettled', reason: 'the outcome is not known' }, 'the outcome is not known'],
+  ['detail.denied', { denied: 'everything is stopped' }, 'everything is stopped'],
+  ['detail.reason', { status: 'unsettled', reason: 'it is not known' }, 'it is not known'],
   ['a plain string', 'ap_1 was already approved', 'ap_1 was already approved'],
-  ['a list of faults', [{ loc: ['body', 'note'], msg: 'String should have at most 500 characters' }],
-    'note: String should have at most 500 characters'],
+  ['a list of faults', [{ loc: ['body', 'note'], msg: 'String should be shorter' }],
+    'note: String should be shorter'],
 ]
 for (const [shape, detail, words] of SHAPES) {
   test(`a refusal is read from ${shape}`, async () => {
@@ -28,7 +28,8 @@ for (const [shape, detail, words] of SHAPES) {
   })
 }
 
-for (const detail of [{}, null, 7, [], [{}], { denied: { a: 1 } }, { reason: ['x'] }, { denied: '' }]) {
+const NO_REASON = [{}, null, 7, [], [{}], { denied: { a: 1 } }, { reason: ['x'] }, { denied: '' }]
+for (const detail of NO_REASON) {
   test(`a refusal without a reason says that: ${JSON.stringify(detail)}`, async () => {
     open('app.html', { 'GET /audit': problem(500, detail) })
     const refused = await caught(gateway.audit())
@@ -39,7 +40,8 @@ for (const detail of [{}, null, 7, [], [{}], { denied: { a: 1 } }, { reason: ['x
 
 test('an answer that is not JSON is a refusal too, not a crash', async () => {
   open('app.html', { 'GET /audit': () => new Response('<h1>Bad Gateway</h1>', { status: 502 }) })
-  assert.equal((await caught(gateway.audit())).message, 'the gateway answered 502 and did not say why')
+  const refused = await caught(gateway.audit())
+  assert.equal(refused.message, 'the gateway answered 502 and did not say why')
   open('app.html', { 'GET /audit': () => new Response('<h1>hello</h1>') })
   const unread = await caught(gateway.audit())
   assert.equal(unread.message, 'the answer could not be read')
@@ -47,7 +49,7 @@ test('an answer that is not JSON is a refusal too, not a crash', async () => {
 })
 
 test('no answer is not a refusal', async () => {
-  open('app.html', { 'GET /audit': () => { throw new TypeError('Failed to fetch') } })
+  open('app.html', { 'GET /audit': noLine })
   const lost = await caught(gateway.audit())
   assert.equal(lost.status, 0)
   assert.equal(lost.message, 'the gateway could not be reached')
@@ -88,8 +90,9 @@ test('every change says it comes from the console, and reading does not have to'
   const changes = sent.filter((r) => r.method !== 'GET')
   assert.equal(changes.length, 9)
   for (const r of changes) assert.equal(r.headers.get('x-console'), '1', `${r.method} ${r.path}`)
-  assert.deepEqual(sent.find((r) => r.path === '/freeze' && r.method === 'POST').body, { reason: 'odd orders' })
-  assert.deepEqual(sent.find((r) => r.path === '/revoke').body, { mandate_id: 'm1', reason: 'odd orders' })
+  const body = (path) => sent.find((r) => r.path === path && r.method === 'POST').body
+  assert.deepEqual(body('/freeze'), { reason: 'odd orders' })
+  assert.deepEqual(body('/revoke'), { mandate_id: 'm1', reason: 'odd orders' })
   await gateway.health()
   assert.equal(sent.at(-1).headers.get('x-console'), null)
 })
@@ -103,7 +106,7 @@ test('a name from the gateway cannot change which address is asked', async () =>
 })
 
 test('the old settings are taken out of this browser', () => {
-  const kept = { 'pc.operator': 'a credential', 'pc.gateway': 'http://elsewhere', 'pc.token': 'public' }
+  const kept = { 'pc.operator': 'a credential', 'pc.gateway': 'http://else', 'pc.token': 'public' }
   open('app.html', {}, { kept })
   gateway.forgetOldSettings()
   assert.deepEqual(Object.keys({ ...localStorage }), ['pc.token'])
@@ -111,7 +114,8 @@ test('the old settings are taken out of this browser', () => {
 
 test('a browser that keeps nothing for us is not an error', () => {
   open('app.html')
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('denied') } })
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, get() { throw new Error('denied') } })
   gateway.forgetOldSettings()
 })
 
@@ -126,17 +130,18 @@ test('a 401 from anything says so once, with the reason', async () => {
 })
 
 test('a wrong credential is told to whoever typed it, and to nobody else', async () => {
-  open('app.html', { 'POST /session': problem(401, { denied: 'operator credential does not match' }) })
+  open('app.html', { 'POST /session': problem(401, { denied: 'it does not match' }) })
   const told = []
   gateway.onSignedOut((why) => told.push(why))
-  assert.equal((await caught(gateway.signIn('guess'))).message, 'operator credential does not match')
+  assert.equal((await caught(gateway.signIn('guess'))).message, 'it does not match')
   assert.deepEqual(told, [])
 })
 
 test('a whole number too long for JavaScript is shown as it was sent', async () => {
   // An account number of 18 digits would otherwise be drawn with other digits at the end.
   open('app.html', {
-    'GET /approvals': () => new Response('{"pending":[{"cart":{"account":100000000000000007},"amount_paise":500}]}'),
+    'GET /approvals': () => new Response(
+      '{"pending":[{"cart":{"account":100000000000000007},"amount_paise":500}]}'),
   })
   const [item] = (await gateway.approvals()).pending
   assert.equal(String(item.cart.account), '100000000000000007')

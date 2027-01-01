@@ -3,9 +3,9 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
 // Everything the gateway answers. A path that is missing here is answered by Vite, with a page.
-const API = ['agents', 'approvals', 'audit', 'counterparties', 'delegate', 'events', 'facts', 'freeze',
-  'healthz', 'incident', 'intake', 'mandates', 'pay', 'payout', 'replay', 'revoke', 'runs', 'session',
-  'standing', 'status', 'stream', 'unsettled']
+const API = ['agents', 'approvals', 'audit', 'counterparties', 'delegate', 'events', 'facts',
+  'freeze', 'healthz', 'incident', 'intake', 'mandates', 'pay', 'payout', 'replay', 'revoke',
+  'runs', 'session', 'standing', 'status', 'stream', 'unsettled']
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url))
 

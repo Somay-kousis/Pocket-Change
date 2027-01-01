@@ -4,11 +4,9 @@
 // authorised. What a model and the agent wrote about it comes last and under their own names.
 // The card used to be the agent's own account of itself, with an amount on top.
 
-import { el } from './elements.js'
+import { el, fact } from './elements.js'
 import { outline } from './outline.js'
 import { money, when } from './words.js'
-
-const fact = (name, ...said) => [el('dt', {}, name), el('dd', {}, ...said)]
 
 /** Everything on the card above the buttons. */
 export function facts(item) {
@@ -26,7 +24,7 @@ function payment(item) {
       && el('p', { class: 'cut' }, `The agent asked for ${money(item.requested_paise)}. `
         + `What is waiting here is ${money(item.amount_paise)}.`),
     el('dl', { class: 'facts' },
-      fact('Our record of them', record(item), el('span', { class: 'small' }, ', as it was when this stopped')),
+      fact('Our record of them', record(item)),
       fact('Authorised for', item.purpose || 'No purpose is on record.'),
       fact('Being bought', outline(item.cart)),
       fact('Budget', budget(item)),
@@ -54,14 +52,15 @@ function policy(item) {
 }
 
 function record({ payee_record: said = '' }) {
-  return el('span', { class: said.startsWith('CONCERNS') && 'bad' }, said || 'not stated')
+  return [el('span', { class: said.startsWith('CONCERNS') && 'bad' }, said || 'not stated'),
+    el('span', { class: 'small' }, ', as it was when this stopped')]
 }
 
 function budget({ mandate, amount_paise: amount }) {
   if (!mandate) return 'The ledger does not know this mandate.'
   const { cap_paise: cap, committed_paise: spent } = mandate
-  return `${money(spent)} of ${money(cap)} is spent. Paying this leaves ${money(cap - spent - amount)}, `
-    + 'less anything else that is waiting.'
+  return `${money(spent)} of ${money(cap)} is spent. Paying this leaves `
+    + `${money(cap - spent - amount)}, less anything else that is waiting.`
 }
 
 const timeLeft = (item) => [

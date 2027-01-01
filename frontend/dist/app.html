@@ -1,41 +1,43 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="What is waiting on a person, what this gateway decided, and the switch that stops it." />
-    <title>Pocket Change console</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <script type="module" crossorigin src="/assets/app-3pvtYI5v.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/words-WDPUVh7o.js">
-    <link rel="stylesheet" crossorigin href="/assets/app-Bzhm_VkV.css">
-  </head>
-  <body>
-    <header class="top" id="top">
-      <h1><a href="/">Pocket Change</a> console</h1>
-      <p class="live" id="live" role="status"></p>
-      <button type="button" class="quiet" id="to-sign-in" hidden>Sign in</button>
-      <button type="button" class="quiet" id="sign-out" hidden>Sign out</button>
-      <div class="stop-everything" id="stop-everything" hidden></div>
-    </header>
-    <div class="stopped" id="stopped" role="alert" hidden></div>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description"
+    content="What is waiting on a person, what was decided, and the switch that stops it." />
+  <title>Pocket Change console</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script type="module" crossorigin src="/assets/app-Dfx_BPPi.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/words-DqK-DCtk.js">
+  <link rel="stylesheet" crossorigin href="/assets/app-Bzhm_VkV.css">
+</head>
+<body>
+  <header class="top">
+    <h1><a href="/">Pocket Change</a> console</h1>
+    <p class="live" id="live" role="status"></p>
+    <button type="button" class="quiet" id="to-sign-in" hidden>Sign in</button>
+    <button type="button" class="quiet" id="sign-out" hidden>Sign out</button>
+    <div class="stop-everything" id="stop-everything" hidden></div>
+  </header>
+  <div class="stopped" id="stopped" role="alert" hidden></div>
 
-    <section class="about" id="about" aria-label="What this gateway says about itself"></section>
-    <p class="trouble" id="no-gateway" role="alert" hidden></p>
+  <section class="about" id="about" aria-label="What this gateway says about itself"></section>
+  <p class="trouble" id="no-gateway" role="alert" hidden></p>
 
-    <main>
+  <main>
     <form class="sign-in" id="sign-in" method="post" hidden>
-      <h2 tabindex="-1">Sign in</h2>
+      <h2>Sign in</h2>
       <p>The trail, the queue and every decision belong to whoever runs this gateway.</p>
       <label for="credential">Operator credential</label>
-      <input id="credential" name="credential" type="password" autocomplete="current-password" required />
+      <input id="credential" name="credential" type="password" autocomplete="current-password"
+        required />
       <div class="acts">
         <button type="submit" class="go">Sign in</button>
         <button type="button" class="quiet" id="not-now" hidden>Not now</button>
       </div>
       <p class="trouble" role="alert" hidden></p>
-      <p class="small">It is sent once and this page does not keep it. What stays in the browser is a
-        cookie that no script can read.</p>
+      <p class="small">It is sent once and this page does not keep it. What stays in the browser is
+        a cookie that no script can read.</p>
     </form>
 
     <div id="console" hidden>
@@ -49,7 +51,7 @@
         <a href="#unfinished" hidden>Not finished <b></b></a>
       </nav>
 
-      <section class="view" id="waiting" hidden>
+      <section id="waiting" hidden>
         <h2 tabindex="-1">Waiting on you</h2>
         <p class="lead">Nothing here has been paid. The budget of a payment is held until somebody
           answers or its time runs out.</p>
@@ -58,10 +60,11 @@
         <div class="cards"></div>
       </section>
 
-      <section class="view" id="unfinished" hidden>
+      <section id="unfinished" hidden>
         <h2 tabindex="-1">Not finished</h2>
-        <p class="lead">The rail was asked for these, or was about to be, and nobody knows yet how it
-          ended. Their budget stays held until somebody has looked. The gateway keeps asking by itself.</p>
+        <p class="lead">The rail was asked for these, or was about to be, and nobody knows yet how
+          it ended. Their budget stays held until somebody has looked. The gateway keeps asking by
+          itself.</p>
         <p class="trouble" role="alert" hidden></p>
         <p class="nothing" hidden>None is open.</p>
         <ul></ul>
@@ -69,26 +72,27 @@
         <p role="status"></p>
       </section>
 
-      <section class="view" id="run" hidden>
+      <section id="run" hidden>
         <h2 tabindex="-1">Runs</h2>
         <form class="ask" id="ask">
           <label for="task">What needs buying?</label>
-          <textarea id="task" name="task" rows="2" maxlength="1000" required aria-describedby="task-help"></textarea>
-          <p class="small" id="task-help">One sentence is enough. What is missing is asked for, and the
-            ceiling always is. Nothing is signed until you confirm it.</p>
+          <textarea id="task" name="task" rows="2" maxlength="1000" required
+            aria-describedby="task-help"></textarea>
+          <p class="small" id="task-help">One sentence is enough. What is missing is asked for, and
+            the ceiling always is. Nothing is signed until you confirm it.</p>
           <p class="samples">For example:
-            <button type="button">Kit out the new engineering office, budget around ₹2,00,000</button>
-            <button type="button">Refresh the design team's hardware, budget around ₹6,00,000</button>
-            <button type="button">Restock consumables for the quarter, budget around ₹45,000</button>
+            <button type="button">Kit out the new engineering office, around ₹2,00,000</button>
+            <button type="button">Refresh the design team's hardware, around ₹6,00,000</button>
+            <button type="button">Restock consumables for the quarter, around ₹45,000</button>
           </p>
-          <label class="tick"><input type="checkbox" id="judge" checked /> Have the monitor judge every payment</label>
+          <label class="tick"><input type="checkbox" id="judge" checked />
+            Have the monitor judge every payment</label>
           <p class="small" id="no-judge" hidden>There is no monitor on this gateway, so nobody would
             judge a payment. The rules are still enforced.</p>
-          <div class="acts">
-            <button type="submit" class="go">Read it</button>
-          </div>
+          <div class="acts"><button type="submit" class="go">Read it</button></div>
         </form>
         <div class="intake" id="intake" hidden></div>
+
         <p class="pick" id="pick" hidden>
           <label for="which-run">Run on the screen</label>
           <select id="which-run"></select>
@@ -101,10 +105,11 @@
           <p class="small">The agents below are what the run reports about itself. What was spent is
             what the ledger says.</p>
           <div class="acts" role="group" aria-label="Show only">
-            <button type="button" class="chip" data-agents="" aria-pressed="true">All</button>
-            <button type="button" class="chip" data-agents="paid" aria-pressed="false">Paid</button>
-            <button type="button" class="chip" data-agents="web" aria-pressed="false">Reads the web</button>
-            <button type="button" class="chip" data-agents="trouble" aria-pressed="false">Waiting or refused</button>
+            <button type="button" class="chip" value="" aria-pressed="true">All</button>
+            <button type="button" class="chip" value="paid" aria-pressed="false">Paid</button>
+            <button type="button" class="chip" value="web" aria-pressed="false">Web</button>
+            <button type="button" class="chip" value="trouble" aria-pressed="false">Waiting or
+              refused</button>
           </div>
           <p role="status"><b id="ended"></b></p>
           <p id="tail"></p>
@@ -112,15 +117,17 @@
         </div>
       </section>
 
-      <section class="view" id="trail" hidden>
+      <section id="trail" hidden>
         <h2 tabindex="-1">Trail</h2>
         <p class="lead">Everything this gateway decided, refusals included, newest first.</p>
         <div class="acts" role="group" aria-label="Show only">
-          <button type="button" class="chip" data-only="" aria-pressed="true">All</button>
-          <button type="button" class="chip" data-only="allowed" aria-pressed="false">Allowed</button>
-          <button type="button" class="chip" data-only="denied" aria-pressed="false">Denied</button>
-          <button type="button" class="chip" data-only="escalated" aria-pressed="false">Escalated</button>
-          <button type="button" class="chip" data-only="unsettled" aria-pressed="false">Unsettled</button>
+          <button type="button" class="chip" value="" aria-pressed="true">All</button>
+          <button type="button" class="chip" value="allowed" aria-pressed="false">Allowed</button>
+          <button type="button" class="chip" value="denied" aria-pressed="false">Denied</button>
+          <button type="button" class="chip" value="escalated"
+            aria-pressed="false">Escalated</button>
+          <button type="button" class="chip" value="unsettled"
+            aria-pressed="false">Unsettled</button>
         </div>
         <p class="trouble" role="alert" hidden></p>
         <p class="small" id="how-much" role="status"></p>
@@ -132,33 +139,34 @@
         <div id="chain" role="status"></div>
       </section>
 
-      <section class="view" id="suppliers" hidden>
+      <section id="suppliers" hidden>
         <h2 tabindex="-1">Suppliers</h2>
-        <p class="lead">Who this gateway has paid, from its own books. A supplier cannot write in them.
-          The name on a payment is the agent's word. Anyone with concerns comes first.</p>
+        <p class="lead">Who this gateway has paid, from its own books. A supplier cannot write in
+          them. The name on a payment is the agent's word. Anyone with concerns comes first.</p>
         <p class="trouble" role="alert" hidden></p>
         <div class="table"></div>
       </section>
 
-      <section class="view" id="agents" hidden>
+      <section id="agents" hidden>
         <h2 tabindex="-1">Agents</h2>
-        <p class="lead">Agents with a card, and the most that any one grant to them may carry. A card
-          binds an agent that goes by its own name: a name in a token is a claim.</p>
+        <p class="lead">Agents with a card, and the most that any one grant to them may carry. A
+          card binds an agent that goes by its own name: a name in a token is a claim.</p>
         <p class="trouble" role="alert" hidden></p>
         <div class="table"></div>
       </section>
 
-      <section class="view" id="policies" hidden>
+      <section id="policies" hidden>
         <h2 tabindex="-1">Policies</h2>
-        <p class="lead">Buying that repeats, under one instruction. A policy does nothing until a person
-          has approved it. After that it buys when it is called on: nothing here runs it on a timer.</p>
+        <p class="lead">Buying that repeats, under one instruction. A policy does nothing until a
+          person has approved it. After that it buys when it is called on: nothing here runs it on
+          a timer.</p>
         <p class="trouble" role="alert" hidden></p>
         <div class="table"></div>
       </section>
     </div>
-    </main>
+  </main>
 
-    <noscript><p class="trouble">The console is drawn by a script, and scripts are off in this
-      browser. <code>pocketchange approvals</code> does the same from a terminal.</p></noscript>
-  </body>
+  <noscript><p class="trouble">The console is drawn by a script, and scripts are off in this
+    browser. <code>pocketchange approvals</code> does the same from a terminal.</p></noscript>
+</body>
 </html>

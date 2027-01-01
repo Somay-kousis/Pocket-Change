@@ -11,7 +11,9 @@ export function outline(value) {
   if (typeof value !== 'object') return value === '' ? plain('empty', 'none') : plain(value)
   const parts = Object.entries(value)
   if (!parts.length) return plain('empty', 'none')
-  if (Array.isArray(value)) return el('ol', { class: 'outline' }, value.map((one) => el('li', {}, outline(one))))
+  if (Array.isArray(value)) {
+    return el('ol', { class: 'outline' }, value.map((one) => el('li', {}, outline(one))))
+  }
   return el('dl', { class: 'outline' }, parts.map(([key, one]) => (
     el('div', {}, el('dt', {}, key || 'no name'), el('dd', {}, outline(one))))))
 }

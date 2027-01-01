@@ -2,7 +2,10 @@
 
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import { answered, begin, later, open, problem, question, quiet, said, settle, words } from './page.js'
+import {
+  answered, begin, has, later, noLine, open, operator,
+  problem, question, quiet, said, settle, visitor, words,
+} from './page.js'
 import { start } from '../console.js'
 
 let running
@@ -12,10 +15,11 @@ async function desk(waiting, answers = {}) {
   const queue = [...waiting]
   const page = open('app.html', quiet({
     'GET /approvals': () => ({ pending: queue }),
-    ...Object.fromEntries(waiting.map((item) => [`POST /approvals/${item.approval_id}`, async (request) => {
-      const answer = await (answers[item.approval_id] ?? answers.answer)?.(request, queue)
-      return answer ?? problem(500, null)
-    }])),
+    ...Object.fromEntries(waiting.map(({ approval_id: id }) => [
+      `POST /approvals/${id}`,
+      async (request) => (
+        await (answers[id] ?? answers.answer)?.(request, queue) ?? problem(500, null)),
+    ])),
   }), { hash: '#waiting' })
   page.queue = queue
   page.leave = (id) => queue.splice(queue.findIndex((q) => q.approval_id === id), 1)
@@ -47,9 +51,7 @@ test('it leads with who gets paid and how much, and then what we know ourselves'
 test('the whole cart is there, to its last level', async () => {
   const page = await desk([question()])
   const text = words(page.card())
-  for (const part of ['lines', 'sku', 'STA-A4-5', 'qty', '40', 'deliver', 'the studio', 'by']) {
-    assert.ok(text.includes(part), part)
-  }
+  has(text, 'lines', 'sku', 'STA-A4-5', 'qty', '40', 'deliver', 'the studio', 'by')
 })
 
 test('who asked and everyone it was handed through are on it', async () => {
@@ -58,7 +60,7 @@ test('who asked and everyone it was handed through are on it', async () => {
   assert.match(text, /pocketchange\.dev\/broker.*pocketchange\.dev\/payer\/apex/)
 })
 
-test('the monitor and the agent are quoted under their own names, and never head the card', async () => {
+test('the monitor and the agent are quoted by name, and never head the card', async () => {
   const item = question({ reason: 'MONITOR SENTENCE', agent_claim: 'AGENT CLAIM' })
   const page = await desk([item])
   for (const heading of page.card().querySelectorAll('h1, h2, h3, h4, h5, h6')) {
@@ -83,7 +85,8 @@ for (const kind of ['threshold', 'payee_total', 'repurchase', 'refused_before', 
 
 test('the record is said to be from when the payment stopped', async () => {
   const page = await desk([question({ payee_record: 'never paid before' })])
-  assert.match(words(page.card()), /record of them\s*never paid before, as it was when this stopped/i)
+  assert.match(words(page.card()),
+    /record of them\s*never paid before, as it was when this stopped/i)
 })
 
 test('what was asked for and what it was cut to are both there', async () => {
@@ -102,8 +105,8 @@ test('a payment to nobody in particular says that', async () => {
 test('a policy shows its rules, and that it repeats', async () => {
   const page = await desk([question({ kind: 'policy' })])
   const text = words(page.card())
-  for (const part of ['₹5,000', 'STA-A4-5', 'reorder_point', 'target_level', 'keep the paper stocked',
-    'it would spend on its own, again and again']) assert.ok(text.includes(part), part)
+  has(text, '₹5,000', 'STA-A4-5', 'reorder_point', 'target_level', 'keep the paper stocked',
+    'it would spend on its own, again and again')
   assert.doesNotMatch(text, /agent (says|claims)|not stated/i, 'no agent wrote it')
 })
 
@@ -121,7 +124,8 @@ test('a field that is missing does not take the card away', async () => {
 })
 
 test('the time that is left runs out on the screen', async () => {
-  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2027-01-01T10:00:00Z') })
+  mock.timers.enable({
+    apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2027-01-01T10:00:00Z') })
   const page = await desk([question({ expires_at: '2027-01-01T10:01:30Z' })])
   assert.match(words(page.card()), /1 min 30 s/)
   mock.timers.tick(31_000)
@@ -182,7 +186,7 @@ async function press(name, answer, { item = question(), leaves = true, then } = 
 test('200: it says so, with the order and what is left', async () => {
   const { page, text } = await press('Approve', answered('approved'))
   assert.match(text, /^Approved/)
-  for (const part of [said('approved').order_id, '₹2,000', 'Apex Stationers', '₹']) assert.ok(text.includes(part), part)
+  has(text, said('approved').order_id, '₹2,000', 'Apex Stationers', '₹')
   assert.ok(!page.button('Approve') && !page.button('Refuse'))
   await page.press(page.button('Clear'))
   assert.equal(page.all('.card').length, 0)
@@ -197,12 +201,13 @@ test('200: a refusal says the budget is back', async () => {
 })
 
 test('200: the refusal that stopped the whole mandate says that as well', async () => {
-  const { text } = await press('Refuse', Response.json({ ...said('refused'), mandate_stopped: true }))
+  const { text } = await press('Refuse', { ...said('refused'), mandate_stopped: true })
   assert.match(text, /mandate is stopped/)
 })
 
 test('200: a policy that was approved may buy, and is not said to do so by itself', async () => {
-  const { text } = await press('Approve', answered('policy approved'), { item: question({ kind: 'policy' }) })
+  const { text } = await press('Approve', answered('policy approved'),
+    { item: question({ kind: 'policy' }) })
   assert.match(text, /^Approved/)
   assert.match(text, /may buy from now on/)
   assert.doesNotMatch(text, /order_|not known|by itself/)
@@ -228,7 +233,8 @@ test('409: it changed. What is waiting now is on the card, and has to be read ag
 })
 
 test('503: everything is stopped, and the question is still there to answer', async () => {
-  const { page, text } = await press('Approve', answered('everything is stopped'), { leaves: false })
+  const { page, text } = await press('Approve', answered('everything is stopped'),
+    { leaves: false })
   assert.match(text, /everything is stopped on this gateway/)
   assert.match(text, /still waiting/)
   assert.equal(page.button('Approve').disabled, false)
@@ -246,7 +252,9 @@ const unknown = (text, page) => {
   assert.match(text, /budget stays held/i)
   assert.match(text, /do not press again/i)
   assert.doesNotMatch(text, /^(Approved|Refused|Not done|Not paid)/)
-  for (const name of ['Approve', 'Refuse']) assert.ok(page.button(name)?.disabled ?? true, `${name} is on`)
+  for (const name of ['Approve', 'Refuse']) {
+    assert.ok(page.button(name)?.disabled ?? true, `${name} is on`)
+  }
 }
 
 test('504: the rail did not answer, so nobody knows', async () => {
@@ -258,7 +266,7 @@ test('504: the rail did not answer, so nobody knows', async () => {
 for (const [what, answer] of [
   ['a server error with no reason', () => new Response('Internal Server Error', { status: 500 })],
   ['a front end that gave up', () => new Response('<html>upstream</html>', { status: 503 })],
-  ['a line that broke', () => { throw new TypeError('Failed to fetch') }],
+  ['a line that broke', noLine],
   ['a yes that cannot be read', () => new Response('{"order_id": "ord')],
 ]) {
   test(`${what} is not a no: nobody knows`, async () => {
@@ -298,33 +306,39 @@ test('looking again at one that has gone says where to find out', async () => {
 })
 
 test('a refusal whose answer was lost does not speak of a payment', async () => {
-  const { text } = await press('Refuse', () => { throw new TypeError('x') }, { leaves: false })
+  const { text } = await press('Refuse', noLine, { leaves: false })
   assert.match(text, /nobody knows/i)
   assert.match(text, /refusal/i)
   assert.doesNotMatch(text, /paid/)
 })
 
 test('a policy whose answer was lost does not speak of a payment or a budget', async () => {
-  const { text } = await press('Approve', () => { throw new TypeError('x') }, { item: question({ kind: 'policy' }), leaves: false })
+  const { text } = await press('Approve', noLine,
+    { item: question({ kind: 'policy' }), leaves: false })
   assert.match(text, /nobody knows/i)
   assert.match(text, /do not press again/i)
   assert.doesNotMatch(text, /paid|budget/)
 })
 
 test('401: the sign-in comes back, and the answer is not lost in silence', async () => {
-  const { page, text } = await press('Approve', answered('GET /audit, signed out'), { leaves: false })
+  const { page, text } = await press('Approve', answered('GET /audit, signed out'),
+    { leaves: false })
   assert.ok(page.shown('#sign-in'))
   assert.equal(text, '', 'the card is behind the sign-in')
   page.one('[name=credential]').value = 'the right one'
-  page.answers['POST /session'] = { signed_in: true, needed: true }
+  page.answers['POST /session'] = operator
   page.one('#sign-in').requestSubmit()
   await settle()
   assert.match(words(page.card()), /nothing was decided/i)
   assert.equal(page.button('Approve').disabled, false)
 })
 
-for (const [status, detail] of [[422, [{ loc: ['body', 'note'], msg: 'too long' }]], [429, { denied: 'slow down' }],
-  [404, 'no approval ap_1'], [500, { denied: 'the gateway failed while deciding this: KeyError' }]]) {
+for (const [status, detail] of [
+  [422, [{ loc: ['body', 'note'], msg: 'too long' }]],
+  [429, { denied: 'slow down' }],
+  [404, 'no approval ap_1'],
+  [500, { denied: 'the gateway failed while deciding this: KeyError' }],
+]) {
   test(`${status}: the reason is on the card`, async () => {
     const { text } = await press('Approve', problem(status, detail), { leaves: false })
     assert.match(text, /too long|slow down|no approval|KeyError/)
@@ -334,7 +348,8 @@ for (const [status, detail] of [[422, [{ loc: ['body', 'note'], msg: 'too long' 
 // --- the queue -------------------------------------------------------------------
 
 test('a queue that could not be read is not an empty one', async () => {
-  const page = open('app.html', quiet({ 'GET /approvals': problem(500, null) }), { hash: '#waiting' })
+  const page = open('app.html', quiet({ 'GET /approvals': problem(500, null) }),
+    { hash: '#waiting' })
   running = await begin(start)
   assert.match(page.text('#waiting .trouble'), /could not be read.*500/)
   assert.ok(!page.shown('#waiting .nothing'))
@@ -358,7 +373,8 @@ test('reading the queue again leaves a note that is being typed alone', async ()
 })
 
 test('a card that goes does not move the next one under the finger', async () => {
-  const page = await desk([question(), question({ approval_id: 'ap_2', digest: 'e', payee: 'Second' })])
+  const second = question({ approval_id: 'ap_2', digest: 'e', payee: 'Second' })
+  const page = await desk([question(), second])
   page.queue.shift()
   await running.look()
   assert.equal(page.all('.card').length, 2)
@@ -375,7 +391,10 @@ test('how many are waiting is known from every view', async () => {
 })
 
 test('an old answer about the queue does not bring back what was decided', async () => {
-  const page = await desk([question()], { answer: (_, queue) => { queue.length = 0; return answered('approved') } })
+  const page = await desk([question()], { answer: (_, queue) => {
+    queue.length = 0
+    return answered('approved')
+  } })
   const slow = later(), old = { pending: [question()] }
   page.answers['GET /approvals'] = () => slow.answer
   const looking = running.look()
@@ -391,7 +410,7 @@ test('an old answer about the queue does not bring back what was decided', async
 
 test('on a public demo anybody can read it, and only the operator can answer', async () => {
   const page = open('app.html', quiet({
-    'GET /session': { signed_in: false, needed: false }, 'GET /approvals': { pending: [question()] },
+    'GET /session': visitor, 'GET /approvals': { pending: [question()] },
   }), { hash: '#waiting' })
   running = await begin(start)
   assert.ok(page.shown('.card'))

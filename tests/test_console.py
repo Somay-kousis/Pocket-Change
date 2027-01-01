@@ -25,12 +25,18 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from pocketchange import access, gateway
-from pocketchange.memory import ReorderRule, new_order
-from pocketchange.monitor import Verdict
-from pocketchange.razorpay_client import PaymentError, PaymentUnknown
-from tests._operator import approve
-from tests.attacks.conftest import Gateway
+from tests._operator import OPERATOR_TOKEN, approve
+
+if __name__ == "__main__":
+    # Importing the gateway builds one. It must not find a .env or keep a key.
+    os.environ.update({"POCKETCHANGE_NO_DOTENV": "1", "POCKETCHANGE_EPHEMERAL_KEYS": "1",
+                       "POCKETCHANGE_OPERATOR_TOKEN": OPERATOR_TOKEN})
+
+from pocketchange import access, gateway  # noqa: E402
+from pocketchange.memory import ReorderRule, new_order  # noqa: E402
+from pocketchange.monitor import Verdict  # noqa: E402
+from pocketchange.razorpay_client import PaymentError, PaymentUnknown  # noqa: E402
+from tests.attacks.conftest import Gateway  # noqa: E402
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 DIST = FRONTEND / "dist"
@@ -322,7 +328,5 @@ def test_vite_passes_on_every_path_the_gateway_has():
 
 
 if __name__ == "__main__":
-    os.environ.update({"POCKETCHANGE_NO_DOTENV": "1", "POCKETCHANGE_EPHEMERAL_KEYS": "1",
-                       "POCKETCHANGE_OPERATOR_TOKEN": "test-operator-credential"})
     made = {"answers": answers, "recording": recording}[sys.argv[1]]
     print(json.dumps(made(Gateway()), indent=1))

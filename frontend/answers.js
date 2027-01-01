@@ -6,32 +6,40 @@
 
 import { money } from './words.js'
 
-/** The gateway said yes to being told. */
+/** The gateway took the answer. */
 export function done(item, decision, body) {
   const approved = decision === 'approve'
   if (item.kind === 'policy') {
-    return { then: 'closed', say: approved
-      ? 'Approved. This policy may buy from now on.' : 'Refused. This policy stays off.' }
+    return closed(approved ? 'Approved. This policy may buy from now on.'
+      : 'Refused. This policy stays off.')
   }
   if (!approved) {
-    return { then: 'closed', say: 'Refused. The budget is back, and this payment is not asked about again '
-      + `under its mandate.${body.mandate_stopped ? ' It was one refusal too many: the whole mandate is stopped.' : ''}` }
+    return closed('Refused. The budget is back, and this payment is not asked about again under '
+      + 'its mandate.'
+      + `${body.mandate_stopped ? ' It was one refusal too many: the mandate is stopped.' : ''}`)
   }
-  const rest = Number.isFinite(body.remaining_paise) ? ` ${money(body.remaining_paise)} is left on the mandate.` : ''
-  return { then: 'closed', say: `Approved. Order ${body.order_id || 'without a number'}: `
-    + `${money(body.amount_paise)} to ${body.payee || 'nobody in particular'}.${rest}` }
+  const { order_id: order, payee, amount_paise: amount, remaining_paise: rest } = body
+  return closed(`Approved. Order ${order || 'without a number'}: ${money(amount)} to `
+    + `${payee || 'nobody in particular'}.`
+    + `${Number.isFinite(rest) ? ` ${money(rest)} is left on the mandate.` : ''}`)
 }
 
 /** It said anything else, or nothing. */
 export function failed(item, decision, problem) {
-  const { status, message } = problem
-  if (status === 401) return { then: 'open', say: 'Nothing was decided, because you were signed out. Answer it again.' }
+  if (problem.status === 401) {
+    return open('Nothing was decided, because you were signed out. Answer it again.')
+  }
   if (problem.unknown) {
     const policy = item.kind === 'policy'
-    const what = policy ? 'your answer was taken' : decision === 'approve' ? 'this was paid' : 'your refusal was taken'
-    return { then: 'unknown', say: `Nobody knows yet whether ${what} (${message}).`
-      + `${policy ? '' : ' The budget stays held until it is known.'} Do not press again.` }
+    const what = policy ? 'your answer was taken'
+      : decision === 'approve' ? 'this was paid' : 'your refusal was taken'
+    return { then: 'unknown', say: `${problem.says(what)}`
+      + `${policy ? '' : ' The budget stays held until that is known.'} Do not press again.` }
   }
-  if (status === 502) return { then: 'closed', say: `Not paid, and the budget is back: ${message}.` }
-  return { then: 'open', say: `Not done: ${message}.` }
+  // The rail itself said no, so the question is used up and nothing was charged.
+  if (problem.status === 502) return closed(problem.says('', 'Not paid, and the budget is back'))
+  return open(problem.says('', 'Not done'))
 }
+
+const closed = (say) => ({ then: 'closed', say })
+const open = (say) => ({ then: 'open', say })

@@ -97,7 +97,11 @@ export async function start() {
     await Promise.all([status, ...(desk.open ? open : [])].map((part) => part.load()))
   }
 
-  const named = () => (Object.hasOwn(VIEWS, location.hash.slice(1)) ? location.hash.slice(1) : undefined)
+  /** The view in the address, if it is one. */
+  function named() {
+    const name = location.hash.slice(1)
+    return Object.hasOwn(VIEWS, name) ? name : undefined
+  }
 
   function show(name) {
     view = name

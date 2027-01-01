@@ -9,10 +9,11 @@ export function money(paise) {
     minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 })}`
 }
 
-export const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`
+export const count = (n, one, many = `${one}s`) =>
+  `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`
 
-const CLOCK = new Intl.DateTimeFormat('en-IN', {
-  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+const CLOCK = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 
 /** A moment, on this person's clock. */
 export function when(iso) {
@@ -54,6 +55,8 @@ const SILENT = new Map([
 export function judged(detail) {
   const { monitor, monitor_ran: ran } = detail ?? {}
   const silent = SILENT.get(monitor)
-  if (ran === false || (silent && ran !== true)) return `Nobody judged this${silent ? `: ${silent}` : ''}.`
+  if (ran === false || (silent && ran !== true)) {
+    return silent ? `Nobody judged this: ${silent}.` : 'Nobody judged this.'
+  }
   return THOUGHT.get(monitor) ?? (monitor ? `The monitor said: ${monitor}.` : '')
 }

@@ -4,6 +4,7 @@
 // function of the request that returns either. What is not in the table is a 404, as it is there.
 // Nothing here opens a connection.
 
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { afterEach, mock } from 'node:test'
 import { JSDOM } from 'jsdom'
@@ -39,8 +40,13 @@ export function open(name, answers = {}, { kept = {}, hash = '' } = {}) {
     }
     addEventListener(kind, act) { (this.listeners[kind] ??= []).push(act) }
     close() { this.readyState = 2 }
-    say(kind, data) { for (const act of this.listeners[kind] ?? []) act({ data: JSON.stringify(data) }) }
-    fail(readyState) { this.readyState = readyState; for (const act of this.listeners.error ?? []) act({}) }
+    say(kind, data) {
+      for (const act of this.listeners[kind] ?? []) act({ data: JSON.stringify(data) })
+    }
+    fail(readyState) {
+      this.readyState = readyState
+      for (const act of this.listeners.error ?? []) act({})
+    }
   })
 
   const all = (where) => [...dom.window.document.querySelectorAll(where)]
@@ -49,7 +55,10 @@ export function open(name, answers = {}, { kept = {}, hash = '' } = {}) {
     one: (where) => dom.window.document.querySelector(where),
     text: (where) => all(where).map((e) => words(e)).join('\n'),
     asked: (route) => sent.filter((r) => `${r.method} ${r.path.split('?')[0]}` === route),
-    press: async (what) => { (typeof what === 'string' ? all(what)[0] : what).click(); await settle() },
+    press: async (what) => {
+      (typeof what === 'string' ? all(what)[0] : what).click()
+      await settle()
+    },
     shown: (where) => all(where).some((e) => !e.closest('[hidden]')),
   }
 }
@@ -66,8 +75,20 @@ export function words(element) {
   return copy.textContent.replace(/\s+/g, ' ').trim()
 }
 
+/** Each of these is in there, and when one is not, which. */
+export function has(text, ...parts) {
+  for (const part of parts) assert.ok(text.includes(part), `"${part}" is missing from: ${text}`)
+}
+
 /** An answer that is not a yes, shaped the way FastAPI shapes it. */
 export const problem = (status, detail) => Response.json({ detail }, { status })
+export const noBooks = problem(503, { denied: 'the gateway cannot reach its own records' })
+/** What `fetch` does when nobody is at the other end. */
+export const noLine = () => { throw new TypeError('Failed to fetch') }
+
+export const stranger = { signed_in: false, needed: true }
+export const visitor = { signed_in: false, needed: false }      // of a public demo
+export const operator = { signed_in: true, needed: true }
 
 /** Let everything that is waiting on an answer go on. */
 export const settle = async (turns = 12) => {
@@ -118,7 +139,7 @@ export const question = (changes = {}) => ({
 
 /** A gateway on which somebody is signed in and nothing is going on. */
 export const quiet = (changes = {}) => ({
-  'GET /session': { signed_in: true, needed: true },
+  'GET /session': operator,
   'GET /status': said('GET /status'),
   'GET /approvals': { pending: [] },
   'GET /unsettled': { unsettled: [] },

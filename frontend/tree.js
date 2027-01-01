@@ -5,7 +5,8 @@
 // a word where a list belongs used to stop the page from drawing anything at all.
 
 const text = (value) => (typeof value === 'string' ? value : '')
-const texts = (value) => (Array.isArray(value) ? value.filter((one) => typeof one === 'string') : [])
+const texts = (value) => (Array.isArray(value) ? value : [])
+  .filter((one) => typeof one === 'string')
 const number = (value) => (Number.isFinite(value) ? value : null)
 const isDepth = (value) => Number.isInteger(value) && value >= 0 && value <= 32
 
@@ -34,7 +35,8 @@ const HAPPENED = {
   escalated(node, d) { Object.assign(node, { state: 'waiting', note: text(d.reason) }) },
   denied(node, d) { Object.assign(node, { state: 'refused', note: text(d.reason) }) },
   bound_hit(node, d) {
-    node.note = text(d.critique) ? `a second model refused this plan: ${d.critique}` : text(d.reason)
+    const said = text(d.critique)
+    node.note = said ? `a second model refused this plan: ${said}` : text(d.reason)
     // Most of these are only where splitting ends. Marking them all would teach people to
     // look past the ones that are faults.
     if (d.fault === true) Object.assign(node, { state: 'refused', fault: true })
@@ -50,9 +52,9 @@ export function build(events) {
     if (!nodes.has(id)) {
       const above = nodes.get(event.parent_id)
       nodes.set(id, {
-        id, parent: text(event.parent_id), task: '', budget: null, tools: [], sourcing: '', supplier: '',
-        sourcesFor: '', helper: false, broker: false, blocks: [], size: null, expires: '', state: 'named',
-        note: '', fault: false,
+        id, parent: text(event.parent_id), state: 'named', note: '', fault: false, task: '',
+        budget: null, tools: [], sourcing: '', supplier: '', sourcesFor: '', helper: false,
+        broker: false, blocks: [], size: null, expires: '',
         depth: isDepth(event.depth) ? event.depth : above ? above.depth + 1 : 0 })
     }
     const detail = event.detail
@@ -68,12 +70,15 @@ const OVER = new Set(['split', 'paid', 'waiting', 'refused'])
 /** What there is to say about the whole of it. What was spent is not in here: the ledger knows. */
 export function tally({ nodes, layers }) {
   const all = [...nodes.values()]
-  const are = (state) => all.filter((node) => node.state === state && !node.helper).length
-  const under = Map.groupBy(all.filter((node) => node.parent && !node.helper), (node) => node.parent)
+  const work = all.filter((node) => !node.helper)
+  const are = (state) => work.filter((node) => node.state === state).length
+  const under = Map.groupBy(work.filter((node) => node.parent), (node) => node.parent)
   return {
     agents: all.length,
-    lookers: all.filter((node) => node.helper).length,
-    paid: are('paid'), waiting: are('waiting'), refused: all.filter((node) => node.state === 'refused').length,
+    lookers: all.length - work.length,
+    paid: are('paid'),
+    waiting: are('waiting'),
+    refused: all.filter((node) => node.state === 'refused').length,
     depth: layers.at(-1)?.depth ?? 0,
     widest: Math.max(0, ...[...under.values()].map((children) => children.length)),
     faults: all.filter((node) => node.fault).map((node) => node.note),

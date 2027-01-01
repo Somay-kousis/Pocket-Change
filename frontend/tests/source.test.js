@@ -11,11 +11,15 @@ const files = (ending) => readdirSync(here).filter((name) => name.endsWith(endin
 const read = (name) => readFileSync(new URL(name, here), 'utf8')
 
 // Everything in a browser that reads a string as markup or as code.
-const READS_MARKUP = /innerHTML|outerHTML|insertAdjacentHTML|document\.write|setHTML|parseFromString|createContextualFragment|srcdoc|\beval\b|new Function|javascript:/
+const READS_MARKUP = new RegExp(['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document\\.write',
+  'setHTML', 'parseFromString', 'createContextualFragment', 'srcdoc', '\\beval\\b',
+  'new Function', 'javascript:'].join('|'))
 
 test('no script here can read a string as markup', () => {
   assert.ok(files('.js').length > 5, 'the scripts have moved')
-  for (const name of files('.js')) assert.equal(read(name).match(READS_MARKUP)?.[0], undefined, name)
+  for (const name of files('.js')) {
+    assert.equal(read(name).match(READS_MARKUP)?.[0], undefined, name)
+  }
 })
 
 for (const name of files('.html')) {
@@ -29,7 +33,8 @@ for (const name of files('.html')) {
     }
     for (const element of all) {
       for (const { name: attribute, value } of element.attributes) {
-        assert.ok(attribute !== 'style' && !attribute.startsWith('on'), `${attribute} on ${element.tagName}`)
+        assert.ok(attribute !== 'style' && !attribute.startsWith('on'),
+          `${attribute} on ${element.tagName}`)
         if (attribute === 'src' || (attribute === 'href' && element.tagName === 'LINK')) {
           assert.match(value, /^\/(?!\/)/, 'from this origin, and not inline')
         }
@@ -40,7 +45,8 @@ for (const name of files('.html')) {
 
 test('the styles load nothing from anywhere else', () => {
   for (const name of files('.css')) {
-    for (const [, where] of read(name).matchAll(/(?:url\(|@import\s+(?!url))\s*['"]?([^'")\s]+)/g)) {
+    const loads = read(name).matchAll(/(?:url\(|@import\s+(?!url))\s*['"]?([^'")\s]+)/g)
+    for (const [, where] of loads) {
       assert.match(where, /^(\.\/|\/|@fontsource\/)/, `${name} loads ${where}`)
     }
   }

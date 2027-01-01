@@ -5,12 +5,13 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { begin, open, problem, question, quiet, said, settle } from './page.js'
+import { begin, open, problem, question, quiet, said, settle, stranger } from './page.js'
 import { start } from '../console.js'
 
 let running
 
-const MARKUP = '"><img src=x onerror="stolen()"><script>stolen()</script><a href="javascript:stolen()">here</a>'
+const MARKUP = '"><img src=x onerror="stolen()"><script>stolen()</script>'
+  + '<a href="javascript:stolen()">here</a>'
 
 /** The same shape, with every string (and every name in `names`) turned hostile. */
 function poison(value, { keep = [], names = false } = {}) {
@@ -58,9 +59,10 @@ const LISTS = {
 
 for (const [where, [route, answer]] of Object.entries(LISTS)) {
   test(`${route}: every field is text on the page`, async () => {
-    const page = await console_({ [route]: answer }, where.match(/^#\w+/)[0].replace('#about', '#run'))
+    const view = where.match(/^#\w+/)[0].replace('#about', '#run')
+    const page = await console_({ [route]: answer }, view)
     assert.ok(page.all(where).length, 'nothing was drawn')
-    assert.ok(page.all(where).some((e) => e.textContent.includes(MARKUP)), 'it is not there as text')
+    assert.ok(page.all(where).some((e) => e.textContent.includes(MARKUP)), 'it is not text')
     clean(page)
   })
 }
@@ -73,7 +75,9 @@ test('the names in a cart are text as well', async () => {
 })
 
 test('an answer to a decision, and a refusal, are text', async () => {
-  for (const answer of [poison(said('approved')), problem(409, { denied: MARKUP }), problem(409, MARKUP)]) {
+  const answers = [
+    poison(said('approved')), problem(409, { denied: MARKUP }), problem(409, MARKUP)]
+  for (const answer of answers) {
     const page = await console_({ 'GET /approvals': { pending: [question()] },
       [`POST /approvals/${question().approval_id}`]: answer }, '#waiting')
     await page.press(page.all('.card button').find((b) => b.textContent === 'Approve'))
@@ -83,7 +87,8 @@ test('an answer to a decision, and a refusal, are text', async () => {
 })
 
 test('a refusal to sign in is text', async () => {
-  const page = await console_({ 'GET /session': { signed_in: false, needed: true }, 'POST /session': problem(401, { denied: MARKUP }) })
+  const page = await console_({
+    'GET /session': stranger, 'POST /session': problem(401, { denied: MARKUP }) })
   page.one('[name=credential]').value = 'a-credential-of-length'
   page.one('#sign-in').requestSubmit()
   await settle()
@@ -92,7 +97,8 @@ test('a refusal to sign in is text', async () => {
 })
 
 test('what the gateway says about its chain is text', async () => {
-  for (const verdict of [poison(said('GET /audit/verify')), { ok: false, entries: 1, broken_at: MARKUP, proves: MARKUP }]) {
+  const broken = { ok: false, entries: 1, broken_at: MARKUP, proves: MARKUP }
+  for (const verdict of [poison(said('GET /audit/verify')), broken]) {
     const page = await console_({ 'GET /audit/verify': verdict }, '#trail')
     await page.press('#check-chain')
     await settle()

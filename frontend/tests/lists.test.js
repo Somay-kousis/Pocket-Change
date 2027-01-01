@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { begin, open, problem, quiet, said, settle, words } from './page.js'
+import { begin, has, noBooks, open, quiet, said, settle, words } from './page.js'
 import { start } from '../console.js'
 
 let running
@@ -15,7 +15,7 @@ async function view(name, answers) {
 const supplier = (id, changes) => ({ ...said('GET /counterparties').counterparties[0], id,
   orders: 1, total_paise: 100, escalated: 0, vetoed: 0, injections: 0, trouble: 0, ...changes })
 
-test('suppliers: whoever there are concerns about comes first, however much was bought', async () => {
+test('suppliers: concerns come first, however much was bought elsewhere', async () => {
   const page = await view('suppliers', { 'GET /counterparties': { counterparties: [
     supplier('big', { orders: 400, total_paise: 90_000_000 }),
     supplier('bad', { vetoed: 2, injections: 1, escalated: 3, trouble: 6 }),
@@ -35,9 +35,11 @@ test('suppliers: one we never paid is not one we paid nothing', async () => {
 
 test('agents: what each may hold, for one grant, and who is out of service', async () => {
   const [one, two] = said('GET /agents').agents
-  const page = await view('agents', { 'GET /agents': { agents: [one, { ...two, approved: false }] } })
+  const agents = [one, { ...two, approved: false }]
+  const page = await view('agents', { 'GET /agents': { agents } })
   const rows = page.rows()
-  assert.match(rows[0], /procurement-shopper@1\.0\.0.*engineering.*search.*cart.*₹6,00,000.*in service/i)
+  has(rows[0], 'procurement-shopper@1.0.0', 'engineering', 'search, cart', '₹6,00,000',
+    'in service')
   assert.match(rows[1], /withdrawn/i)
   assert.match(page.text('#agents thead'), /one grant/i)
 })
@@ -62,10 +64,10 @@ for (const [name, route, empty, nothing] of [
   test(`${name}: nothing there, and not readable, are two different things`, async () => {
     const page = await view(name, { [route]: empty })
     assert.match(page.text(`#${name}`), nothing)
-    page.answers[route] = problem(503, { denied: 'the gateway cannot reach its own records' })
+    page.answers[route] = noBooks
     await running.look()
     assert.match(page.text(`#${name} .trouble`), /could not be read.*cannot reach its own records/)
-    const other = await view(name, { [route]: problem(503, { denied: 'the gateway cannot reach its own records' }) })
+    const other = await view(name, { [route]: noBooks })
     assert.doesNotMatch(other.text(`#${name}`), nothing)
   })
 }
@@ -78,6 +80,6 @@ test('a view is only asked for when it is open', async () => {
   await settle(30)
   assert.ok(page.shown('#agents') && !page.shown('#suppliers'))
   assert.equal(page.asked('GET /agents').length, 1)
-  assert.equal(document.activeElement, page.one('#agents h2'), 'the keyboard is still somewhere else')
+  assert.equal(document.activeElement, page.one('#agents h2'), 'the keyboard is elsewhere')
   assert.equal(page.one('#views [aria-current]').hash, '#agents')
 })

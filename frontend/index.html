@@ -1,142 +1,149 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Pocket Change gives an AI agent a spending limit it cannot pass, and lets you take it back at any moment. Test mode only." />
-    <title>Pocket Change</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="stylesheet" href="/landing.css" />
-  </head>
-  <body>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description"
+    content="A spending limit for AI agents that they cannot pass and you can take back. Test mode." />
+  <title>Pocket Change</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/landing.css" />
+</head>
+<body>
 
-    <header class="cover" id="cover">
-      <div class="cover-top">
-        <span class="cover-meta">Test mode only. Apache-2.0</span>
-        <nav class="cover-nav" aria-label="On this page">
-          <a href="#guarantees">What holds</a>
-          <a href="#limits">What does not</a>
-          <a href="#the-shape">The shape</a>
-          <a href="#trail">The trail</a>
-          <a href="https://github.com/Somay-kousis/Pocket-Change" rel="noopener">GitHub</a>
-        </nav>
-      </div>
+  <header class="cover" id="cover">
+    <div class="cover-top">
+      <span class="cover-meta">Test mode only. Apache-2.0</span>
+      <nav class="cover-nav" aria-label="On this page">
+        <a href="#guarantees">What holds</a>
+        <a href="#limits">What does not</a>
+        <a href="#the-shape">The shape</a>
+        <a href="#trail">The trail</a>
+        <a href="https://github.com/Somay-kousis/Pocket-Change" rel="noopener">GitHub</a>
+      </nav>
+    </div>
 
-      <div class="cover-centre">
-        <h1 class="cover-title" aria-label="Pocket Change">
-          <span class="ct-line">POCKET</span>
-          <span class="ct-line ct-line-2">CHANGE</span>
-        </h1>
-        <p class="cover-deck">
-          Bounded, revocable spending authority for AI agents.<br />
-          It assumes that the agent is already compromised.
-        </p>
-      </div>
+    <div class="cover-centre">
+      <h1 class="cover-title" aria-label="Pocket Change">
+        <span class="ct-line">POCKET</span>
+        <span class="ct-line ct-line-2">CHANGE</span>
+      </h1>
+      <p class="cover-deck">
+        Bounded, revocable spending authority for AI agents.<br />
+        It assumes that the agent is already compromised.
+      </p>
+    </div>
 
-      <div class="cover-bottom">
-        <ul class="cover-stats">
-          <li><span class="cs-n" id="stat-bounds">7</span> bounds on a run, none of them a model</li>
-          <li><span class="cs-n" id="stat-tests">831</span> tests, all offline</li>
-          <li id="vectors"><span class="cs-n" id="stat-sok">10/12</span> <span id="sok-says">SoK vectors defended</span></li>
+    <div class="cover-bottom">
+      <ul class="cover-stats">
+        <li><span class="cs-n" id="stat-bounds">7</span> bounds on a run, none of them a model</li>
+        <li><span class="cs-n" id="stat-tests">831</span> tests, all offline</li>
+        <li id="vectors"><span class="cs-n" id="stat-sok">10/12</span>
+          <span id="sok-says">SoK vectors defended</span></li>
+      </ul>
+      <a class="btn-primary" href="/app.html">Open the console</a>
+      <p class="cover-now" id="now"></p>
+    </div>
+  </header>
+
+  <main>
+    <section class="dark" id="guarantees">
+      <div class="section-inner">
+        <h2>What holds, whatever the agent does.</h2>
+        <p class="section-sub">Signatures, comparisons and one ledger do this. A model takes part
+          only where it says monitor, and it can ask or refuse. It cannot allow.</p>
+
+        <ol class="guarantee-list">
+          <li>
+            <h3>The limit is in the signed token</h3>
+            <p>Budget, scope, expiry, depth and, if you name them, the payees are in a token the
+              gateway signs. Handing it on adds a signed block, and a block can only narrow what is
+              above it. Nobody who holds one can widen it.</p>
+            <span class="g-kind">token</span>
+          </li>
+          <li>
+            <h3>One running total for the whole tree</h3>
+            <p>A payment takes one hold, over the mandate and every delegated budget down to the
+              payer's own. All of them move or none does, however many agents pay at once.</p>
+            <span class="g-kind">ledger</span>
+          </li>
+          <li>
+            <h3>The same payment sent twice is one order</h3>
+            <p>The key covers the cart, the amount and the payee, and the agent does not get to
+              choose it. Razorpay returns the first order for a repeated receipt, and every order
+              here asks for that.</p>
+            <span class="g-kind">ledger</span>
+          </li>
+          <li>
+            <h3>A lost answer does not free the budget</h3>
+            <p>When the rail does not answer, an order may exist. The budget stays held until
+              somebody has looked. The gateway keeps looking, and a person can make it look now.</p>
+            <span class="g-kind">ledger</span>
+          </li>
+          <li>
+            <h3>It can be stopped</h3>
+            <p>One token, one branch, or everything at once. Every payment asks first whether its
+              token was stopped. What the rail was already asked for is not called back.</p>
+            <span class="g-kind">gateway</span>
+          </li>
+          <li>
+            <h3>A copied token can be made worthless</h3>
+            <p>A token can be made out to a key. Each request is then signed by that key, for that
+              request only, and works once. A token made out to nobody works for whoever has it.</p>
+            <span class="g-kind">token</span>
+          </li>
+          <li>
+            <h3>A second opinion on each payment</h3>
+            <p>A model reads the payment beside what was authorised. It can ask for less, or for a
+              person. When it does not answer, a tenth of a mandate may go through unjudged and
+              the rest waits for a person. With no model set up nobody judges, and the record of
+              every payment says so.</p>
+            <span class="g-kind">monitor</span>
+          </li>
+          <li>
+            <h3>The record can be checked without us</h3>
+            <p>Every decision is written down, refusals included, and the log is signed after each
+              entry. One small program checks it with the public key and asks the gateway nothing.
+              Every receipt carries the signature of that moment: keep it, and no log without
+              that payment will ever match it.</p>
+            <span class="g-kind">audit</span>
+          </li>
+          <li>
+            <h3>A supplier cannot write its own record</h3>
+            <p>Its review count is never used as ours. What we know of a supplier is what we paid
+              it, what a person refused, and which of its pages spoke to our agent instead of
+              describing goods.</p>
+            <span class="g-kind">ledger</span>
+          </li>
+        </ol>
+
+        <h2 id="limits">What it does not do.</h2>
+        <ul class="limits">
+          <li><b>Move money.</b> Test mode only. Keys that are not test keys are refused.</li>
+          <li><b>Know that somebody paid.</b> An order is not a payment. It asks for one, and it
+            counts as spent whether or not anybody pays it.</li>
+          <li><b>Know who a name belongs to.</b> A name in a token is a claim, and so is the payee
+            on a payment. A mandate can list who may be paid.</li>
+          <li><b>Know a fair price.</b> No cart is compared with a price list.</li>
+          <li><b>Run twice on the same books.</b> One gateway per store. A second one is stopped
+            when it tries to write.</li>
         </ul>
-        <a class="btn-primary" href="/app.html">Open the console</a>
-        <p class="cover-now" id="now"></p>
       </div>
-    </header>
+    </section>
 
-    <main>
-      <section class="dark" id="guarantees">
-        <div class="section-inner">
-          <h2>What holds, whatever the agent does.</h2>
-          <p class="section-sub">Signatures, comparisons and one ledger do this. A model takes part only
-            where it says monitor, and it can ask or refuse. It cannot allow.</p>
+    <section id="the-shape">
+      <div class="section-inner">
+        <h2>The shape.</h2>
+        <p class="section-sub">One task becomes a tree of agents. Each of them gets a token narrower
+          than the one above it.</p>
 
-          <ol class="guarantee-list">
-            <li>
-              <h3>The limit is in the signed token</h3>
-              <p>Budget, scope, expiry, depth and, if you name them, the payees are in a token the
-                gateway signs. Handing it on adds a signed block, and a block can only narrow what is
-                above it. Nobody who holds one can widen it.</p>
-              <span class="g-kind">token</span>
-            </li>
-            <li>
-              <h3>One running total for the whole tree</h3>
-              <p>A payment takes one hold, over the mandate and every delegated budget down to the
-                payer's own. All of them move or none does, however many agents pay at once.</p>
-              <span class="g-kind">ledger</span>
-            </li>
-            <li>
-              <h3>The same payment sent twice is one order</h3>
-              <p>The key covers the cart, the amount and the payee, and the agent does not get to
-                choose it. Razorpay returns the first order for a repeated receipt, and every order
-                here asks for that.</p>
-              <span class="g-kind">ledger</span>
-            </li>
-            <li>
-              <h3>A lost answer does not free the budget</h3>
-              <p>When the rail does not answer, an order may exist. The budget stays held until
-                somebody has looked. The gateway keeps looking, and a person can make it look now.</p>
-              <span class="g-kind">ledger</span>
-            </li>
-            <li>
-              <h3>It can be stopped</h3>
-              <p>One token, one branch, or everything at once. Every payment asks first whether its
-                token was stopped. What the rail was already asked for is not called back.</p>
-              <span class="g-kind">gateway</span>
-            </li>
-            <li>
-              <h3>A copied token can be made worthless</h3>
-              <p>A token can be made out to a key. Each request is then signed by that key, for that
-                request only, and works once. A token made out to nobody works for whoever has it.</p>
-              <span class="g-kind">token</span>
-            </li>
-            <li>
-              <h3>A second opinion on each payment</h3>
-              <p>A model reads the payment beside what was authorised. It can ask for less, or for a
-                person. When it does not answer, a tenth of a mandate may go through unjudged and
-                the rest waits for a person. With no model set up nobody judges, and the record of
-                every payment says so.</p>
-              <span class="g-kind">monitor</span>
-            </li>
-            <li>
-              <h3>The record can be checked without us</h3>
-              <p>Every decision is written down, refusals included, and the log is signed after each
-                entry. One small program checks it with the public key and asks the gateway nothing.
-                Every receipt carries the signature of that moment: keep it, and no log without
-                that payment will ever match it.</p>
-              <span class="g-kind">audit</span>
-            </li>
-            <li>
-              <h3>A supplier cannot write its own record</h3>
-              <p>Its review count is never used as ours. What we know of a supplier is what we paid
-                it, what a person refused, and which of its pages spoke to our agent instead of
-                describing goods.</p>
-              <span class="g-kind">ledger</span>
-            </li>
-          </ol>
-
-          <h2 id="limits">What it does not do.</h2>
-          <ul class="limits">
-            <li><b>Move money.</b> Test mode only. Keys that are not test keys are refused.</li>
-            <li><b>Know that somebody paid.</b> An order is not a payment. It asks for one, and it
-              counts as spent whether or not anybody pays it.</li>
-            <li><b>Know who a name belongs to.</b> A name in a token is a claim, and so is the payee
-              on a payment. A mandate can list who may be paid.</li>
-            <li><b>Know a fair price.</b> No cart is compared with a price list.</li>
-            <li><b>Run twice on the same books.</b> One gateway per store. A second one is stopped
-              when it tries to write.</li>
-          </ul>
-        </div>
-      </section>
-
-      <section id="the-shape">
-        <div class="section-inner">
-          <h2>The shape.</h2>
-          <p class="section-sub">One task becomes a tree of agents. Each of them gets a token narrower
-            than the one above it.</p>
-
-          <div class="arch-diagram" tabindex="0" role="img" aria-label="A person signs one ceiling of 6,00,000 rupees. It is split into three branches of 2,00,000 rupees, which hand on and cannot pay. Under a branch a payer with 66,666 rupees, which may pay and not search, stands beside a looker with no money, which may search and not pay. The payer goes to the gateway, which checks it and asks the rail. The looker reads the open web.">
-            <pre>
+        <div class="arch-diagram" tabindex="0" role="img" aria-label="
+          A person signs one ceiling of 6,00,000 rupees. It is split into three branches of 2,00,000
+          rupees, which hand on and cannot pay. Under a branch a payer with 66,666 rupees, which may
+          pay and not search, stands beside a looker with no money, which may search and not pay.
+          The payer goes to the gateway, which checks it and asks the rail. The looker reads the
+          open web.">
+          <pre>
 depth 0    A PERSON ── signs one ceiling ──▶ MANDATE
                                             ₹6,00,000
                                                 │
@@ -165,57 +172,65 @@ depth 2   │   PAYER   │ side  │   LOOKER  │
          └──────┬──────┘
                 ▼
             the rail
-            </pre>
-          </div>
+        </pre>
+        </div>
 
-          <div class="shape-notes">
-            <div>
-              <h3>Why the looker stands beside the payer</h3>
-              <p>A child holds part of what its parent holds. With the looker below the payer, the
-                payer would need <code>search</code> to hand it on, and one token could read a
-                seller's page and spend. Side by side, neither can turn into the other.</p>
-            </div>
-            <div>
-              <h3>What a branch may do</h3>
-              <p>A branch holds <code>pay</code> because it hands it on, and the gateway refuses it
-                when it tries to use it. That is a rule of ours and not a signature: a branch can
-                make itself a payer, and then spend up to its own budget.</p>
-            </div>
-            <div>
-              <h3>Where splitting ends</h3>
-              <p>Below a set amount a piece is bought instead of split again, and the token says how
-                deep a tree may go. A second model can refuse a plan before any token is made from
-                it. It cannot approve one.</p>
-            </div>
+        <div class="shape-notes">
+          <div>
+            <h3>Why the looker stands beside the payer</h3>
+            <p>A child holds part of what its parent holds. With the looker below the payer, the
+              payer would need <code>search</code> to hand it on, and one token could read a
+              seller's page and spend. Side by side, neither can turn into the other.</p>
+          </div>
+          <div>
+            <h3>What a branch may do</h3>
+            <p>A branch holds <code>pay</code> because it hands it on, and the gateway refuses it
+              when it tries to use it. That is a rule of ours and not a signature: a branch can
+              make itself a payer, and then spend up to its own budget.</p>
+          </div>
+          <div>
+            <h3>Where splitting ends</h3>
+            <p>Below a set amount a piece is bought instead of split again, and the token says how
+              deep a tree may go. A second model can refuse a plan before any token is made from
+              it. It cannot approve one.</p>
           </div>
         </div>
-      </section>
-
-      <section class="dark" id="trail">
-        <div class="section-inner">
-          <h2>The trail.</h2>
-          <p class="section-sub" id="trace-from"></p>
-          <div class="terminal">
-            <div class="terminal-bar"><span>pocketchange audit</span> <b id="trace-is" role="status"></b></div>
-            <ol id="trace"></ol>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <footer class="site-footer">
-      <img src="/footer-art.jpg" width="1376" height="768" loading="lazy" alt="Pixel art: a rabbit fishing from a small pier on a lake at sunset." />
-      <div class="footer-text">
-        <p class="footer-quote">The agent holds no payment credential.<br />It holds tokens it cannot widen.</p>
-        <ul>
-          <li><a href="https://arxiv.org/abs/2603.24775" rel="noopener">The token format follows AIP, arXiv:2603.24775</a></li>
-          <li><a href="https://arxiv.org/abs/2604.15367" rel="noopener">The list of attacks is from arXiv:2604.15367</a></li>
-          <li><a href="https://arxiv.org/abs/2312.06942" rel="noopener">The monitor follows AI Control, arXiv:2312.06942</a></li>
-          <li><a href="https://github.com/Somay-kousis/Pocket-Change/blob/main/LICENSE" rel="noopener">Apache-2.0</a></li>
-        </ul>
       </div>
-    </footer>
+    </section>
 
-    <script type="module" src="/index.js"></script>
-  </body>
+    <section class="dark" id="trail">
+      <div class="section-inner">
+        <h2>The trail.</h2>
+        <p class="section-sub" id="trace-from"></p>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>pocketchange audit</span> <b id="trace-is" role="status"></b>
+          </div>
+          <ol id="trace"></ol>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <img src="/footer-art.jpg" width="1376" height="768" loading="lazy"
+      alt="Pixel art: a rabbit fishing from a small pier on a lake at sunset." />
+    <div class="footer-text">
+      <p class="footer-quote">The agent holds no payment credential.<br />
+        It holds tokens it cannot widen.</p>
+      <ul>
+        <li><a href="https://arxiv.org/abs/2603.24775"
+          rel="noopener">The token format follows AIP, arXiv:2603.24775</a></li>
+        <li><a href="https://arxiv.org/abs/2604.15367"
+          rel="noopener">The list of attacks is from arXiv:2604.15367</a></li>
+        <li><a href="https://arxiv.org/abs/2312.06942"
+          rel="noopener">The monitor follows AI Control, arXiv:2312.06942</a></li>
+        <li><a href="https://github.com/Somay-kousis/Pocket-Change/blob/main/LICENSE"
+          rel="noopener">Apache-2.0</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script type="module" src="/index.js"></script>
+</body>
 </html>

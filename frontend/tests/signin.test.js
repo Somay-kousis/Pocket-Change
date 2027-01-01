@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import { answered, begin, open, problem, question, quiet, settle } from './page.js'
+import {
+  answered, begin, has, later, noLine, open,
+  operator, problem, question, quiet, settle, stranger, visitor,
+} from './page.js'
 import { start } from '../console.js'
 
 let running
 
 const SECRET = 'the-operator-credential-0123'
-const closed = { 'GET /session': { signed_in: false, needed: true } }
+const closed = { 'GET /session': stranger }
 
 async function console_(answers, more) {
   const page = open('app.html', quiet(answers), more)
@@ -19,7 +22,7 @@ async function console_(answers, more) {
   return page
 }
 
-test('until somebody signs in nothing is shown, and nothing is asked that would be refused', async () => {
+test('until somebody signs in nothing is asked that would be refused', async () => {
   // Every refusal is written in the trail. An open page used to add one every few seconds.
   const page = await console_(closed)
   assert.ok(page.shown('#sign-in'))
@@ -31,11 +34,11 @@ test('until somebody signs in nothing is shown, and nothing is asked that would 
   assert.deepEqual(page.sent.map((r) => r.path).filter((path) => !open_.has(path)), [])
 })
 
-test('the credential is sent once, in a header, and is not on the page or in the browser after', async () => {
-  const page = await console_({ ...closed, 'POST /session': { signed_in: true, needed: true } })
+test('the credential is sent once, and is not on the page or in the browser after', async () => {
+  const page = await console_({ ...closed, 'POST /session': operator })
   const field = page.one('[name=credential]')
   assert.equal(field.type, 'password')
-  page.answers['GET /session'] = { signed_in: true, needed: true }
+  page.answers['GET /session'] = operator
   await page.signIn()
 
   const with_ = page.sent.filter((r) => JSON.stringify([...r.headers]).includes(SECRET))
@@ -53,7 +56,7 @@ test('the credential is sent once, in a header, and is not on the page or in the
 })
 
 test('a wrong one says what the gateway said, and is gone from the field', async () => {
-  const page = await console_({ ...closed, 'POST /session': () => answered('POST /session, wrong') })
+  const page = await console_({ ...closed, 'POST /session': answered('POST /session, wrong') })
   await page.signIn('guess')
   assert.match(page.text('#sign-in .trouble'), /operator credential does not match/i)
   assert.equal(page.one('[name=credential]').value, '')
@@ -76,20 +79,21 @@ test('a credential that cannot be sent in a header is not called a broken connec
 })
 
 test('it is not sent twice by a second press', async () => {
-  let give
-  const page = await console_({ ...closed, 'POST /session': () => new Promise((yes) => { give = yes }) })
+  const out = later()
+  const page = await console_({ ...closed, 'POST /session': () => out.answer })
   await page.signIn()
   await page.signIn('again-0123456789')
   assert.equal(page.asked('POST /session').length, 1)
-  give(answered('POST /session, wrong'))
+  out.give(answered('POST /session, wrong'))
   await settle()
   assert.equal(page.one('#sign-in button[type=submit]').disabled, false)
 })
 
-for (const route of ['GET /approvals', 'GET /audit', 'GET /unsettled', 'GET /counterparties', 'GET /agents', 'GET /standing']) {
+for (const [route, view] of [
+  ['GET /approvals', '#waiting'], ['GET /unsettled', '#waiting'], ['GET /audit', '#trail'],
+  ['GET /counterparties', '#suppliers'], ['GET /agents', '#agents'], ['GET /standing', '#policies'],
+]) {
   test(`a 401 from ${route} brings the sign-in back, and then it stops asking`, async () => {
-    const view = { 'GET /audit': '#trail', 'GET /counterparties': '#suppliers', 'GET /agents': '#agents',
-      'GET /standing': '#policies' }[route] ?? '#waiting'
     const page = await console_({}, { hash: view })
     assert.ok(page.shown('#console'))
     page.answers[route] = () => answered('GET /audit, signed out')
@@ -109,7 +113,7 @@ for (const route of ['GET /approvals', 'GET /audit', 'GET /unsettled', 'GET /cou
 test('a session that ran out is noticed without one refusal in the trail', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
   const page = await console_({}, { hash: '#trail' })
-  page.answers['GET /session'] = { signed_in: false, needed: true }
+  page.answers['GET /session'] = stranger
   const before = page.sent.length
   mock.timers.tick(10_000)
   await settle()
@@ -131,8 +135,8 @@ test('looking again every few seconds leaves the buttons alone', async () => {
 })
 
 test('after signing in the keyboard is at the view that opened', async () => {
-  const page = await console_({ ...closed, 'POST /session': { signed_in: true, needed: true } }, { hash: '#trail' })
-  page.answers['GET /session'] = { signed_in: true, needed: true }
+  const page = await console_({ ...closed, 'POST /session': operator }, { hash: '#trail' })
+  page.answers['GET /session'] = operator
   await page.signIn()
   assert.equal(document.activeElement, page.one('#trail h2'))
 })
@@ -140,7 +144,7 @@ test('after signing in the keyboard is at the view that opened', async () => {
 test('a deadline that passes behind the sign-in asks for nothing', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
   const page = await console_({ 'GET /approvals': { pending: [question()] } }, { hash: '#waiting' })
-  page.answers['GET /session'] = { signed_in: false, needed: true }
+  page.answers['GET /session'] = stranger
   mock.timers.tick(10_000)
   await settle()
   assert.ok(page.shown('#sign-in'))
@@ -152,9 +156,9 @@ test('a deadline that passes behind the sign-in asks for nothing', async () => {
 
 test('signing out ends the session and clears the screen', async () => {
   const page = await console_({ 'GET /approvals': { pending: [question()] },
-    'DELETE /session': { signed_in: false, needed: true } }, { hash: '#waiting' })
+    'DELETE /session': stranger }, { hash: '#waiting' })
   assert.ok(page.shown('.card'))
-  page.answers['GET /session'] = { signed_in: false, needed: true }
+  page.answers['GET /session'] = stranger
   await page.press('#sign-out')
   assert.equal(page.asked('DELETE /session').length, 1)
   assert.ok(page.shown('#sign-in'))
@@ -163,13 +167,13 @@ test('signing out ends the session and clears the screen', async () => {
 })
 
 test('a sign-out that did not go through is not shown as one', async () => {
-  const page = await console_({ 'DELETE /session': () => { throw new TypeError('x') } })
+  const page = await console_({ 'DELETE /session': noLine })
   await page.press('#sign-out')
   assert.match(page.text('body'), /still signed in/i)
 })
 
 test('a public demo is read without signing in, and can be signed in to', async () => {
-  const page = await console_({ 'GET /session': { signed_in: false, needed: false } }, { hash: '#trail' })
+  const page = await console_({ 'GET /session': visitor }, { hash: '#trail' })
   assert.ok(page.shown('#console'))
   assert.ok(!page.shown('#sign-in'))
   assert.ok(page.asked('GET /audit').length)
@@ -183,10 +187,10 @@ test('a public demo is read without signing in, and can be signed in to', async 
 
 test('no gateway is said to be that, and it is found again when it is back', async () => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() })
-  const page = await console_({ 'GET /session': () => { throw new TypeError('x') } })
+  const page = await console_({ 'GET /session': noLine })
   assert.match(page.text('#no-gateway'), /could not be reached/)
   assert.ok(!page.shown('#sign-in') && !page.shown('#console'))
-  page.answers['GET /session'] = { signed_in: true, needed: true }
+  page.answers['GET /session'] = operator
   mock.timers.tick(10_000)
   await settle()
   assert.ok(page.shown('#console'))

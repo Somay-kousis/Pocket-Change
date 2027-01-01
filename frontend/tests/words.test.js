@@ -44,7 +44,8 @@ test('one of something is not several', () => {
 
 // --- what the monitor did --------------------------------------------------------
 
-const STATES = ['skipped', 'unconfigured', 'unavailable', 'unreadable', 'refused', 'fallback', 'not-consulted']
+const STATES = ['skipped', 'unconfigured', 'unavailable', 'unreadable', 'refused', 'fallback',
+  'not-consulted']
 
 test('a payment nobody judged says so, and why', () => {
   const said = STATES.map((monitor) => judged({ monitor, monitor_ran: false }))

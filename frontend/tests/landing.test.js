@@ -3,15 +3,18 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { afterEach, mock, test } from 'node:test'
-import { answered, open, problem, said, settle, words } from './page.js'
+import {
+  answered, has, noLine, open, problem,
+  said, settle, stranger, visitor, words,
+} from './page.js'
 import { start } from '../landing.js'
 
 const recording = JSON.parse(readFileSync(new URL('../recording.json', import.meta.url), 'utf8'))
-const closed = { 'GET /session': { signed_in: false, needed: true }, 'GET /facts': { ...said('GET /facts'), live: {} },
+const closed = { 'GET /session': stranger, 'GET /facts': { ...said('GET /facts'), live: {} },
   'GET /status': said('GET /status') }
-const demo = { ...closed, 'GET /session': { signed_in: false, needed: false }, 'GET /facts': said('GET /facts'),
+const demo = { ...closed, 'GET /session': visitor, 'GET /facts': said('GET /facts'),
   'GET /audit': { ...said('GET /audit'), entries: said('GET /audit').entries.slice(-14) } }
-const nobody = Object.fromEntries(['/session', '/facts', '/status'].map((path) => [`GET ${path}`, () => { throw new TypeError('x') }]))
+const nobody = { 'GET /session': noLine, 'GET /facts': noLine, 'GET /status': noLine }
 
 let stop = () => {}
 afterEach(() => { stop(); stop = () => {}; mock.timers.reset() })
@@ -27,10 +30,11 @@ async function front(answers) {
 // --- the numbers -----------------------------------------------------------------
 
 test('the numbers are what the gateway says they are', async () => {
-  const page = await front({ ...closed, 'GET /facts': { bounds: 9, sok: { defended: 3, partly: 6, open: 1, not_applicable: 2, total: 12 }, live: {} } })
+  const sok = { defended: 3, partly: 6, open: 1, not_applicable: 2, total: 12 }
+  const page = await front({ ...closed, 'GET /facts': { bounds: 9, sok, live: {} } })
   assert.equal(page.text('#stat-bounds'), '9')
   const vectors = page.text('#vectors')
-  for (const part of ['12', '3 defended', '6 partly', '1 open', '2 not applicable']) assert.ok(vectors.includes(part), part)
+  has(vectors, '12', '3 defended', '6 partly', '1 open', '2 not applicable')
 })
 
 test('a gateway that only knows two of them does not get the others made up', async () => {
@@ -39,7 +43,7 @@ test('a gateway that only knows two of them does not get the others made up', as
   assert.doesNotMatch(page.text('#vectors'), /partly|open|undefined|NaN/)
 })
 
-test('without a gateway the page says what it said when it was built, and that it is that', async () => {
+test('without a gateway the page has the figures it was built with, and says so', async () => {
   const before = open('index.html').text('.cover-stats')
   const page = await front(nobody)
   assert.equal(page.text('.cover-stats'), before)
@@ -56,7 +60,9 @@ test('what this gateway is, is not what it could be', async () => {
 })
 
 test('figures that leave something out leave nothing odd behind', async () => {
-  for (const facts of [{}, { bounds: 'many', sok: null, live: null }, { sok: { defended: 'x', total: {} } }]) {
+  const odd = [
+    {}, { bounds: 'many', sok: null, live: null }, { sok: { defended: 'x', total: {} } }]
+  for (const facts of odd) {
     const page = await front({ ...closed, 'GET /facts': facts, 'GET /status': {} })
     assert.equal(page.text('#stat-bounds'), '7')
     assert.doesNotMatch(page.text('body'), /undefined|\[object|NaN/)
@@ -68,7 +74,8 @@ test('figures that leave something out leave nothing odd behind', async () => {
 
 test('with nobody signed in the recording is shown, called that, with its date', async () => {
   const page = await front(closed)
-  assert.equal(page.asked('GET /audit').length, 0, 'asking would be refused, and every refusal is written in the trail')
+  // Asking would be refused, and every refusal is one more line in the trail.
+  assert.equal(page.asked('GET /audit').length, 0)
   assert.match(page.text('#trace-is'), /^recorded$/i)
   assert.match(page.text('#trace-from'), /1 January 2027/)
   assert.equal(page.lines().length, recording.entries.length)
@@ -89,8 +96,10 @@ test('on a public demo it is the trail of this gateway, and it keeps up', async 
   const page = await front(demo)
   assert.match(page.text('#trace-is'), /^live$/i)
   assert.equal(page.lines().length, 14)
-  assert.ok(Number(page.asked('GET /audit')[0].query.get('limit')) <= 20, 'the whole trail is not needed here')
-  page.answers['GET /audit'] = { ...said('GET /audit'), entries: [{ ...said('GET /audit').entries[0], reason: 'something new' }] }
+  const limit = Number(page.asked('GET /audit')[0].query.get('limit'))
+  assert.ok(limit <= 20, 'the whole trail is not needed here')
+  const [entry] = said('GET /audit').entries
+  page.answers['GET /audit'] = { entries: [{ ...entry, reason: 'something new' }] }
   mock.timers.tick(10_000)
   await settle()
   assert.deepEqual(page.lines().length, 1)
@@ -123,12 +132,15 @@ test('a trail that cannot be read is not called live either', async () => {
 const MARKUP = '"><img src=x onerror="stolen()"><script>stolen()</script>'
 
 test('whatever is in the trail, the figures or the status is text here', async () => {
-  const entry = { seq: 1, at: MARKUP, tool: MARKUP, decision: MARKUP, reason: MARKUP, amount_paise: 5, actor: MARKUP,
-    context: MARKUP, mandate_id: MARKUP, detail: { payee: MARKUP, path: [MARKUP] } }
+  const entry = { seq: 1, at: MARKUP, tool: MARKUP, decision: MARKUP, reason: MARKUP,
+    amount_paise: 5, actor: MARKUP, context: MARKUP, mandate_id: MARKUP,
+    detail: { payee: MARKUP, path: [MARKUP] } }
+  const capabilities = { rail: MARKUP, monitor: MARKUP }
   const page = await front({ ...demo, 'GET /audit': { entries: [entry] },
-    'GET /status': { frozen: false, books: { store: MARKUP }, capabilities: { rail: MARKUP, monitor: MARKUP } } })
+    'GET /status': { frozen: false, books: { store: MARKUP }, capabilities } })
   assert.ok(page.one('#trace').textContent.includes(MARKUP))
-  assert.equal(page.all('#trace *, #now *').filter((e) => !['SPAN', 'LI', 'TIME', 'B', 'BDI'].includes(e.tagName)).length, 0)
+  const ours = new Set(['SPAN', 'LI', 'TIME', 'B', 'BDI'])
+  assert.ok(page.all('#trace *, #now *').every((e) => ours.has(e.tagName)))
   assert.equal(page.all('script').length, 1)
 })
 
@@ -137,7 +149,8 @@ test('whatever is in the trail, the figures or the status is text here', async (
 test('claims that are not true any more are gone', () => {
   const text = open('index.html').text('body')
   assert.doesNotMatch(text, /fails open|leaves open|sandbox|no revocation|pays? real/i)
-  for (const limit of [/test mode only/i, /an order is not a payment/i, /is a claim/i, /one gateway/i]) assert.match(text, limit)
+  const limits = [/test mode only/i, /an order is not a payment/i, /is a claim/i, /one gateway/i]
+  for (const limit of limits) assert.match(text, limit)
 })
 
 test('the way to the console does not need a script', () => {

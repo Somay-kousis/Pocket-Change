@@ -11,8 +11,8 @@ import * as gateway from './gateway.js'
 import { stopMandate } from './stopping.js'
 import { left } from './words.js'
 
-const GONE = 'It is no longer waiting. Somebody answered it, its authority was stopped, or its time ran '
-  + 'out. The trail says which.'
+const GONE = 'It is no longer waiting. Somebody answered it, its authority was stopped, or its '
+  + 'time ran out. The trail says which.'
 
 /** `desk` is what the parts of the console share: see console.js. */
 export function approvals(desk) {
@@ -58,13 +58,15 @@ class Card {
   constructor(item, { desk, load, clear }) {
     Object.assign(this, { item, desk, load, clear, state: 'open', waiting: true })
     this.facts = el('div')
-    this.note = el('input', { name: 'note', maxlength: 500, autocomplete: 'off', id: `note-${item.approval_id}` })
+    this.note = el('input', {
+      name: 'note', maxlength: 500, autocomplete: 'off', id: `note-${item.approval_id}` })
     this.said = el('p', { class: 'became', role: 'status', tabindex: -1 })
     this.acts = el('div', { class: 'acts' })
     this.stop = el('div', {}, item.kind !== 'policy' && stopMandate(desk, item.mandate_id))
-    this.element = el('article', { class: 'card' }, this.facts,
-      el('p', { class: 'note' }, el('label', { for: this.note.id }, 'Note for the trail (optional)'), this.note),
-      this.said, this.acts, this.stop)
+    this.noted = el('p', {},
+      el('label', { for: this.note.id }, 'Note for the trail (optional)'), this.note)
+    this.element = el('article', { class: 'card' },
+      this.facts, this.noted, this.said, this.acts, this.stop)
     this.read(item)
     this.draw()
   }
@@ -115,13 +117,14 @@ class Card {
 
   stands() {
     if (!this.waiting) return 'It is no longer waiting.'
-    return this.changed ? 'It changed in the meantime. Read it again before you answer.' : 'It is still waiting.'
+    if (this.changed) return 'It changed in the meantime. Read it again before you answer.'
+    return 'It is still waiting.'
   }
 
   /** After an answer that got lost. What the queue says now is the only thing to go by. */
   async lookAgain() {
     if (!await this.load()) return
-    if (this.waiting) this.become('open', 'It is still waiting, so no answer was taken. You can answer it.')
+    if (this.waiting) this.become('open', 'It is still waiting, so no answer was taken.')
     else this.become('closed', `${GONE} A payment that went through is there with its order.`)
     this.desk.look()
   }
@@ -135,15 +138,17 @@ class Card {
   say(words) { fill(this.said, words) }
 
   draw() {
+    const { state, desk } = this
     const button = (name, kind, act) => el('button', {
-      type: 'button', class: kind, onclick: act, disabled: this.state === 'sending' }, name)
-    const open = this.state === 'open' || this.state === 'sending'
-    this.note.disabled = this.state !== 'open'
-    this.note.closest('.note').hidden = !open || !this.desk.signedIn
-    this.stop.hidden = !this.desk.signedIn
-    fill(this.acts, this.state === 'closed' ? button('Clear', 'quiet', this.clear)
-      : this.state === 'unknown' ? button('Look again', 'quiet', () => this.lookAgain())
-        : !this.desk.signedIn ? button('Sign in to answer', 'go', () => this.desk.signIn())
-          : [button('Approve', 'go', () => this.answer('approve')), button('Refuse', 'no', () => this.answer('deny'))])
+      type: 'button', class: kind, onclick: act, disabled: state === 'sending' }, name)
+    this.note.disabled = state !== 'open'
+    this.noted.hidden = !desk.signedIn || state === 'closed' || state === 'unknown'
+    this.stop.hidden = !desk.signedIn
+    fill(this.acts,
+      state === 'closed' ? button('Clear', 'quiet', this.clear)
+        : state === 'unknown' ? button('Look again', 'quiet', () => this.lookAgain())
+          : !desk.signedIn ? button('Sign in to answer', 'go', () => desk.signIn())
+            : [button('Approve', 'go', () => this.answer('approve')),
+              button('Refuse', 'no', () => this.answer('deny'))])
   }
 }

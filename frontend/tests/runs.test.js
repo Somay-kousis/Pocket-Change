@@ -2,7 +2,10 @@
 
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import { answered, begin, later, open, problem, quiet, said, settle, words } from './page.js'
+import {
+  answered, begin, has, later, noBooks, noLine,
+  open, problem, quiet, said, settle, visitor, words,
+} from './page.js'
 import { start } from '../console.js'
 
 let running
@@ -15,7 +18,8 @@ async function console_(answers = {}, { mine } = {}) {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const page = open('app.html', quiet({
     [route(RUN)]: books,
-    'POST /intake': ({ body }) => (body.answers.ceiling_rupees ? said('POST /intake, answered') : said('POST /intake')),
+    'POST /intake': ({ body }) => said(
+      body.answers.ceiling_rupees ? 'POST /intake, answered' : 'POST /intake'),
     'POST /runs': said('POST /runs'), ...answers }), { hash: '#run' })
   if (mine) sessionStorage.setItem('pc.run', JSON.stringify(mine))
   running = await begin(start)
@@ -35,7 +39,8 @@ async function console_(answers = {}, { mine } = {}) {
 
 const mine = { id: RUN, task: 'my run' }
 const event = (node_id, kind, detail = {}, more = {}) => ({
-  node_id, kind, detail, parent_id: null, depth: 0, at: new Date().toISOString(), run_id: RUN, ...more })
+  node_id, kind, detail, parent_id: null, depth: 0, run_id: RUN,
+  at: new Date().toISOString(), ...more })
 
 // --- whose events ----------------------------------------------------------------
 
@@ -45,7 +50,7 @@ test('only what the run on the screen reports is drawn', async () => {
     event('root', 'spawned', { description: 'my run' }),
     event('root.1', 'spawned', { description: 'my leaf' }, { parent_id: 'root', depth: 1 }),
     event('root.1', 'settled', { result: 'order_mine' }, { parent_id: 'root', depth: 1 }),
-    event('root.9', 'spawned', { description: 'not my leaf' }, { run_id: 'somebody-else', depth: 1 }),
+    event('root.9', 'spawned', { description: 'not my leaf' }, { run_id: 'theirs', depth: 1 }),
     event('root.8', 'spawned', { description: 'belongs to no run' }, { run_id: null, depth: 1 }),
     event('root.7', 'settled', { result: 'order_9' }, { run_id: undefined, depth: 1 }),
   ])
@@ -54,13 +59,14 @@ test('only what the run on the screen reports is drawn', async () => {
   assert.doesNotMatch(tree, /not my leaf|belongs to no run|root\.7/)
   assert.match(page.text('#tail'), /2 agents.*1 paid/)
   const offered = page.one('#which-run').textContent
-  assert.match(offered, /not my leaf|somebody-else/)
+  assert.match(offered, /not my leaf|theirs/)
   assert.doesNotMatch(offered, /belongs to no run/)
 })
 
 test('with no run on the screen nothing is drawn, and the others can be chosen', async () => {
-  const page = await console_({ [route('other')]: { ...books, mandate_id: 'other', cap_paise: 7_700 } })
-  await page.report([event('root', 'spawned', { description: 'theirs', budget_paise: 7_700 }, { run_id: 'other' })])
+  const page = await console_({ [route('other')]: { ...books, cap_paise: 7_700 } })
+  const began = { description: 'theirs', budget_paise: 7_700 }
+  await page.report([event('root', 'spawned', began, { run_id: 'other' })])
   assert.ok(!page.shown('#running'))
   const pick = page.one('#which-run')
   assert.ok(page.shown('#pick'))
@@ -70,14 +76,16 @@ test('with no run on the screen nothing is drawn, and the others can be chosen',
   await settle()
   assert.equal(page.streams.length, 2, 'its beginning is only sent to a new listener')
   assert.equal(page.streams[0].readyState, 2)
-  await page.report([event('root', 'spawned', { description: 'theirs' }, { run_id: 'other' })])
+  await page.report([event('root', 'spawned', began, { run_id: 'other' })])
   assert.match(page.text('#layers'), /theirs/)
   assert.match(page.text('#sums'), /₹77/)
 })
 
 test('odd events do not stop the drawing of the others', async () => {
   const page = await console_({}, { mine })
-  for (const odd of [{ tools: 'pay' }, { description: { a: 1 }, budget_paise: 'x' }, null, 'text', { blocks: 7 }]) {
+  const details = [
+    { tools: 'pay' }, { description: { a: 1 }, budget_paise: 'x' }, null, 'text', { blocks: 7 }]
+  for (const odd of details) {
     page.streams.at(-1).say('granted', event('root.5', 'granted', odd))
     page.streams.at(-1).say('spawned', event('root.6', 'spawned', odd))
   }
@@ -90,8 +98,8 @@ test('odd events do not stop the drawing of the others', async () => {
 
 test('a run is the same after the browser has lost the line and found it', async () => {
   const page = await console_({}, { mine })
-  const events = [event('root', 'spawned', { description: 'my run' }), event('root.1', 'granted', {}, { depth: 1 }),
-    event('root.1', 'settled', {}, { depth: 1 })]
+  const events = [event('root', 'spawned', { description: 'my run' }),
+    event('root.1', 'granted', {}, { depth: 1 }), event('root.1', 'settled', {}, { depth: 1 })]
   await page.report(events)
   page.streams.at(-1).fail(0)
   assert.match(page.text('#live'), /reconnecting/i)
@@ -121,7 +129,7 @@ test('the run on the screen can be stopped, after a reload too', async () => {
 })
 
 test('a visitor of a demo sees a run and has nothing to stop it with', async () => {
-  const page = await console_({ 'GET /session': { signed_in: false, needed: false } }, { mine })
+  const page = await console_({ 'GET /session': visitor }, { mine })
   assert.ok(page.shown('#running'))
   assert.ok(!page.one('#stop-run form'))
 })
@@ -138,18 +146,19 @@ test('the end of a run is announced, and not every step of it', async () => {
 // --- what was spent --------------------------------------------------------------
 
 test('what was spent is what the ledger says, whatever the run reports', async () => {
-  const page = await console_({ [route(RUN)]: { mandate_id: RUN, cap_paise: 1_000_000, committed_paise: 250_000,
+  const page = await console_({ [route(RUN)]: { cap_paise: 1_000_000, committed_paise: 250_000,
     reserved_paise: 100_000, available_paise: 650_000 } }, { mine })
-  await page.report([event('root.1', 'granted', { budget_paise: 99_000_000 }), event('root.1', 'settled', { result: 'order' })])
+  await page.report([event('root.1', 'granted', { budget_paise: 99_000_000 }),
+    event('root.1', 'settled', { result: 'order' })])
   const sums = page.text('#sums')
-  for (const figure of ['₹10,000', '₹2,500', '₹1,000', '₹6,500']) assert.ok(sums.includes(figure), figure)
+  has(sums, '₹10,000', '₹2,500', '₹1,000', '₹6,500')
   assert.doesNotMatch(sums + page.text('#tail'), /9,90,000/)
 })
 
 test('when a payment ends the ledger is asked again, once for a burst', async () => {
   const page = await console_({}, { mine })
   const before = page.asked(route(RUN)).length
-  await page.report(Array.from({ length: 30 }, (_, i) => event(`root.${i}`, 'settled', {}, { depth: 1 })))
+  await page.report(Array.from({ length: 30 }, (_, i) => event(`root.${i}`, 'settled')))
   mock.timers.tick(1_000)
   await settle()
   const asked = page.asked(route(RUN)).length - before
@@ -158,7 +167,7 @@ test('when a payment ends the ledger is asked again, once for a burst', async ()
 
 test('a ledger that cannot be read does not leave old figures looking new', async () => {
   const page = await console_({}, { mine })
-  page.answers[route(RUN)] = problem(503, { denied: 'the gateway cannot reach its own records' })
+  page.answers[route(RUN)] = noBooks
   await running.look()
   assert.match(page.text('#sums'), /could not be read.*cannot reach its own records/)
 })
@@ -188,51 +197,43 @@ test('an agent can be opened to see what its token allows, and it stays open', a
   assert.match(words(paid), /paid/)
 })
 
-test('a payment is sent again, and both figures are of the payer itself', async () => {
-  const done = said('POST /replay/{seq}')
-  const paid = { seq: done.first.audit_seq, tool: 'pay', decision: 'allowed', mandate_id: RUN,
-    detail: { order_id: done.first.order_id, cart: { node: 'root.1' } } }
+const done = said('POST /replay/{seq}')
+const order = (seq, node, order_id) => ({
+  seq, tool: 'pay', decision: 'allowed', mandate_id: RUN, detail: { order_id, cart: { node } } })
+
+/** Open the agent that paid in the recorded run and press for the same payment again. */
+async function sendAgain(answer) {
+  const { audit_seq: seq, order_id: id } = done.first
   const page = await console_({
-    'GET /audit': ({ query }) => ({ count: 2, older: null, entries: query.get('mandate_id') === RUN
-      ? [{ ...paid, seq: 3, detail: { order_id: 'order_x', cart: { node: 'root.2' } } }, paid] : [] }),
-    [`POST /replay/${done.first.audit_seq}`]: { ...done, committed_before_paise: 740_700, committed_after_paise: 740_700 },
+    'GET /audit': ({ query }) => ({ entries: query.get('mandate_id') === RUN
+      ? [order(3, 'root.2', 'order_x'), order(seq, 'root.1', id)] : [] }),
+    [`POST /replay/${seq}`]: answer,
   }, { mine })
   await page.report(real())
-  const row = page.all('#layers li').find((li) => li.querySelector('.amount')?.textContent === '₹4,000' && /root\.1(?!~)/.test(li.dataset.id))
+  const row = page.all('#layers li').find((li) => li.dataset.id === 'root.1')
   row.querySelector('details').open = true
   await settle()
-  assert.ok(words(row).includes(done.first.order_id))
-  await page.press([...row.querySelectorAll('button')].find((b) => /send it again/i.test(b.textContent)))
-  const text = words(row.querySelector('[role=status]'))
+  has(words(row), id)
+  await page.press([...row.querySelectorAll('button')].find((b) => words(b) === 'Send it again'))
+  return words(row.querySelector('[role=status]'))
+}
+
+test('a payment is sent again, and both figures are of the payer itself', async () => {
+  const text = await sendAgain({
+    ...done, committed_before_paise: 740_700, committed_after_paise: 740_700 })
   assert.match(text, /same order/i)
   assert.match(text, /this payer's own account.*₹7,407/i)
 })
 
 test('a replay that charged twice is not called anything else', async () => {
-  const done = said('POST /replay/{seq}')
-  const page = await console_({
-    'GET /audit': { count: 1, older: null, entries: [{ seq: 21, tool: 'pay', decision: 'allowed', detail: { order_id: 'o', cart: { node: 'root.1' } } }] },
-    'POST /replay/21': { ...done, same_order: false, charged_twice: true, committed_before_paise: 100, committed_after_paise: 200 },
-  }, { mine })
-  await page.report(real())
-  const row = page.all('#layers li').find((li) => li.dataset.id === 'root.1')
-  row.querySelector('details').open = true
-  await settle()
-  await page.press([...row.querySelectorAll('button')].find((b) => /send it again/i.test(b.textContent)))
-  assert.match(words(row.querySelector('[role=status]')), /charged twice.*₹1.*₹2/i)
+  const text = await sendAgain({ ...done, same_order: false, charged_twice: true,
+    committed_before_paise: 100, committed_after_paise: 200 })
+  assert.match(text, /charged twice.*₹1.*₹2/i)
 })
 
 test('one that cannot be sent again says why', async () => {
-  const page = await console_({
-    'GET /audit': { count: 1, older: null, entries: [{ seq: 21, tool: 'pay', decision: 'allowed', detail: { order_id: 'o', cart: { node: 'root.1' } } }] },
-    'POST /replay/21': () => answered('POST /replay/{seq}, not here'),
-  }, { mine })
-  await page.report(real())
-  const row = page.all('#layers li').find((li) => li.dataset.id === 'root.1')
-  row.querySelector('details').open = true
-  await settle()
-  await page.press([...row.querySelectorAll('button')].find((b) => /send it again/i.test(b.textContent)))
-  assert.match(words(row.querySelector('[role=status]')), /not sent.*no replayable payment/i)
+  const text = await sendAgain(answered('POST /replay/{seq}, not here'))
+  assert.match(text, /not sent.*no replayable payment/i)
 })
 
 // --- starting one ----------------------------------------------------------------
@@ -248,7 +249,7 @@ for (const typed of ['1500.50', '2 lakh', '₹2,00,000', '1.5 crore']) {
   })
 }
 
-test('an amount it could not read is asked for again, with what was typed still there', async () => {
+test('an amount it could not read is asked again, with what was typed still there', async () => {
   const page = await console_({ 'POST /intake': said('POST /intake') })
   await page.ask('two chairs')
   page.one('#intake input').value = 'a lot'
@@ -258,15 +259,15 @@ test('an amount it could not read is asked for again, with what was typed still 
   assert.match(page.text('#intake'), /could not be used/i)
 })
 
-test('what the gateway understood, asks and proposes is shown before anything is signed', async () => {
+test('what was understood, asked and proposed is shown before anything is signed', async () => {
   const page = await console_()
   await page.ask('buy two chairs')
-  assert.deepEqual(page.asked('POST /intake')[0].body, { text: 'buy two chairs', answers: {}, monitor: true })
+  assert.deepEqual(page.asked('POST /intake')[0].body,
+    { text: 'buy two chairs', answers: {}, monitor: true })
   const first = page.text('#intake')
-  for (const part of ['buy two chairs', said('POST /intake').questions[0].ask, said('POST /intake').notes[0]]) {
-    assert.ok(first.includes(part), part)
-  }
-  assert.ok(page.all('#intake label').some((l) => l.textContent.includes(said('POST /intake').questions[0].ask)))
+  const { questions: [ceiling], notes } = said('POST /intake')
+  has(first, 'buy two chairs', ceiling.ask, notes[0])
+  assert.ok(page.all('#intake label').some((l) => l.textContent.includes(ceiling.ask)))
   page.one('#intake input').value = '4000'
   page.one('#intake form').requestSubmit()
   await settle()
@@ -291,7 +292,7 @@ test('a choice is a button, and sends its value', async () => {
 })
 
 test('a run that was refused says why', async () => {
-  const page = await console_({ 'POST /runs': problem(429, { denied: '8 runs per 10 minutes', retry_after_seconds: 30 }) })
+  const page = await console_({ 'POST /runs': problem(429, { denied: '8 runs per 10 minutes' }) })
   await page.ask('two chairs')
   page.one('#intake input').value = '4000'
   page.one('#intake form').requestSubmit()
@@ -302,7 +303,7 @@ test('a run that was refused says why', async () => {
 })
 
 test('a start with no answer may have been a start', async () => {
-  const page = await console_({ 'POST /runs': () => { throw new TypeError('x') } })
+  const page = await console_({ 'POST /runs': noLine })
   await page.ask('two chairs')
   page.one('#intake input').value = '4000'
   page.one('#intake form').requestSubmit()
@@ -329,7 +330,8 @@ test('two presses sign one mandate', async () => {
 })
 
 test('a request that could not be read says why, and is still there to send again', async () => {
-  const page = await console_({ 'POST /intake': problem(422, [{ loc: ['body', 'text'], msg: 'too long' }]) })
+  const fault = { loc: ['body', 'text'], msg: 'too long' }
+  const page = await console_({ 'POST /intake': problem(422, [fault]) })
   await page.ask('two chairs')
   assert.match(page.text('#intake'), /could not be read.*text: too long/i)
   assert.equal(page.one('#task').value, 'two chairs')

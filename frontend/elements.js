@@ -40,15 +40,34 @@ export const once = (button, act) => async (event) => {
   }
 }
 
+/** A row of buttons of which one is on. `chosen` is given its value. */
+export function oneOf(group, chosen) {
+  const buttons = [...group.querySelectorAll('button')]
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const other of buttons) other.setAttribute('aria-pressed', other === button)
+      chosen(button.value)
+    })
+  }
+}
+
 // Control characters, direction overrides and everything else that cannot be seen. One of them
 // in a payee's name is enough to make it read as another name.
-const UNSEEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0\u{e0100}-\u{e01ef}]/gu
+const UNSEEN = new RegExp('(?![\n\t])[\\p{Cc}\\p{Cf}\\p{Co}\\p{Cs}\\p{Zl}\\p{Zp}\\u034f'
+  + '\\u115f\\u1160\\u17b4\\u17b5\\u2800\\u3164\\uffa0\\u{e0100}-\\u{e01ef}]', 'gu')
 
 /** Any value as text, with what nobody can see written out. */
 export function readable(value) {
   const text = typeof value === 'object' ? (value ? JSON.stringify(value) : '') : String(value)
-  return text.replace(UNSEEN, (c) => `[U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`)
+  return text.replace(UNSEEN, (c) => (
+    `[U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`))
 }
+
+/** A line that is less important than the one before it. */
+export const small = (...inside) => el('p', { class: 'small' }, ...inside)
+
+/** A name and what there is to say under it, for a <dl>. */
+export const fact = (name, ...inside) => [el('dt', {}, name), el('dd', {}, ...inside)]
 
 /** One element in `list` for each item, in order.
  *
@@ -62,7 +81,9 @@ export function keyed(list, items, key, draw) {
     const id = key(item), from = JSON.stringify(item)
     let child = old.get(id)
     old.delete(id)
-    if (child?.drawnFrom !== from) child = Object.assign(redraw(child, draw(item)), { drawnFor: id, drawnFrom: from })
+    if (child?.drawnFrom !== from) {
+      child = Object.assign(redraw(child, draw(item)), { drawnFor: id, drawnFrom: from })
+    }
     if (list.children[place] !== child) list.insertBefore(child, list.children[place] ?? null)
   })
   for (const gone of old.values()) gone.remove()

@@ -14,14 +14,17 @@ const RAILS = new Map([
 /** Each thing it says, and whether it is one to worry about. */
 function said({ books = {}, capabilities = {} }) {
   const { store, survives_restart: kept, key } = books
+  const { rail = 'not known' } = capabilities
   return [
-    [RAILS.get(capabilities.rail) ?? `It does not say that it is in test mode. Rail: ${capabilities.rail ?? 'not known'}.`,
-      !RAILS.has(capabilities.rail)],
-    store ? [`Books: ${store}. ${kept ? 'They survive a restart.' : 'A restart forgets what was spent.'}`, !kept]
-      : ['It does not say where its books are.', true],
+    RAILS.has(rail) ? [RAILS.get(rail), false]
+      : [`It does not say that it is in test mode. Rail: ${rail}.`, true],
+    !store ? ['It does not say where its books are.', true]
+      : kept ? [`Books: ${store}. They survive a restart.`, false]
+        : [`Books: ${store}. A restart forgets what was spent.`, true],
     key === 'kept' ? ['Root key: kept.', false]
       : [`Root key: ${key ?? 'not known'}. Every mandate ends with it.`, true],
-    capabilities.degraded && [`Running without some of its parts: ${capabilities.degraded}`, true],
+    capabilities.degraded
+      && [`Running without some of its parts: ${capabilities.degraded}`, true],
   ].filter(Boolean)
 }
 
@@ -39,20 +42,23 @@ export function about(desk, onStatus) {
     const held = [banner, stop].some((box) => box.contains(document.activeElement))
     banner.hidden = !frozen
     fill(banner, frozen && [
-      el('p', {}, el('b', {}, 'Everything is stopped.'), ' Nothing is paid, handed on or approved on this gateway.'),
+      el('p', {}, el('b', {}, 'Everything is stopped.'),
+        ' Nothing is paid, handed on or approved on this gateway.'),
       desk.signedIn && startAgain(desk)])
     stop.hidden = frozen || !desk.signedIn
     fill(stop, !stop.hidden && stopEverything(desk))
     if (held) (frozen ? banner : stop).querySelector('summary')?.focus()
   }
 
+  const silent = (problem) =>
+    trouble(byId('no-gateway'), 'The gateway does not say how it is', problem)
   const load = desk.reader(gateway.health, (status) => {
     trouble(byId('no-gateway'))
-    const facts = said(status)
-    fill(byId('about'), el('ul', {}, facts.map(([words, bad]) => el('li', { class: bad && 'bad' }, words))))
+    fill(byId('about'), el('ul', {}, said(status).map(([words, bad]) => (
+      el('li', { class: bad && 'bad' }, words)))))
     switches(Boolean(status.frozen))
     onStatus(status)
-  }, (problem) => trouble(byId('no-gateway'), 'The gateway does not say how it is', problem), { always: true })
+  }, silent, { always: true })
 
   return { load }
 }

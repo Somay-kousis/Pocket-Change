@@ -2,7 +2,10 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answered, begin, later, open, problem, question, quiet, said, settle, words } from './page.js'
+import {
+  answered, begin, has, later, noBooks, noLine, open,
+  operator, question, quiet, said, settle, stranger, words,
+} from './page.js'
 import { start } from '../console.js'
 
 let running
@@ -37,10 +40,10 @@ test('books that are kept are said to be', async () => {
 })
 
 test('it is there before anybody has signed in', async () => {
-  const page = await console_({ ...status({ frozen: true }), 'GET /session': { signed_in: false, needed: true } })
+  const page = await console_({ ...status({ frozen: true }), 'GET /session': stranger })
   assert.ok(page.shown('#about'))
   assert.ok(page.shown('#stopped'))
-  assert.ok(![...page.all('#stopped button, #stopped summary')].length, 'starting again is for the operator')
+  assert.equal(page.all('#stopped button, #stopped summary').length, 0, 'that is for the operator')
 })
 
 test('a status that leaves things out is not a blank page', async () => {
@@ -52,7 +55,7 @@ test('a status that leaves things out is not a blank page', async () => {
 
 test('a status that cannot be read is not good news', async () => {
   const page = await console_({})
-  page.answers['GET /status'] = () => { throw new TypeError('x') }
+  page.answers['GET /status'] = noLine
   await running.look()
   assert.match(page.text('#no-gateway'), /could not be reached/)
 })
@@ -82,12 +85,12 @@ test('stopping everything takes a reason and a second press', async () => {
   assert.ok(page.shown('#stopped'), 'the banner waited for the next round')
   assert.match(page.text('#stopped'), /everything is stopped/i)
   assert.ok(!page.shown('#stop-everything'))
-  assert.equal(document.activeElement, page.one('#stopped summary'), 'the keyboard is left where nothing is')
+  assert.equal(document.activeElement, page.one('#stopped summary'), 'the keyboard is nowhere')
 })
 
 test('a stop that failed says so, where it was pressed', async () => {
-  for (const [answer, words_] of [[problem(503, { denied: 'the gateway cannot reach its own records' }), /cannot reach its own records/],
-    [() => { throw new TypeError('x') }, /nobody knows/i]]) {
+  for (const [answer, words_] of [[noBooks, /cannot reach its own records/],
+    [noLine, /nobody knows/i]]) {
     const page = await console_({ 'POST /freeze': answer })
     await submit(page, page.one('#stop-everything form'), 'odd orders')
     assert.match(page.text('#stop-everything [role=status]'), words_)
@@ -117,7 +120,8 @@ test('whatever view is open, a stopped gateway is the first thing there', async 
 })
 
 test('starting again takes a second press too', async () => {
-  const page = await console_({ ...status({ frozen: true }), 'DELETE /freeze': said('DELETE /freeze') })
+  const thawed = said('DELETE /freeze')
+  const page = await console_({ ...status({ frozen: true }), 'DELETE /freeze': thawed })
   page.one('#stopped summary').click()
   await settle()
   assert.equal(page.asked('DELETE /freeze').length, 0)
@@ -140,15 +144,19 @@ test('reading the status again does not close the switch somebody has open', asy
 test('one mandate is stopped from the card it is asking on', async () => {
   const item = question()
   const queue = [item]
-  const page = await console_({ 'GET /approvals': () => ({ pending: queue }), 'POST /revoke': (request) => {
-    queue.length = 0
-    return { ...said('POST /revoke'), stopped: request.body.mandate_id }
-  } })
+  const page = await console_({
+    'GET /approvals': () => ({ pending: queue }),
+    'POST /revoke': (request) => {
+      queue.length = 0
+      return { ...said('POST /revoke'), stopped: request.body.mandate_id }
+    },
+  })
   const form = page.one('.card details form')
   await submit(page, form, '')
   assert.equal(page.asked('POST /revoke').length, 0)
   await submit(page, form, 'odd orders')
-  assert.deepEqual(page.asked('POST /revoke')[0].body, { mandate_id: item.mandate_id, reason: 'odd orders' })
+  assert.deepEqual(page.asked('POST /revoke')[0].body,
+    { mandate_id: item.mandate_id, reason: 'odd orders' })
   assert.match(words(page.one('.card')), /mandate is stopped/i)
   assert.match(words(page.one('.card')), /1 payment/)
 })
@@ -157,7 +165,7 @@ test('one mandate is stopped from the card it is asking on', async () => {
 
 const link = '#views a[href="#unfinished"]'
 
-test('payments nobody knows the end of have a view, and it is there only when there are any', async () => {
+test('payments nobody knows the end of have a view, when there are any', async () => {
   const page = await console_({})
   assert.ok(!page.shown(link))
   page.answers['GET /unsettled'] = said('GET /unsettled')
@@ -174,10 +182,11 @@ test('it does not push down what somebody is about to press', async () => {
   page.answers['GET /unsettled'] = said('GET /unsettled')
   await running.look()
   assert.ok(page.shown(link) && !page.shown('#unfinished'))
-  assert.ok(page.one('#views').compareDocumentPosition(page.one('#unfinished')) & Node.DOCUMENT_POSITION_FOLLOWING)
+  const comes = page.one('#views').compareDocumentPosition(page.one('#unfinished'))
+  assert.ok(comes & Node.DOCUMENT_POSITION_FOLLOWING)
 })
 
-test('the rail is asked again on request, and the answer is told even when none is left', async () => {
+test('the rail is asked again on request, and the answer stays when none is left', async () => {
   const page = await console_({ 'GET /unsettled': said('GET /unsettled'), 'POST /unsettled': () => {
     page.answers['GET /unsettled'] = { unsettled: [] }
     return { settled: 1, released: 0, running: 0, unknown: 0 }
@@ -190,7 +199,7 @@ test('the rail is asked again on request, and the answer is told even when none 
 })
 
 test('a list of them that cannot be read is not an empty one', async () => {
-  const page = await console_({ 'GET /unsettled': problem(503, { denied: 'the gateway cannot reach its own records' }) },
+  const page = await console_({ 'GET /unsettled': noBooks },
     { hash: '#unfinished' })
   assert.match(page.text('#unfinished .trouble'), /could not be read.*cannot reach its own records/)
   assert.doesNotMatch(page.text('#unfinished'), /none is open/i)
