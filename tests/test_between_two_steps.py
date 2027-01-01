@@ -258,3 +258,35 @@ def test_a_supplier_is_paid_once_in_its_record_too(gw, monkeypatch):
     assert gw.state.audit.append == real
     settlement.recover(gw.state)
     assert gw.state.counterparties.lookup("apex").orders == 1
+
+
+@pytest.mark.parametrize("who", ["the_sweep", "a_resend", "a_resend_without_the_name"])
+def test_a_payment_is_written_down_once(gw, monkeypatch, who):
+    """Between the ledger and the receipt it looks like one that was never finished. Whoever
+    looked in that moment finished it as well: two lines in the audit, and two orders in
+    the supplier's record."""
+    m, ledger = gw.mandate(), gw.state.ledger
+    real, others = ledger.commit, []
+
+    def look():
+        if who == "the_sweep":
+            settlement.recover(gw.state)
+        else:
+            extra = {"counterparty": "apex"} if who == "a_resend" else {}
+            others.append(gw.pay(m["token"], 5_000, CART, **extra).status_code)
+
+    def and_somebody_looks(*args, **kw):
+        done = real(*args, **kw)
+        if not others:
+            thread = threading.Thread(target=look)
+            others.append(thread)
+            thread.start()
+            thread.join(0.3)                     # it may have to wait for us
+        return done
+
+    monkeypatch.setattr(ledger, "commit", and_somebody_looks)
+    assert gw.pay(m["token"], 5_000, CART, counterparty="apex").status_code == 200
+    others[0].join(10)
+    assert len(gw.state.rail.orders) == 1
+    assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 1
+    assert gw.state.counterparties.lookup("apex").orders == 1

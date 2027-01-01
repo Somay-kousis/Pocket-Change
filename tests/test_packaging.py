@@ -60,7 +60,7 @@ def outside(found: set[str]) -> set[str]:
 def test_nothing_the_gateway_needs_to_start_is_called_optional():
     """Biscuit was an extra, and every token is made with it."""
     always = {IMPORTED_AS.get(name, name) for name in names(PROJECT["dependencies"])}
-    for path in (ROOT / "pocketchange").glob("*.py"):
+    for path in (ROOT / "pocketchange").rglob("*.py"):
         extra = BY_ITSELF.get(path.name)
         also = names(PROJECT["optional-dependencies"][extra]) if extra else set()
         assert outside(imported(ast.parse(path.read_text()).body)) <= always | also, path.name

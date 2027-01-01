@@ -461,10 +461,6 @@ class Funnel:
 
     # --- bounds ------------------------------------------------------------
 
-    @property
-    def node_count(self) -> int:
-        return self._nodes
-
     def can_split(self, node: TaskNode) -> tuple[bool, str]:
         """Should this node decompose, or is it already as small as it should get?
 

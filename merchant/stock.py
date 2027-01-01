@@ -56,8 +56,3 @@ DEFAULT_LEVELS: tuple[StockLevel, ...] = (
 
 def levels() -> tuple[StockLevel, ...]:
     return DEFAULT_LEVELS
-
-
-def needs_reorder(stock: tuple[StockLevel, ...] | None = None) -> tuple[StockLevel, ...]:
-    """Lines at or below their reorder point."""
-    return tuple(level for level in (stock or DEFAULT_LEVELS) if level.below_reorder)

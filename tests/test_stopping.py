@@ -16,6 +16,7 @@ from pocketchange import gateway, holder, token
 from pocketchange.audit import Decision
 from pocketchange.monitor import Judgement, Verdict
 from pocketchange.policy import Grant
+from pocketchange.routes import paying
 from tests._operator import approve
 from tests.attacks.conftest import Gateway
 
@@ -157,6 +158,27 @@ def test_a_payment_being_judged_when_it_is_stopped_is_not_made(gw):
 
         def judge(self, situation):
             stop(gw, mandate_id=m["mandate_id"])
+            return Judgement(Verdict.ALLOW, "looks fine", 1.0)
+
+    gw.state.monitor = Slow()
+    snap = gw.snapshot()
+    gw.blocked(gw.pay(m["token"], 1_000), 403, snap, audit="pay")
+
+
+def test_a_payment_whose_token_ran_out_while_it_was_judged_is_not_made(gw, monkeypatch):
+    """It was good when it was checked. Twenty-five seconds later it may not be."""
+    m = gw.mandate()
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=2)
+
+    class Slow:
+        judges = True
+
+        def judge(self, situation):
+            monkeypatch.setattr(paying, "datetime", Later)
             return Judgement(Verdict.ALLOW, "looks fine", 1.0)
 
     gw.state.monitor = Slow()

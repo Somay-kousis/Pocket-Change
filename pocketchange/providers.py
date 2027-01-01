@@ -2,8 +2,8 @@
 
 Gemini's free tier is 15 requests a minute, and that has been the binding
 constraint on this project throughout - not correctness, not design, quota. A
-demo that dies mid-judging because a decomposition hit a 429 is a demo that
-failed for the least interesting possible reason.
+run that dies because one decomposition hit a 429 has failed for the least
+interesting possible reason.
 
 So this is a chain, not a spare. Measured while writing it, with real keys:
 

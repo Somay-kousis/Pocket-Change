@@ -570,7 +570,7 @@ def mcp(args: argparse.Namespace) -> int:
     try:
         from .mcp_server import main as serve_mcp
     except ImportError as exc:
-        raise Failed(REFUSED, "this needs one more package: pip install 'pocketchange[mcp]'") from exc
+        raise Failed(REFUSED, "this needs one more package: pip install -e '.[mcp]' in the checkout") from exc
     serve_mcp()
     return OK
 

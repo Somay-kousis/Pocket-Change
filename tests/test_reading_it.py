@@ -258,15 +258,17 @@ def test_a_replay_is_judged_by_its_own_payer_not_by_the_whole_mandate(gw, bus, m
     while not runs.REPLAYABLE and time.monotonic() < deadline:
         time.sleep(0.02)
     seq = next(iter(runs.REPLAYABLE))
-    real = paying.pay
+    real, landed = paying.pay, []
 
     def and_meanwhile(request, req):
         books = gw.state.ledger._mandates[body["mandate_id"]]
         books.committed_paise += 500                     # somebody else's payment lands
+        landed.append(req)
         return real(request, req)
 
-    monkeypatch.setattr(paying, "pay", and_meanwhile)
+    monkeypatch.setattr(runs, "pay", and_meanwhile)
     out = gw.operator.post(f"/replay/{seq}").json()
+    assert landed, "or nothing was tested"
     assert out["same_order"] is True and out["charged_twice"] is False
     assert out["committed_before_paise"] == out["committed_after_paise"]
 

@@ -49,7 +49,7 @@ gcp = ["google-cloud-firestore>=2.30"]
 # other models in it. Nobody has run this against that one yet.
 agent = ["google-adk>=2.14", "google-genai>=2.34,<3"]
 mcp = ["mcp>=2.2"]
-trace = ["langfuse>=5.2", "openinference-instrumentation-google-adk>=1.1.2"]
+trace = ["langfuse>=5.2"]
 dev = ["pytest>=9.0.3", "hypothesis>=6.150", "ruff>=0.17", "mypy>=2.5"]
 # Nothing starts without Biscuit, so it is not an extra any more. The name stays for
 # as long as the README asks for it.

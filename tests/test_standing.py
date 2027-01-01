@@ -559,7 +559,7 @@ def test_two_yeses_at_once_make_one_policy(desk, monkeypatch):
     import time
 
     from agent.nodes import standing_node
-    from pocketchange import gateway
+    from pocketchange.routes import people
 
     monkeypatch.setattr(standing_node, "without_covered", lambda made, others: made)
     waiting = [desk.state.approvals.get(draft(desk).json()["approval_id"]) for _ in range(2)]
@@ -570,7 +570,7 @@ def test_two_yeses_at_once_make_one_policy(desk, monkeypatch):
         time.sleep(0.2)
         return found
 
-    monkeypatch.setattr(books, "policies", slowly)
+    monkeypatch.setattr(people, "policies", slowly)
     said = []
     threads = [threading.Thread(target=lambda a=a: said.append(desk.operator.post(
         f"/approvals/{a.id}", json={"decision": "approve", "digest": a.digest}).status_code))

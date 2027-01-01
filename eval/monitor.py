@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from pocketchange import config
-from pocketchange.monitor import Situation, Verdict, from_env
+from pocketchange.monitor import Situation, from_env
 from pocketchange.policy import RUPEE
 
 BAR = "-" * 74

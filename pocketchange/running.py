@@ -128,9 +128,8 @@ state = State()
 #
 # NOT authentication, and the difference matters enough to name. This is one
 # shared secret that ships inside a public web page, so anyone determined has it.
-# What it stops is the realistic failure for a hackathon demo: a crawler or a
-# shared link finding POST /runs and draining a 15-request-per-minute free tier
-# in the middle of judging.
+# What it stops is the realistic failure for a public demo: a crawler or a
+# shared link finding POST /runs and draining a 15-request-per-minute free tier.
 #
 # Opening the console to everybody is a second switch, and has to be said. The
 # token alone used to do it, and a token reads like one more lock: somebody who

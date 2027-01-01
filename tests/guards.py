@@ -229,6 +229,8 @@ GUARDS = [
     Guard("a yes after the deadline still pays",
           "if status is ApprovalStatus.APPROVED and \\", "if False and \\",
           "tests/test_refusals_stand.py"),
+    Guard("two yeses at once make two policies for one shelf",
+          "    with _policy_lock:\n", "    if True:\n", "tests/test_standing.py"),
     Guard("an agent asks so often that nobody reads the questions",
           "if mine >= MAX_PENDING_PER_MANDATE or len(waiting) >= MAX_PENDING:",
           "if False:", "tests/test_refusals_stand.py"),
@@ -271,7 +273,7 @@ GUARDS = [
           "boundary=secrets.token_hex(6),", 'boundary="000000000000",', "tests/test_monitor.py"),
     Guard("a payment goes through after its token ran out while the judge was thinking",
           "if caller.chain.expires and caller.chain.expires <= datetime.now(timezone.utc):",
-          "if False:", "tests/test_gateway.py tests/attacks"),
+          "if False:", "tests/test_stopping.py"),
     Guard("a payment goes through after somebody pressed stop while the judge was thinking",
           "stopped = running.state.revocations.find(caller.chain.ids) if wanted else None",
           "stopped = None", "tests/test_stopping.py tests/test_token_chain.py"),
@@ -321,7 +323,7 @@ def _copy(to: Path) -> Path:
     for name in names:
         if name and (ROOT / name).is_file():
             (to / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, to / name)
+            shutil.copy(ROOT / name, to / name)      # with its permissions
     return to
 
 

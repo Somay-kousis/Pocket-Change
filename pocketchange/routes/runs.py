@@ -68,7 +68,7 @@ def rate_limit_runs() -> None:
         raise HTTPException(429, {
             "denied": f"{RUN_LIMIT} runs per {RUN_WINDOW_SECONDS // 60} minutes",
             "retry_after_seconds": wait,
-            "why": "a shared free tier, and a demo that has to survive judging",
+            "why": "everybody here shares one free tier of a model",
         })
 
 

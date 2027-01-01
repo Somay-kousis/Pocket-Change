@@ -333,11 +333,16 @@ def _under_another_name(key: str) -> Reservation | None:
     if "#" in key:
         return None                              # a repeat a person is asked about
     if name:
-        found = running.state.ledger.find(cart)
-        return found if found and not found.settled else None
-    return next((hold for hold in running.state.ledger.open_holds()
-                 if hold.idempotency_key.startswith(f"{cart}@") and "#" not in hold.idempotency_key),
-                None)
+        return running.state.ledger.find(cart)
+    for hold in running.state.ledger.open_holds():
+        if hold.idempotency_key.startswith(f"{cart}@") and "#" not in hold.idempotency_key:
+            return hold
+    # Settled a moment ago and not written down yet: then there is only the note.
+    for _, note in running.state.records.all(settlement.NOTES):
+        other = note["idempotency_key"]
+        if other.startswith(f"{cart}@") and "#" not in other:
+            return running.state.ledger.find(other)
+    return None
 
 
 def _what_the_first_is_doing(hold: Reservation | None) -> dict[str, str]:
@@ -365,6 +370,8 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
     for _ in range(3):
         try:
             with _one_claim:
+                if running.state.replays.paid(key):
+                    return None                  # made while we were on our way here
                 same = _under_another_name(key)
                 if same is not None:
                     raise InFlight("this payment was sent before, with the name added or left "

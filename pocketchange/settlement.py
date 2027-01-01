@@ -59,7 +59,14 @@ ABANDONED_AFTER = timedelta(minutes=5)
 
 NOTHING_OPEN = {"settled": 0, "released": 0, "running": 0, "unknown": 0}
 
-_one_at_a_time = threading.Lock()
+# One lock for each hold, near enough. Looking an order up can take ten seconds, and a
+# payment that has its answer should not wait for somebody else's.
+_locks = tuple(threading.Lock() for _ in range(64))
+
+
+def _alone_with(hold_id: str) -> threading.Lock:
+    """Two callers finishing the same payment would write it down twice."""
+    return _locks[hash(hold_id) % len(_locks)]
 
 
 def now() -> datetime:
@@ -135,7 +142,8 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
         reason = str(exc) if isinstance(exc, PaymentUnknown) else (
             f"the call to the rail broke: {type(exc).__name__}")
         raise Unsettled(*_leave_open(books, payment, reason)) from exc
-    return _finish(books, payment, order.id)
+    with _alone_with(payment.reservation_id):
+        return _finish(books, payment, order.id)
 
 
 def _ask(books: Books, payment: Payment) -> Order:
@@ -169,7 +177,7 @@ def resume(books: Books, hold: Reservation, *, ask_again: bool = False,
     "unknown" (the rail has not said). One at a time: two callers finishing the
     same payment would write it down twice.
     """
-    with _one_at_a_time:
+    with _alone_with(hold.id):
         current = books.ledger.find(hold.idempotency_key)
         if current is None or current.id != hold.id:
             return "released"
