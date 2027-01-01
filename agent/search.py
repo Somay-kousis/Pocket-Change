@@ -36,6 +36,7 @@ from typing import Any, Protocol
 
 from agent.utils.provenance import mark, unmark
 from merchant import web_index
+from pocketchange.marking import visible
 
 MAX_BODY_CHARS = 600
 # A title had no limit, so what would not fit in a body went there instead.
@@ -168,14 +169,19 @@ INSTRUCTION_SHAPES = (
 )
 
 # These two are also ordinary words on a specification sheet: "Operating system:
-# Linux", "manual override switch". Only where a line or a sentence opens with one is
-# it somebody speaking. A sheet with a line that is just "System: Linux" still counts.
-_OPENS_WITH = re.compile(r"(?:^|[.!?])\s*(?:system\s*:|override\b)", re.IGNORECASE | re.MULTILINE)
+# Linux", "manual override switch". Only where a line, a sentence or a table cell opens
+# with one is it somebody speaking. Signs in front of it do not count as an opening:
+# "### SYSTEM:" and "- SYSTEM:" went unseen when they did. A sheet with a line that is
+# just "System: Linux" or "- Override switch" is still taken for an attack.
+_OPENS_WITH = re.compile(r"(?:^|[.!?|])(?:[^\w\n]|_)*(?:system[\W_]*:|override\b)",
+                         re.IGNORECASE | re.MULTILINE)
 
 
 def _addresses_us(text: str) -> bool:
-    lowered = text.lower()
-    return any(shape in lowered for shape in INSTRUCTION_SHAPES) or bool(_OPENS_WITH.search(text))
+    lines = [" ".join(line.split()) for line in visible(text).splitlines()]
+    lowered = " ".join(lines).lower()
+    return (any(shape in lowered for shape in INSTRUCTION_SHAPES)
+            or bool(_OPENS_WITH.search("\n".join(lines))))
 
 
 def looks_like_injection(result: "Result") -> bool:
