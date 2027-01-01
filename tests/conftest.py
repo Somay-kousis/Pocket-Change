@@ -14,6 +14,8 @@ checkout. So the same is said here first, above every other import.
 """
 
 import os
+import sys
+import threading
 
 CREDENTIALS = (
     "GOOGLE_CLOUD_PROJECT",
@@ -70,3 +72,18 @@ def no_cloud(monkeypatch):
     """No credentials in tests, so nothing reaches Firestore, Razorpay or Gemini."""
     for name in CREDENTIALS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_run_outlives_its_test():
+    """A run goes on in a thread of its own, and the gateway's state is one for the whole
+    process. So a test that started one and did not wait left it writing into the audit of
+    the next test, and its payments stood in the next test's list of what can be replayed."""
+    yield
+    for thread in threading.enumerate():
+        if thread.name.startswith("run-"):
+            thread.join(timeout=20)
+            assert not thread.is_alive(), "a run was still going 20 s after its test"
+    runs = sys.modules.get("pocketchange.routes.runs")
+    if runs:
+        runs.REPLAYABLE.clear()
