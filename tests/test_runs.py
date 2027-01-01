@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import threading
+import time
 
 import pytest
 
@@ -239,6 +240,32 @@ def test_a_branch_with_two_tokens_still_spends_its_budget_once(gw, monkeypatch):
     third = 100_000 * RUPEE // 3
     assert given == [third, *(third // 3 * n for n in (2, 1))]
     assert gw.state.ledger.state(mid).committed_paise == third // 3 * 9
+
+
+# --- a run that is slow, and one that has stopped --------------------------------
+
+
+def test_a_slow_run_is_not_called_stalled_while_it_moves(gw, monkeypatch):
+    """The warning came 180 seconds after the start, whatever had happened since."""
+    monkeypatch.setattr(gateway, "RUN_DEADLINE_SECONDS", 1.0)
+    monkeypatch.setattr(gateway, "_pay_internal", lambda node, mid, *, monitor: time.sleep(0.3))
+    scripted(monkeypatch, ways(5))
+    start(gw, fan_out=5)
+    took = events.bus.history()[-1].at - events.bus.history()[0].at
+    assert took.total_seconds() > 1.4
+    assert not [e for e in events.bus.history() if "stalled" in e.detail.get("reason", "")]
+
+
+def test_a_run_that_stops_after_it_has_moved_is_called_stalled_once(gw, monkeypatch):
+    monkeypatch.setattr(gateway, "RUN_DEADLINE_SECONDS", 0.8)
+    monkeypatch.setattr(gateway, "_pay_internal", lambda node, mid, *, monitor: time.sleep(
+        2.0 if node.id == "root.3" else 0.5))
+    scripted(monkeypatch, ways(3))
+    start(gw)
+    heard = [(e.node_id, e.kind) for e in events.bus.history()
+             if e.kind == events.SETTLED or "stalled" in e.detail.get("reason", "")]
+    assert heard == [("root.1", events.SETTLED), ("root.2", events.SETTLED),
+                     ("root", events.BOUND_HIT), ("root.3", events.SETTLED)]
 
 
 # --- looking -------------------------------------------------------------------

@@ -68,6 +68,7 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from typing import Any, Callable, Iterator
 
 from biscuit_auth import Biscuit, KeyPair
@@ -451,6 +452,7 @@ class Funnel:
     # --- narration ---------------------------------------------------------
 
     def _emit(self, node: TaskNode, kind: str, **detail: Any) -> None:
+        self.heard_at = perf_counter()        # so that slow can be told from stopped
         self.bus.emit(node.id, kind, parent_id=node.parent_id,
                       depth=node.depth, run_id=self.run_id, **detail)
 

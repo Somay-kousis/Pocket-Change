@@ -1282,20 +1282,24 @@ def start_run(req: RunRequest) -> dict[str, Any]:
 
     finished = threading.Event()
 
-    def stalled() -> None:
-        if finished.is_set():
+    def watch() -> None:
+        left = RUN_DEADLINE_SECONDS
+        while not finished.wait(left):
+            # Counted from the last thing heard of the run, not from its start. A plan
+            # takes one model call per branch now before anything is paid, and a run can
+            # be slow without being stuck.
+            left = RUN_DEADLINE_SECONDS - (perf_counter() - run.heard_at)
+            if left > 0:
+                continue
+            # The work cannot be cancelled from here - a blocked HTTP call in a
+            # daemon thread is not interruptible - but the console can at least stop
+            # showing a live spinner over a run that is not moving.
+            events.bus.emit(
+                "root", events.BOUND_HIT, depth=0, fault=True, run_id=mid,
+                reason=(f"no progress for {RUN_DEADLINE_SECONDS:.0f}s - the run is stalled, "
+                        "most likely on a model call that never returned"),
+            )
             return
-        # The work cannot be cancelled from here - a blocked HTTP call in a
-        # daemon thread is not interruptible - but the console can at least stop
-        # showing a live spinner over a run that is not moving.
-        events.bus.emit(
-            "root", events.BOUND_HIT, depth=0, fault=True, run_id=mid,
-            reason=(f"no progress for {RUN_DEADLINE_SECONDS:.0f}s - the run is stalled, "
-                    "most likely on a model call that never returned"),
-        )
-
-    watchdog = threading.Timer(RUN_DEADLINE_SECONDS, stalled)
-    watchdog.daemon = True
 
     def drive() -> None:
         try:
@@ -1305,9 +1309,8 @@ def start_run(req: RunRequest) -> dict[str, Any]:
                             reason=f"run failed: {exc}")
         finally:
             finished.set()
-            watchdog.cancel()
 
-    watchdog.start()
+    threading.Thread(target=watch, daemon=True, name=f"watch-{mid[:8]}").start()
     threading.Thread(target=drive, daemon=True, name=f"run-{mid[:8]}").start()
 
     return {
