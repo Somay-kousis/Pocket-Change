@@ -19,7 +19,7 @@ The first release. "Before" is what was on `main` at the end of 2026 and called 
 - On Firestore the record of who was paid begins again. The old one stays where it was, in
   `counterparties`.
 - Only Razorpay keys that start with `rzp_test_` are taken. Before, only live ones were refused.
-- `pip install` takes `gcp`, `agent` and `trace` as extras. Biscuit always comes with it.
+- `pip install` takes `gcp`, `agent`, `mcp` and `trace` as extras. Biscuit always comes with it.
 
 ### Paying
 
@@ -31,6 +31,7 @@ The first release. "Before" is what was on `main` at the end of 2026 and called 
 - The ledger, the audit and everything waiting can live in one SQLite file, and survive a
   restart.
 - A valid payment is no longer refused now and then on a busy machine.
+- An agent that speaks MCP gets two tools, `pay` and `what_is_left`, and never sees its token.
 - `pocketchange.client` pays from Python, and tells paid, refused, waiting and not known apart.
 
 ### Limits
@@ -59,6 +60,7 @@ The first release. "Before" is what was on `main` at the end of 2026 and called 
 - While it does not answer, a tenth of each mandate may be paid and the rest waits for a
   person.
 - It is told which words are the agent's. The cart was shown to it as a fact.
+- It is never the model that did the work. Without settings it used to be.
 
 ### Suppliers and agents
 

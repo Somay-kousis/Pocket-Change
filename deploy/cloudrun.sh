@@ -245,7 +245,8 @@ setting VERTEX_JUDGE_MODEL "${JUDGE_MODEL:-$(from_env POCKETCHANGE_VERTEX_JUDGE_
 # way to the internet without a word would be the wrong surprise. Left out is where things
 # are kept and where it is reached, which is different here, and what this script makes.
 for name in OPERATORS REQUIRE_HOLDER APPROVE_ABOVE_PAISE APPROVE_ABOVE_PER_PAYEE_PAISE \
-            UNJUDGED_SHARE MAX_LEAF_PAISE AUDIT_ORIGIN NO_VERTEX VERTEX_MODEL MONITOR_MODEL; do
+            UNJUDGED_SHARE MAX_LEAF_PAISE AUDIT_ORIGIN NO_VERTEX VERTEX_MODEL MODEL \
+            MONITOR_MODEL; do
   setting "$name" "$(from_env "POCKETCHANGE_$name")"
 done
 

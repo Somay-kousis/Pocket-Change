@@ -10,7 +10,8 @@ uv sync --locked --all-extras
 uv run pytest -q tests/attacks
 ```
 
-Without uv: `python3.12 -m venv .venv`, then `.venv/bin/pip install -e ".[gcp,agent,trace,dev]"`.
+Without uv, `python3.12 -m venv .venv` and then
+`.venv/bin/pip install -e ".[gcp,agent,mcp,trace,dev]"`.
 
 Nothing in the suite needs a key or the network.
 

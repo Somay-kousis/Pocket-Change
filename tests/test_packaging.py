@@ -33,6 +33,9 @@ IMPORTED_AS = {"biscuit-python": "biscuit_auth", "pynacl": "nacl"}
 # Starlette brings it and says which versions it works with. A second range here
 # could only disagree with that one.
 COMES_ALONG = {"anyio"}
+# Not part of the gateway. Each is started by a command of its own, and needs the extra
+# that is named here.
+BY_ITSELF = {"mcp_server.py": "mcp"}
 
 
 def names(requirements: list[str]) -> set[str]:
@@ -56,10 +59,11 @@ def outside(found: set[str]) -> set[str]:
 
 def test_nothing_the_gateway_needs_to_start_is_called_optional():
     """Biscuit was an extra, and every token is made with it."""
-    needed = {name for path in MODULES if path.is_relative_to(ROOT / "pocketchange")
-              for name in imported(ast.parse(path.read_text()).body)}
-    declared = {IMPORTED_AS.get(name, name) for name in names(PROJECT["dependencies"])}
-    assert outside(needed) <= declared
+    always = {IMPORTED_AS.get(name, name) for name in names(PROJECT["dependencies"])}
+    for path in (ROOT / "pocketchange").glob("*.py"):
+        extra = BY_ITSELF.get(path.name)
+        also = names(PROJECT["optional-dependencies"][extra]) if extra else set()
+        assert outside(imported(ast.parse(path.read_text()).body)) <= always | also, path.name
 
 
 def test_nothing_is_installed_that_nobody_imports():

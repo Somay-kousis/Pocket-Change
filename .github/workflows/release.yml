@@ -44,7 +44,7 @@ jobs:
       - run: uv build --wheel
       - name: What it brings with it
         run: |
-          uv export --quiet --locked --extra gcp --extra agent --extra trace \
+          uv export --quiet --locked --extra gcp --extra agent --extra mcp --extra trace \
             --format cyclonedx1.5 -o dist/pocketchange.cdx.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

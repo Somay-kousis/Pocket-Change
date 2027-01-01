@@ -48,6 +48,7 @@ gcp = ["google-cloud-firestore>=2.30"]
 # Given an AI Studio key, google-genai 3 asks another version of Google's API, with
 # other models in it. Nobody has run this against that one yet.
 agent = ["google-adk>=2.14", "google-genai>=2.34,<3"]
+mcp = ["mcp>=2.2"]
 trace = ["langfuse>=5.2", "openinference-instrumentation-google-adk>=1.1.2"]
 dev = ["pytest>=9.0.3", "hypothesis>=6.150", "ruff>=0.17", "mypy>=2.5"]
 # Nothing starts without Biscuit, so it is not an extra any more. The name stays for
@@ -132,12 +133,12 @@ files = [
   "pocketchange/approvals.py",
   "pocketchange/audit.py",
   "pocketchange/audit_verify.py",
+  "pocketchange/config.py",
   "pocketchange/events.py",
   "pocketchange/holder.py",
   "pocketchange/idempotency.py",
   "pocketchange/identity.py",
   "pocketchange/marking.py",
-  "pocketchange/monitor.py",
   "pocketchange/policy.py",
   "pocketchange/razorpay_client.py",
   "pocketchange/revocations.py",

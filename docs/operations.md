@@ -18,7 +18,7 @@ Two rules explain most of this page.
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
-pip install -e ".[gcp,agent]"               # leave the extras out to run without models
+pip install -e ".[gcp,agent]"               # without the extras: no Firestore, no models
 cp .env.example .env                        # and fill in what you have
 pocketchange serve
 ```
@@ -272,16 +272,19 @@ The keys that are not ours, for Razorpay and the models, are in
 | `POCKETCHANGE_HOSTS` | `serve` on this machine: its own names. Otherwise any | The names it answers to, with commas between them. Stops another site from posing as this one. |
 | `POCKETCHANGE_DEMO_TOKEN` | no brake | Every change has to carry it in `X-Demo-Token`, and runs are limited to 8 in 10 minutes. It slows a crawler down. It is not a credential. |
 | `POCKETCHANGE_PUBLIC_DEMO` | off | `1` opens the console to everybody, and needs the demo token. Visitors can start runs and read everything. |
-| `POCKETCHANGE_MONITOR_MODEL` | tried out from a list | The judge, when Gemini is reached with an AI Studio key. |
-| `POCKETCHANGE_VERTEX_MODEL` | see `providers.py` | The model that does the work, when Gemini is reached through a Google Cloud project. |
-| `POCKETCHANGE_VERTEX_JUDGE_MODEL` | see `providers.py` | The judge, when Gemini is reached that way. |
-| `POCKETCHANGE_VERTEX_LOCATION` | `asia-south1` | Where those run. |
+| `POCKETCHANGE_MODEL` | see `config.py` | The model that splits tasks and reads requests, when Gemini is reached with an AI Studio key. |
+| `POCKETCHANGE_MONITOR_MODEL` | see `config.py` | The model that judges payments and plans, when Gemini is reached that way. |
+| `POCKETCHANGE_VERTEX_MODEL` | see `config.py` | The first of those, when Gemini is reached through a Google Cloud project. |
+| `POCKETCHANGE_VERTEX_JUDGE_MODEL` | see `config.py` | The second of those, through a project. |
+| `POCKETCHANGE_VERTEX_LOCATION` | `asia-south1` | Where those two run. Not every model is everywhere. |
 | `POCKETCHANGE_NO_VERTEX` | the project is used for models too | Anything in it means the project is only for Firestore. |
 | `POCKETCHANGE_NO_DOTENV` | `.env` is read | Anything in it means `.env` is not. Set in the image and in the tests. |
 | `POCKETCHANGE_URL` | `http://localhost:8080` | Where the `pocketchange` command finds the gateway. |
+| `POCKETCHANGE_TOKEN` | nothing to spend | The token that `pocketchange mcp` pays with. See [agents.md](agents.md). |
+| `POCKETCHANGE_TOKEN_FILE` | nothing to spend | The same, in a file. Better, because others can read an environment. |
+| `POCKETCHANGE_TOKEN_KEY_FILE` | the token is made out to nobody | The private key that token is made out to. |
 | `POCKETCHANGE_GATEWAY` | `http://localhost:8080` | Where `agent/strands_buyer.py` finds it. |
 | `POCKETCHANGE_BUDGET_RUPEES` | `5000` | What `agent/strands_buyer.py` asks for when it is run by hand. |
-| `POCKETCHANGE_MODEL` | tried out from a list | The model of the first buyer, `agent/buyer.py`, which nothing uses any more. |
 | `POCKETCHANGE_CHAIN_ID` | no chain | A test network for `pocketchange/chain_rail.py`. The gateway does not use that rail yet. |
 | `POCKETCHANGE_CHAIN_TOKEN` | none | The test token's address there. |
 | `POCKETCHANGE_CHAIN_PAYER` | none | The paying address there. |

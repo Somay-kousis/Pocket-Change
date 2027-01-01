@@ -289,7 +289,8 @@ def test_the_judge_is_named_only_if_somebody_named_one(cloud, deployed):
 STAYS_BEHIND = {f"POCKETCHANGE_{name}" for name in (
     "STORE", "KEY_DIR", "HOSTS", "NO_DOTENV",
     "ROOT_KEY", "AUDIT_KEY", "EPHEMERAL_KEYS", "OPERATOR_TOKEN", "DEMO_TOKEN", "PUBLIC_DEMO",
-    "URL", "GATEWAY", "BUDGET_RUPEES", "MODEL", "CHAIN_ID", "CHAIN_TOKEN", "CHAIN_PAYER")}
+    "URL", "TOKEN", "TOKEN_FILE", "TOKEN_KEY_FILE", "GATEWAY", "BUDGET_RUPEES",
+    "CHAIN_ID", "CHAIN_TOKEN", "CHAIN_PAYER")}
 
 
 def test_what_was_decided_in_dotenv_holds_when_it_is_deployed(cloud):
