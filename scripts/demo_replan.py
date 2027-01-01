@@ -23,6 +23,7 @@ from agent.tools import ToolSurface
 from merchant.catalog import RUPEE
 from pocketchange import config, gateway
 from pocketchange.monitor import ScriptedMonitor, Verdict
+from pocketchange.razorpay_client import FakeRail
 
 BAR = "-" * 70
 
@@ -35,6 +36,7 @@ def heading(text):
 async def main() -> int:
     config.load()
     gateway.state = gateway.State()
+    gateway.state.rail = FakeRail()      # State() takes the live one when there are keys
     # Stage 1 isolates the re-planning loop, so the semantic monitor is pinned to
     # allow. It gets its own demo in stage 2, and running it here would spend the
     # 15-per-minute model quota on a question this scenario is not asking.
