@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from biscuit_auth import (
     AuthorizationError,
@@ -63,11 +64,13 @@ def mint(
     budget_paise: int,
     max_depth: int = 3,
     expires: datetime,
+    key_id: int | None = None,
 ) -> Biscuit:
     """Create the root authority - the token the human principal signs.
 
     The checks written here are the outer limits. Nothing appended later can
-    loosen them, so this is the only place a ceiling can be set.
+    loosen them, so this is the only place a ceiling can be set. `key_id` says
+    which root key signed it, so the key can be replaced while this lives.
     """
     if expires.tzinfo is None:
         raise ValueError("expires must be timezone-aware; use timezone.utc")
@@ -83,6 +86,8 @@ def mint(
             "expires": expires,
         },
     )
+    if key_id is not None:
+        builder.set_root_key_id(key_id)
     return builder.build(identity.private_key)
 
 
@@ -141,19 +146,27 @@ def serialize(token: Biscuit) -> str:
     return token.to_base64()
 
 
-def deserialize(raw: str, root_public_key: PublicKey) -> Biscuit:
+def deserialize(raw: str, root: PublicKey | Callable[[int | None], PublicKey]) -> Biscuit:
     """Back from base64, verifying the signature chain against the root key.
+
+    `root` is that key, or a function from the token's key id to the right one.
 
     This is where forgery is caught. Parsing and signature verification happen
     together - there is no way to get a usable token object without the
     signatures having already checked out.
     """
     try:
-        return Biscuit.from_base64(raw, root_public_key)
+        token = Biscuit.from_base64(raw, root)
     except BiscuitValidationError as exc:
         raise Forged(f"token does not verify against this root key: {exc}") from exc
     except Exception as exc:  # noqa: BLE001 - malformed input arrives as several types
         raise Forged(f"malformed token: {exc}") from exc
+    # The signatures cover the blocks, not the envelope around them, so bytes can
+    # be changed or added out there and everything still verifies. One authority
+    # should have one spelling: anything else was altered by somebody.
+    if token.to_base64().rstrip("=") != raw.rstrip("="):
+        raise Forged("the token was altered outside its signed part")
+    return token
 
 
 def mandate_id(token: Biscuit) -> str:

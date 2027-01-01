@@ -44,7 +44,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import Request as _Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
-from . import config, counterparties, events, funnel as funnels, identity, intake, providers, token
+from . import config, counterparties, events, funnel as funnels, identity, intake, keys, providers
+from . import token
 from . import memory as memory_bank
 from . import settlement
 from .approvals import AlreadyResolved, ApprovalStore, UnknownApproval
@@ -137,16 +138,18 @@ class State:
     """Everything the gateway owns.
 
     The root key lives here and nowhere else. In a real deployment it would sit
-    in a KMS and the principal would sign with a hardware-backed key; for the
-    demo, generating it at startup is honest and keeps the trust boundary in the
-    right place - the agent never holds it either way.
+    in a KMS and the principal would sign with a hardware-backed key. The agent
+    never holds it either way.
     """
 
     def __init__(self) -> None:
+        # Kept across restarts unless told otherwise, so that a restart is not a
+        # silent revocation of every mandate. See keys.from_env.
+        self.keys = keys.from_env()
         self.principal = identity.web(
-            "pocketchange.dev", "principal", keypair=_root_keypair()
+            "pocketchange.dev", "principal", keypair=self.keys.signing
         )
-        self.root_public_key = token.root_key_from(self.principal.private_key)
+        self.root_public_key = self.keys.signing.public_key
         # Memory, one local file, or Firestore. Everything below that has to
         # outlive this process sits on the same one. See records.from_env.
         stores = stores_from_env()
@@ -191,26 +194,6 @@ def _standard_fleet(records) -> AgentRegistry:
     ):
         registry.publish(card)
     return registry
-
-
-def _root_keypair():
-    """Persisted when a key directory is available, ephemeral otherwise.
-
-    Tests and throwaway runs get a fresh key; a real gateway keeps one, so a
-    restart is not a silent revocation of every outstanding mandate.
-    """
-    from biscuit_auth import KeyPair
-
-    if os.getenv("POCKETCHANGE_EPHEMERAL_KEYS") == "1":
-        return KeyPair()
-    from . import keys
-
-    try:
-        return keys.load_or_create()
-    except OSError:
-        # An unwritable disk must not stop the gateway, but only a disk problem
-        # earns this fallback. Anything else is a bug and should surface.
-        return KeyPair()
 
 
 # Read .env BEFORE the state is built. Everything that decides whether this
@@ -930,7 +913,7 @@ def start_run(req: RunRequest) -> dict[str, Any]:
     """
     expires = datetime.now(timezone.utc) + timedelta(hours=1)
     root = token.mint(state.principal, budget_paise=req.budget_paise,
-                      max_depth=req.max_depth, expires=expires)
+                      max_depth=req.max_depth, expires=expires, key_id=state.keys.key_id)
     mid = token.mandate_id(root)
     state.ledger.open(mid, req.budget_paise)
     state.intents[mid] = req.task
@@ -1279,6 +1262,7 @@ def create_mandate(request: Request, req: MandateRequest) -> MandateResponse:
         budget_paise=req.budget_paise,
         max_depth=req.max_depth,
         expires=expires,
+        key_id=state.keys.key_id,
     )
     mid = token.mandate_id(root)
     state.ledger.open(mid, req.budget_paise)
@@ -1313,7 +1297,7 @@ def delegate(req: DelegateRequest) -> dict[str, Any]:
     authority.
     """
     try:
-        parent = token.deserialize(req.token, state.root_public_key)
+        parent = token.deserialize(req.token, state.keys.verify_with)
     except token.Forged as exc:
         # Same treatment /pay gives a forgery: refused and written down. This
         # used to escape as a 500 with nothing in the audit, which is the one
@@ -1477,7 +1461,7 @@ def pay(
 
     # 2. authenticate
     try:
-        bearer = token.deserialize(raw, state.root_public_key)
+        bearer = token.deserialize(raw, state.keys.verify_with)
     except token.Forged as exc:
         raise deny(f"forged token: {exc}", 401) from exc
 
@@ -1886,7 +1870,7 @@ def payout(request: Request, req: Annotated[PayoutRequest, Body()]) -> dict[str,
         return HTTPException(status, {"denied": reason, "audit_seq": entry.seq})
 
     try:
-        bearer = token.deserialize(raw, state.root_public_key)
+        bearer = token.deserialize(raw, state.keys.verify_with)
     except token.Forged as exc:
         raise deny(f"forged token: {exc}", 401) from exc
 
