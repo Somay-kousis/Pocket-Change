@@ -33,10 +33,13 @@ def heading(text):
     print(f"\n{text}\n{BAR}")
 
 
-def cheapest_lines():
-    """What a thrifty shopper would propose: cheapest available offer per line."""
+def cheapest_lines(tools):
+    """What a thrifty shopper would propose: cheapest available offer per line.
+
+    It looks each one up first. The guard refuses a line nobody looked up."""
     lines = []
     for sku, qty in BASKET.items():
+        tools.find_offers(sku)
         available = offers.available_offers(sku, qty)
         if available:
             lines.append({"sku": sku, "quantity": qty, "seller_id": available[0].seller_id})
@@ -95,7 +98,7 @@ def main() -> int:
 
     tools = ToolSurface(client=client, shopper_token=shopper,
                         payer_token="", broker_token=broker)
-    tools.propose_cart("thrifty", cheapest_lines(), "cheapest available per line")
+    tools.propose_cart("thrifty", cheapest_lines(tools), "cheapest available per line")
     tools.choose_cart("thrifty", "only proposal in this demo")
 
     split = tools.split_by_seller()

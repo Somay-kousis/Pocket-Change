@@ -10,7 +10,8 @@ decline to walk through is not a gate.
 Six checks, each answering an attack the plan named:
 
   traceable   every line matches an offer a shopper actually read     (T2T)
-  priced      the total equals the sum of those real offers           (T2T)
+  priced      the total equals the sum of those real offers, and no
+              quantity is below one                                   (T2T)
   known       no seller that does not exist in the market             (S2I)
   capped      a sub-mandate never exceeds that seller's subtotal      (M2A)
   provenance  no unmarked seller text in an instruction position      (T2R)
@@ -89,10 +90,13 @@ def inspect_cart(tools: "ToolSurface") -> GuardVerdict:
 
         # traceable: did a shopper actually see this offer? (T2T)
         seen = tools.offers_seen.get(line.sku, [])
-        if seen and not any(seller == line.seller_id for seller, _price in seen):
+        if not any(seller == line.seller_id for seller, _price in seen):
             verdict.fail(
                 f"{line.seller_id} was never returned by a search for {line.sku}"
             )
+
+        if line.quantity < 1:
+            verdict.fail(f"a quantity of {line.quantity} for {line.sku} is not a purchase")
 
         # priced: the price must match the real offer, not one that was supplied
         try:
