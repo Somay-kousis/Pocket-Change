@@ -37,7 +37,7 @@ from agent.nodes import (
     sub_payer_node,
 )
 from agent.prompts import STRATEGY_BRIEFS
-from agent.tools import ToolSurface
+from agent.tools import Attempt, ToolSurface
 from agent.utils import Progress
 
 from .route import classify, route_after_refusal
@@ -57,11 +57,18 @@ class ErrandResult:
 
     @property
     def paid(self) -> bool:
-        return any(a.allowed for a in self.tools.attempted("checkout"))
+        """Something was bought, and no seller in the last cart was left out."""
+        return (any(a.allowed for a in self._payments)
+                and self.tools.review_outcome()["status"] not in ("partly_paid", "waiting"))
 
     @property
     def refusals(self) -> int:
-        return sum(1 for a in self.tools.attempted("checkout") if not a.allowed)
+        return sum(1 for a in self._payments if not a.allowed and not a.held)
+
+    @property
+    def _payments(self) -> list[Attempt]:
+        """With a broker there is one for each seller, kept under `checkout:<seller>`."""
+        return [a for a in self.tools.attempts if a.tool.split(":")[0] == "checkout"]
 
     @property
     def replanned(self) -> bool:
