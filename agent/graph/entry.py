@@ -65,12 +65,12 @@ class Intent:
         if self.requisition:
             out["assumptions"] = self.requisition["assumptions"]
             out["problem"] = self.requisition["problem"]
-        if self.standing_order is not None:
-            out["standing_order"] = self.standing_order.as_dict()
             out["dropped"] = [
                 f"{l['sku']} ({l['priority']})" for l in self.requisition["dropped"]
             ]
             out["affordable"] = self.requisition["affordable"]
+        if self.standing_order is not None:
+            out["standing_order"] = self.standing_order.as_dict()
         return out
 
 

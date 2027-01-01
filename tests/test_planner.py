@@ -123,6 +123,15 @@ def test_a_target_is_planned(monkeypatch):
     assert intent.summary()["assumptions"]
 
 
+def test_a_target_says_what_it_left_out(monkeypatch):
+    monkeypatch.setattr(intake_chain, "invoke", lambda _v: classified("target", goal="a laptop"))
+    monkeypatch.setattr(planner_chain, "invoke", lambda _v: FULL)
+    price = catalog.get("LAP-PRO-1").price_paise
+    said = interpret("kit us out", budget_paise=2 * price).summary()
+    assert said["affordable"] is True
+    assert said["dropped"] and all("LAP-PRO-1" not in line for line in said["dropped"])
+
+
 def test_an_errand_is_not_planned(monkeypatch):
     """The lines are already named; planning them would be inventing work."""
     def explode(_variables):
