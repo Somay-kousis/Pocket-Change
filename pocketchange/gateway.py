@@ -1015,7 +1015,7 @@ class RunRequest(BaseModel):
     )
     supplier: str | None = Field(
         default=None, max_length=intake.MAX_SUPPLIER_CHARS,
-        description="Required when sourcing is 'specific'. Never invented.",
+        description="Required when sourcing is 'specific', and refused otherwise.",
     )
     monitor: bool = Field(
         default=True,
@@ -1243,6 +1243,9 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         # A missing name is not a narrower instruction. Refusing beats sending
         # the tree to a supplier nobody named.
         raise HTTPException(400, {"denied": "sourcing 'specific' must name a supplier"})
+    if supplier and req.sourcing != "specific":
+        # It was obeyed if the task did not divide, and dropped if it did.
+        raise HTTPException(400, {"denied": "a supplier goes with sourcing 'specific' only"})
     try:
         if supplier:
             payee_list((supplier,))

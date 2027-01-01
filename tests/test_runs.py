@@ -60,10 +60,13 @@ def written(gw, mid):
 @pytest.mark.parametrize("request_, settings", [
     ({"sourcing": "specific"}, {}),
     ({"sourcing": "specific", "supplier": "\u200b"}, {}),
+    ({"sourcing": "catalogue", "supplier": "meridian-systems"}, {}),
+    ({"sourcing": "best", "supplier": "meridian-systems"}, {}),
     ({"floor_paise": 60_000_000}, {}),
     ({}, {"POCKETCHANGE_MAX_LEAF_PAISE": "a lot"}),
     ({"decomposer": "model"}, {}),
-], ids=["no_supplier", "a_supplier_nobody_can_see", "floor_above_the_rail",
+], ids=["no_supplier", "a_supplier_nobody_can_see",
+        "a_supplier_and_the_catalogue", "a_supplier_and_the_open_web", "floor_above_the_rail",
         "a_setting_that_is_not_a_number", "a_model_that_is_not_there"])
 def test_a_run_that_cannot_be_is_refused_before_a_mandate_exists(
         gw, monkeypatch, request_, settings):
