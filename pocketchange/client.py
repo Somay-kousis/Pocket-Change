@@ -17,14 +17,21 @@ HTTP requests. See docs/token-format.md for signing them yourself.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
-from biscuit_auth import Algorithm, KeyPair, PublicKey
+from biscuit_auth import Algorithm, KeyPair, PrivateKey, PublicKey
 
 from . import holder
 
 PAID, REFUSED, WAITING, NOT_KNOWN = "paid", "refused", "waiting", "not_known"
+
+
+def read_key(where: str | Path) -> KeyPair:
+    """The file `pocketchange keys new` makes."""
+    secret = bytes.fromhex(Path(where).expanduser().read_text().strip())
+    return KeyPair.from_private_key(PrivateKey.from_bytes(secret, Algorithm.Ed25519))
 
 
 @dataclass(frozen=True)

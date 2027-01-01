@@ -438,6 +438,27 @@ def test_a_new_root_key(tmp_path, monkeypatch, capsys, says):
         keys.load_or_create().verify_with(new.key_id)
 
 
+def test_a_key_pair_for_an_agent(gw, capsys, tmp_path, monkeypatch):
+    """From making the key to paying with it, the way the docs say to do it."""
+    from pocketchange.client import Purse, read_key
+
+    where = tmp_path / "agent.key"
+    code, public, err = run(capsys, "keys", "new", str(where))
+    assert code == 0 and len(public.strip()) == 64
+    assert stat.S_IMODE(where.stat().st_mode) == 0o600
+    secret = where.read_text().strip()
+    assert secret not in public + err
+    _, raw, _ = run(capsys, "sign", "--rupees", "500", "--for", "paper", "--key", public.strip())
+    http = TestClient(gateway.app, base_url="http://gateway", raise_server_exceptions=False)
+    assert Purse("x", raw.strip(), http=http).pay(100, CART, to="a", why="w").status == "refused"
+    mine = Purse("x", raw.strip(), key=read_key(where), http=http)
+    assert mine.pay(100, CART, to="a", why="w").status == "paid"
+
+    assert run(capsys, "keys", "new", str(where))[0] == 1
+    assert where.read_text().strip() == secret, "an existing key is never written over"
+    assert run(capsys, "keys", "new")[0] == 1
+
+
 def test_a_key_from_a_secret_store_is_changed_there(monkeypatch, capsys):
     monkeypatch.setenv("POCKETCHANGE_ROOT_KEY", "ab" * 32)
     code, _, err = run(capsys, "keys", "rotate")

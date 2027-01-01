@@ -14,6 +14,8 @@
   audit-save LOG HEAD               a copy of it, with its signed head
   audit-verify LOG HEAD --key KEY   check a copy without asking any gateway
   watch                             a run, as it happens
+  mcp                               the two tools an agent needs, over MCP
+  keys new FILE                     a key pair for an agent. Prints the public half
   keys rotate [--now]               sign with a new root key
   operator NAME                     a credential for one more person
   vectors                           the register of known attacks
@@ -44,8 +46,9 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import httpx
+from biscuit_auth import KeyPair
 
-from . import access, audit_verify, keys
+from . import access, audit_verify, holder, keys
 from .intake import indian
 
 DEFAULT_URL = "http://localhost:8080"
@@ -535,6 +538,35 @@ def serve(args: argparse.Namespace) -> int:
     return OK
 
 
+def mcp(args: argparse.Namespace) -> int:
+    try:
+        from .mcp_server import main as serve_mcp
+    except ImportError as exc:
+        raise Failed(REFUSED, "this needs one more package: pip install 'pocketchange[mcp]'") from exc
+    serve_mcp()
+    return OK
+
+
+def manage_keys(args: argparse.Namespace) -> int:
+    return new_key(args) if args.action == "new" else rotate_keys(args)
+
+
+def new_key(args: argparse.Namespace) -> int:
+    """For whoever a token is made out to. The private half never leaves the file."""
+    if not args.file:
+        raise Failed(REFUSED, "say where to keep it: pocketchange keys new FILE")
+    pair, where = KeyPair(), Path(args.file).expanduser()
+    try:
+        keys._write_private(where, bytes(pair.private_key.to_bytes()).hex().encode() + b"\n",
+                            replace=False)
+    except FileExistsError as exc:
+        raise Failed(REFUSED, f"{text(where)} is already there, and was left alone") from exc
+    _complain(f"the private half is in {text(where)}. Nobody else needs it. The public half, for "
+              "`pocketchange sign --key`, is:")
+    print(holder.public(pair).hex())
+    return OK
+
+
 def rotate_keys(args: argparse.Namespace) -> int:
     if os.environ.get("POCKETCHANGE_ROOT_KEY", "").strip():
         raise Failed(REFUSED, "the root key comes from POCKETCHANGE_ROOT_KEY, so it is changed in "
@@ -634,9 +666,11 @@ def _parser() -> argparse.ArgumentParser:
 
     c = add("watch", watch, "a run, as it happens")
     c.add_argument("--no-replay", action="store_true", help="only what happens from now on")
-    c = add("keys", rotate_keys, "sign with a new root key")
-    c.add_argument("action", choices=["rotate"])
-    c.add_argument("--now", action="store_true", help="stop honouring the old one at once")
+    add("mcp", mcp, "the two tools an agent needs, over MCP (see docs/agents.md)")
+    c = add("keys", manage_keys, "a key pair for an agent, or a new root key for the gateway")
+    c.add_argument("action", choices=["new", "rotate"])
+    c.add_argument("file", nargs="?", help="new: where to keep the private half")
+    c.add_argument("--now", action="store_true", help="rotate: stop honouring the old one at once")
     c.add_argument("--yes", action="store_true", help="do not ask")
     c = add("operator", one_more_operator, "a credential for one more person")
     c.add_argument("name", type=_person)
