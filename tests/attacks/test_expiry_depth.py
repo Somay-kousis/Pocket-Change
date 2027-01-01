@@ -136,7 +136,7 @@ def test_expired_escalation_cannot_be_settled(gw):
     m = gw.mandate()
     approval = gw.escalate(m["token"], amount=5_000)
     gw.let_expire(approval)
-    gw.agent.get("/approvals")
+    gw.operator.get("/approvals")
     snap = gw.snapshot()
     r = gw.operator.post(f"/approvals/{approval}", json={"decision": "approve"})
     gw.blocked(r, 409, snap, audit=False)

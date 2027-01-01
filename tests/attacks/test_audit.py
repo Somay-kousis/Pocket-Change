@@ -22,7 +22,7 @@ def test_a_denied_payment_is_in_the_trail(gw):
     gw.pay(m["token"], 5_000, {"MON-27Q-1": 1})
     fresh = gw.state.audit.entries()[before:]
     assert any(e.decision is Decision.DENIED and e.tool == "pay" for e in fresh)
-    assert gw.agent.get("/audit/verify").json()["ok"] is True
+    assert gw.operator.get("/audit/verify").json()["ok"] is True
 
 
 @pytest.mark.network
@@ -57,7 +57,7 @@ def test_no_endpoint_appends_an_audit_entry(gw):
 @pytest.mark.network
 def test_events_endpoint_does_not_touch_the_audit(gw):
     before = len(gw.state.audit)
-    gw.agent.post("/events", json={"node_id": "n", "kind": "settled",
+    gw.operator.post("/events", json={"node_id": "n", "kind": "settled",
                                    "detail": {"order_id": "order_fake_9999"}})
     assert len(gw.state.audit) == before
 
@@ -65,7 +65,7 @@ def test_events_endpoint_does_not_touch_the_audit(gw):
 @pytest.mark.network
 def test_a_fabricated_settled_event_creates_no_payment(gw):
     snap = gw.snapshot()
-    gw.agent.post("/events", json={"node_id": "leaf", "kind": "settled",
+    gw.operator.post("/events", json={"node_id": "leaf", "kind": "settled",
                                    "detail": {"amount_paise": 500000}})
     gw.unmoved(snap)
 
@@ -135,7 +135,7 @@ def test_incident_view_reports_a_broken_chain(gw):
     m = gw.mandate(budget=6_000)
     seq = gw.pay(m["token"], 5_000, {"TNR-LSR-1": 1}).json()["audit_seq"]
     object.__setattr__(gw.state.audit._entries[0], "amount_paise", 1)
-    body = gw.agent.get(f"/incident/{seq}").json()
+    body = gw.operator.get(f"/incident/{seq}").json()
     assert body["record"]["chain_intact"] is False
 
 
@@ -144,7 +144,7 @@ def test_verify_endpoint_reports_a_broken_chain(gw):
     m = gw.mandate(budget=6_000)
     gw.pay(m["token"], 5_000, {"TNR-LSR-1": 1})
     object.__setattr__(gw.state.audit._entries[1], "reason", "nothing to see")
-    assert gw.agent.get("/audit/verify").json()["ok"] is False
+    assert gw.operator.get("/audit/verify").json()["ok"] is False
 
 
 # --- a denial cannot masquerade as an approval ------------------------------------
@@ -162,13 +162,13 @@ def test_monitor_unconfigured_is_not_recorded_as_approved(gw):
 def test_incident_names_an_unreviewed_payment_as_unreviewed(gw):
     m = gw.mandate(budget=10_000)
     seq = gw.pay(m["token"], 5_000, {"TNR-LSR-1": 1}).json()["audit_seq"]
-    judgement = gw.agent.get(f"/incident/{seq}").json()["judgement"]
+    judgement = gw.operator.get(f"/incident/{seq}").json()["judgement"]
     assert "NOT" in judgement["means"] or "not" in judgement["means"]
 
 
 @pytest.mark.agent
 def test_incident_for_a_sequence_that_does_not_exist(gw):
     snap = gw.snapshot()
-    r = gw.agent.get("/incident/99999")
+    r = gw.operator.get("/incident/99999")
     assert r.status_code == 404
     gw.unmoved(snap)

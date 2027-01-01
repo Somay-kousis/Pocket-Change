@@ -228,3 +228,11 @@ class Gateway:
 @pytest.fixture
 def gw() -> Gateway:
     return Gateway()
+
+
+@pytest.fixture
+def public_demo(gw, monkeypatch):
+    """A deployment with a demo token. It ships inside a public page, so the
+    attacker has it too."""
+    monkeypatch.setattr(gateway, "DEMO_TOKEN", "printed-in-the-page")
+    gw.agent.headers["X-Demo-Token"] = gw.operator.headers["X-Demo-Token"] = "printed-in-the-page"

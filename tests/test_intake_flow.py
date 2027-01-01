@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from tests._operator import OPERATOR_HEADERS
+
 from pocketchange import intake
 from pocketchange.gateway import app
 
@@ -132,7 +134,7 @@ def test_the_floor_is_a_share_of_the_ceiling_so_a_tree_always_reaches_leaves():
 
 @pytest.fixture()
 def client():
-    return TestClient(app)
+    return TestClient(app, headers=OPERATOR_HEADERS)
 
 
 def test_intake_endpoint_returns_questions_before_a_proposal(client):

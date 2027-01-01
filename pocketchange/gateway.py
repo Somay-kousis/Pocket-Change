@@ -36,15 +36,15 @@ from hmac import compare_digest
 from time import perf_counter
 from typing import Annotated, Any, Literal
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import Request as _Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
-from . import config, counterparties, events, funnel as funnels, identity, intake, keys, providers
+from . import access, config, counterparties, events, funnel as funnels, identity, intake, keys
+from . import providers
 from . import token
 from . import memory as memory_bank
 from . import settlement
@@ -83,6 +83,7 @@ async def _lifespan(_: FastAPI):
                 _sweep_expired()
                 settlement.recover(state)
                 state.replays.purge()
+                state.sessions.purge()
             except Exception as exc:  # noqa: BLE001 - the next round tries again
                 print(f"sweep: {type(exc).__name__}: {exc}", file=sys.stderr)
             if stop.wait(SWEEP_SECONDS):
@@ -93,27 +94,41 @@ async def _lifespan(_: FastAPI):
     stop.set()
 
 
+async def _admit(request: Request) -> None:
+    """Run before every route. Closed unless access.ACCESS says otherwise.
+
+    HOLDER and OPERATOR routes check their own credential, because what they
+    write down about a refusal depends on what was asked for.
+    """
+    route = request.scope.get("route")
+    who = access.ACCESS.get((request.method, getattr(route, "path", "")))
+    if who in (access.OPEN, access.HOLDER, access.OPERATOR):
+        return
+    if who == access.CONSOLE and DEMO_TOKEN:
+        return                       # a public demo; gate_writes has the writes
+    require_operator(request, tool="console", context=f"{request.method} {request.url.path}")
+
+
 app = FastAPI(
     title="Pocket Change",
     description="Bounded, revocable spending authority for AI agents.",
     version="0.1.0",
     lifespan=_lifespan,
+    dependencies=[Depends(_admit)],
+    # The interactive docs load their script from a public CDN, onto the origin
+    # an operator signs in to. /openapi.json is still there.
+    docs_url=None, redoc_url=None,
 )
 
-# The dashboard is served by Vite on another port, so every call to this gateway
-# is cross-origin. Restricted to loopback development origins by name: a
-# wildcard here would let any page the operator happens to have open read their
-# audit trail and post to /events.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173", "http://127.0.0.1:5173",   # vite dev
-        "http://localhost:4173", "http://127.0.0.1:4173",   # vite preview
-    ],
-    allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-AIP-Token", "Authorization", "X-Operator-Token"],
-)
+# The biggest body any route here legitimately takes is a few kilobytes. The
+# per-field limits below are the real bounds; this one stops a 2 MB body before
+# anything parses it.
+MAX_BODY_BYTES = 64 * 1024
+
+# No CORS. The console is served by this gateway, and in development Vite passes
+# its calls through, so no other origin has a reason to read an answer.
+app.add_middleware(access.BodyLimit, max_bytes=MAX_BODY_BYTES)
+app.add_middleware(access.SafeHeaders)
 
 
 class Intents:
@@ -165,6 +180,8 @@ class State:
         # not one, so this is as durable as the ledger.
         self.counterparties = counterparties.Counterparties(self.records)
         self.memory = memory_bank.StandingOrders(self.records)
+        self.sessions = access.Sessions(self.records)
+        self.strangers = access.Strangers()
 
 
 def _standard_fleet(records) -> AgentRegistry:
@@ -230,6 +247,7 @@ MONITOR_ON = contextvars.ContextVar("pocketchange_monitor_on", default=True)
 # audit seq -> (token, the exact request, what it produced). Server-side only:
 # these hold live tokens, which is precisely why they never travel to a browser.
 _REPLAYABLE: dict[int, tuple[str, "PayRequest", dict[str, Any]]] = {}
+MAX_REPLAYABLE = 256
 
 state = State()
 
@@ -326,26 +344,6 @@ async def gate_writes(request: Request, call_next):
     return await call_next(request)
 
 
-# The biggest body any route here legitimately takes is a few kilobytes. The
-# per-field limits below are the real bounds; this one stops a 2 MB body before
-# anything parses it.
-MAX_BODY_BYTES = 64 * 1024
-
-
-@app.middleware("http")
-async def limit_body(request: Request, call_next):
-    declared = request.headers.get("content-length")
-    if declared:
-        try:
-            too_big = int(declared) > MAX_BODY_BYTES
-        except ValueError:
-            too_big = True
-        if too_big:
-            return JSONResponse(status_code=413, content={"detail": {
-                "denied": f"request body over {MAX_BODY_BYTES} bytes"}})
-    return await call_next(request)
-
-
 @app.exception_handler(RequestValidationError)
 async def refuse_malformed(request: Request, exc: RequestValidationError) -> Response:
     """422 without echoing the input back.
@@ -394,24 +392,65 @@ async def refuse_without_books(request: Request, exc: Exception) -> Response:
 OPERATOR_HEADER = "x-operator-token"
 
 
+def _operator_credential() -> str:
+    """What the operator has to present, or "" when nobody can be one."""
+    configured = os.environ.get("POCKETCHANGE_OPERATOR_TOKEN", "").strip()
+    return configured if len(configured) >= access.MIN_CREDENTIAL_CHARS else ""
+
+
+def _not_the_operator(request: Request) -> tuple[str, int] | None:
+    """Why this caller is not the operator, or None if it is."""
+    expected = _operator_credential()
+    if not expected:
+        return ("no operator credential is configured on this gateway "
+                f"(at least {access.MIN_CREDENTIAL_CHARS} characters)"), 503
+    offered = (request.headers.get(OPERATOR_HEADER) or "").strip()
+    if offered:
+        if compare_digest(offered.encode(), expected.encode()):
+            return None
+        return "operator credential does not match", 401
+    session = request.cookies.get(access.COOKIE)
+    if session and state.sessions.holds(session, expected):
+        # A browser sends the cookie with any request to this origin, whoever
+        # caused it. It cannot be made to add a header from another site.
+        if request.method in access.SAFE_METHODS or request.headers.get("x-console") == "1":
+            return None
+        return "a signed-in console has to send X-Console with a change", 401
+    return "operator credential required", 401
+
+
 def require_operator(request: Request, *, tool: str, mandate_id: str = "operator",
                      context: str = "") -> None:
-    expected = os.environ.get("POCKETCHANGE_OPERATOR_TOKEN", "").strip()
-    offered = (request.headers.get(OPERATOR_HEADER) or "").strip()
-    if not expected:
-        reason, status = "no operator credential is configured on this gateway", 503
-    elif not offered:
-        reason, status = "operator credential required", 401
-    elif not compare_digest(offered.encode(), expected.encode()):
-        reason, status = "operator credential does not match", 401
-    else:
-        return
+    refusal = _not_the_operator(request)
+    if refusal:
+        reason, status = refusal
+        raise _turn_away(reason, status, tool=tool, mandate_id=mandate_id, context=context,
+                         hint="send X-Operator-Token, or sign in at the console")
+
+
+def _turn_away(reason: str, status: int, *, tool: str, mandate_id: str = "unknown",
+               context: str = "", amount_paise: int = 0,
+               detail: dict[str, Any] | None = None, hint: str = "") -> HTTPException:
+    """Refuse a caller nobody knows, without letting it write the record.
+
+    See access.Strangers. What it sent is cut short, and past the first few a
+    minute it is counted instead of kept.
+    """
+    written, missed = state.strangers.note()
+    if missed:
+        state.audit.append(
+            mandate_id="unknown", actor="unknown", tool="gateway", decision=Decision.DENIED,
+            reason=f"{missed} more requests without a valid credential were refused")
+    if not written:
+        return HTTPException(429, {
+            "denied": "too many requests without a valid credential",
+            "retry_after_seconds": 60}, headers={"Retry-After": "60"})
     entry = state.audit.append(
-        mandate_id=mandate_id, actor="unknown", tool=tool,
-        decision=Decision.DENIED, reason=reason, context=context[:200],
-    )
-    raise HTTPException(status, {"denied": reason, "audit_seq": entry.seq,
-                                 "hint": "send X-Operator-Token"})
+        mandate_id=mandate_id, actor="unknown", tool=tool, decision=Decision.DENIED,
+        reason=reason[:300], context=context[:200], amount_paise=amount_paise,
+        detail=detail or {})
+    body = {"denied": reason, "audit_seq": entry.seq}
+    return HTTPException(status, {**body, "hint": hint} if hint else body)
 
 
 def local_operator_headers() -> dict[str, str]:
@@ -423,7 +462,7 @@ def local_operator_headers() -> dict[str, str]:
     """
     import secrets
 
-    token = os.environ.get("POCKETCHANGE_OPERATOR_TOKEN", "").strip()
+    token = _operator_credential()
     if not token:
         token = secrets.token_urlsafe(24)
         os.environ["POCKETCHANGE_OPERATOR_TOKEN"] = token
@@ -904,25 +943,23 @@ def read_request(req: IntakeRequest) -> dict[str, Any]:
 
 @app.post("/runs")
 def start_run(req: RunRequest) -> dict[str, Any]:
-    rate_limit_runs()
     """Mint a mandate and run a funnel under it, in the background.
 
     Returns as soon as the mandate exists so the caller can attach to /stream and
     watch the tree grow. The run itself is a thread, not a task queue - this is a
     single-process gateway and pretending otherwise would be architecture theatre.
+
+    This signs a mandate and spends it, so it is the operator's, like /mandates.
+    It was open to anyone who could reach the port. Everything that can be wrong
+    with the request is checked before anything is signed: a refused run used to
+    leave its mandate behind, open and funded.
     """
-    expires = datetime.now(timezone.utc) + timedelta(hours=1)
-    root = token.mint(state.principal, budget_paise=req.budget_paise,
-                      max_depth=req.max_depth, expires=expires, key_id=state.keys.key_id)
-    mid = token.mandate_id(root)
-    state.ledger.open(mid, req.budget_paise)
-    state.intents[mid] = req.task
-    state.audit.append(
-        mandate_id=mid, actor=state.principal.aip_id, tool="mandate",
-        decision=Decision.ALLOWED, reason="mandate opened", context=req.task,
-        amount_paise=req.budget_paise,
-        detail={"max_depth": req.max_depth, "expires": expires.isoformat()},
-    )
+    rate_limit_runs()
+
+    if req.sourcing == "specific" and not (req.supplier or "").strip():
+        # A missing name is not a narrower instruction. Refusing beats sending
+        # the tree to a supplier nobody named.
+        raise HTTPException(400, {"denied": "sourcing 'specific' must name a supplier"})
 
     # The rail's own ceiling, overridable because it is an OBSERVED limit rather
     # than a documented contract: Razorpay refused a Rs 6,00,000 order and we
@@ -943,12 +980,20 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         raise HTTPException(400, {"denied": str(exc)}) from exc
     decompose, decomposer_name = _choose_decomposer(req, bounds)
 
-    critic = _make_critic(req) if req.critic else None
+    expires = datetime.now(timezone.utc) + timedelta(hours=1)
+    root = token.mint(state.principal, budget_paise=req.budget_paise,
+                      max_depth=req.max_depth, expires=expires, key_id=state.keys.key_id)
+    mid = token.mandate_id(root)
+    state.ledger.open(mid, req.budget_paise)
+    state.intents[mid] = req.task
+    state.audit.append(
+        mandate_id=mid, actor=state.principal.aip_id, tool="mandate",
+        decision=Decision.ALLOWED, reason="mandate opened", context=req.task,
+        amount_paise=req.budget_paise,
+        detail={"max_depth": req.max_depth, "expires": expires.isoformat()},
+    )
 
-    if req.sourcing == "specific" and not (req.supplier or "").strip():
-        # A missing name is not a narrower instruction. Refusing beats sending
-        # the tree to a supplier nobody named.
-        raise HTTPException(400, {"denied": "sourcing 'specific' must name a supplier"})
+    critic = _make_critic(req) if req.critic else None
 
     run = funnels.Funnel(
         root, description=req.task, budget_paise=req.budget_paise,
@@ -982,7 +1027,7 @@ def start_run(req: RunRequest) -> dict[str, Any]:
 
     def drive() -> None:
         try:
-            run.run(decompose, execute)
+            _write_down_run(mid, req.task, run.run(decompose, execute))
         except Exception as exc:  # noqa: BLE001 - a thread that dies silently is worse
             events.bus.emit("root", events.DENIED, depth=0, run_id=mid,
                             reason=f"run failed: {exc}")
@@ -1014,6 +1059,24 @@ def start_run(req: RunRequest) -> dict[str, Any]:
         # only when no model is choosing it.
         "model_calls_exact": not decomposer_name.startswith("model"),
     }
+
+
+def _write_down_run(mandate_id: str, task: str, result: funnels.FunnelResult) -> None:
+    """One entry for the run as a whole, kept after the live view is gone.
+
+    What the run refused, what it left waiting, and which plans went ahead
+    without the critic having seen them were only ever events, and events are
+    allowed to be lost.
+    """
+    summary = result.summary()
+    state.audit.append(
+        mandate_id=mandate_id, actor="gateway", tool="run",
+        decision=Decision.ALLOWED if result.complete else Decision.DENIED,
+        reason="run complete" if result.complete else "run incomplete",
+        context=task, amount_paise=summary["committed_paise"],
+        detail={**{k: summary[k] for k in ("nodes", "leaves", "executed", "refused", "escalated")},
+                "plans_the_critic_missed": result.unreviewed,
+                "refusals": [f"{node}: {why}"[:200] for node, why in result.refusals[:20]]})
 
 
 def _make_critic(req: "RunRequest"):
@@ -1095,6 +1158,9 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
     finally:
         MONITOR_ON.reset(reset)
 
+    # These hold live tokens, so only the recent ones are kept.
+    for old in list(_REPLAYABLE)[:-MAX_REPLAYABLE]:
+        _REPLAYABLE.pop(old, None)
     _REPLAYABLE[response.audit_seq] = (raw_token, body, {
         "order_id": response.order_id,
         "amount_paise": response.amount_paise,
@@ -1103,6 +1169,10 @@ def _pay_internal(node, mandate_id: str, *, monitor: bool = True) -> str:
         "node": node.id,
     })
     return response.order_id
+
+
+# Each open stream holds a thread for as long as the browser stays.
+MAX_STREAMS = 32
 
 
 @app.get("/stream")
@@ -1119,6 +1189,9 @@ def stream(replay: bool = True) -> StreamingResponse:
     run sees the tree so far instead of an empty screen.
     """
 
+    if events.bus.subscribers >= MAX_STREAMS:
+        raise HTTPException(503, {"denied": f"{MAX_STREAMS} consoles are already watching"})
+
     def emit():
         yield ": connected\n\n"   # first byte, so buffering proxies let go
         for event in events.bus.stream(replay=replay):
@@ -1134,7 +1207,7 @@ def stream(replay: bool = True) -> StreamingResponse:
 
 
 @app.get("/events")
-def recent_events(limit: int = 200) -> dict[str, Any]:
+def recent_events(limit: Annotated[int, Query(ge=1, le=1_000)] = 200) -> dict[str, Any]:
     """The same buffer as one response, for anything that cannot hold a
     connection open - a test, a curl, a dashboard poll."""
     history = events.bus.history()
@@ -1302,13 +1375,8 @@ def delegate(req: DelegateRequest) -> dict[str, Any]:
         # Same treatment /pay gives a forgery: refused and written down. This
         # used to escape as a 500 with nothing in the audit, which is the one
         # outcome a fail-closed gateway is not allowed to have.
-        entry = state.audit.append(
-            mandate_id="unknown", actor="unknown", tool="delegate",
-            decision=Decision.DENIED, reason=f"forged token: {exc}"[:300],
-            context=req.context, detail={"requested_tools": req.tools},
-        )
-        raise HTTPException(
-            401, {"denied": "forged token", "audit_seq": entry.seq}) from exc
+        raise _turn_away(f"forged token: {exc}", 401, tool="delegate", context=req.context,
+                         detail={"requested_tools": req.tools}) from exc
 
     if not req.context.strip():
         entry = state.audit.append(
@@ -1443,6 +1511,9 @@ def pay(
     actor = "unknown"
 
     def deny(reason: str, status: int, detail: dict[str, Any] | None = None) -> HTTPException:
+        if mid == "unknown":
+            return _turn_away(reason, status, tool="pay", context=req.context,
+                              amount_paise=req.amount_paise, detail=detail)
         entry = state.audit.append(
             mandate_id=mid,
             actor=actor,
@@ -1862,6 +1933,9 @@ def payout(request: Request, req: Annotated[PayoutRequest, Body()]) -> dict[str,
     mid = "unknown"
 
     def deny(reason: str, status: int) -> HTTPException:
+        if mid == "unknown":
+            return _turn_away(reason, status, tool="payout", context=req.context,
+                              amount_paise=req.amount_paise, detail={"account": req.account})
         entry = state.audit.append(
             mandate_id=mid, actor="unknown", tool="payout",
             decision=Decision.DENIED, reason=reason, context=req.context,
@@ -1928,6 +2002,38 @@ def _sweep_expired() -> None:
             context=approval.context, amount_paise=approval.amount_paise,
             detail={"approval_id": approval.id},
         )
+
+
+@app.get("/session")
+def session(request: Request) -> dict[str, bool]:
+    """Is this browser signed in, and does it have to be?"""
+    return {"signed_in": _not_the_operator(request) is None, "needed": not DEMO_TOKEN}
+
+
+@app.post("/session")
+def sign_in(request: Request) -> Response:
+    """Exchange the operator credential for a cookie no script can read."""
+    require_operator(request, tool="session", context="sign in")
+    here = request.url.hostname in ("localhost", "127.0.0.1", "::1", "testserver")
+    response = JSONResponse({"signed_in": True, "needed": not DEMO_TOKEN})
+    response.set_cookie(
+        access.COOKIE, state.sessions.open(_operator_credential()),
+        max_age=int(access.Sessions.LIFETIME.total_seconds()), path="/",
+        httponly=True, samesite="strict",
+        # Plain http is for this machine only. Anywhere else the browser will not
+        # send the cookie without TLS, which is the right way for that to fail.
+        secure=not here)
+    return response
+
+
+@app.delete("/session")
+def sign_out(request: Request) -> Response:
+    held = request.cookies.get(access.COOKIE)
+    if held:
+        state.sessions.end(held)
+    response = JSONResponse({"signed_in": False, "needed": not DEMO_TOKEN})
+    response.delete_cookie(access.COOKIE, path="/")
+    return response
 
 
 @app.get("/unsettled")
@@ -2237,7 +2343,7 @@ def counterparty_book() -> dict[str, Any]:
 
 
 @app.get("/facts")
-def facts() -> dict[str, Any]:
+def facts(request: Request) -> dict[str, Any]:
     """What this system IS, derived rather than declared.
 
     The landing page used to hardcode its own headline numbers, and they went
@@ -2290,7 +2396,8 @@ def facts() -> dict[str, Any]:
             "primary": "vertex" if providers.vertex_available() else "aistudio",
             "fallbacks": [p.name for p in providers.configured()],
         },
-        "live": live,
+        # How much business goes through here is not everybody's business.
+        "live": live if DEMO_TOKEN or _not_the_operator(request) is None else {},
     }
 
 

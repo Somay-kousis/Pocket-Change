@@ -308,6 +308,8 @@ class Funnel:
         # eval/funnel.py able to drive 121 nodes with no model at all.
         self.critic = critic
         self.critiques: list[tuple[str, str]] = []
+        # Plans that went ahead because the critic did not answer.
+        self.unreviewed = 0
         self.bus = bus if bus is not None else events.bus
         # Stamped on every event this run emits. Node ids are tree-local, so
         # without it two concurrent runs on one gateway draw as one tree.
@@ -585,6 +587,7 @@ class Funnel:
         except Exception as exc:  # noqa: BLE001
             # The trust boundary. A critic that is unreachable, slow or broken
             # must leave the run identical to one with no critic configured.
+            self.unreviewed += 1
             self._emit(node, events.BOUND_HIT, fault=False,
                        reason=f"critic unavailable, proceeding: {type(exc).__name__}")
             return
@@ -653,7 +656,7 @@ class Funnel:
 
         return FunnelResult(root=self.root, refusals=list(self.refusals),
                             escalations=list(self.escalations),
-                            critiques=list(self.critiques),
+                            critiques=list(self.critiques), unreviewed=self.unreviewed,
                             nodes=self._nodes, bounds=self.bounds)
 
     def _execute(self, node: TaskNode, execute: Callable[[TaskNode], Any]) -> None:
@@ -737,6 +740,9 @@ class FunnelResult:
     # Plans a critic refused, kept apart from `refusals` because the reason is a
     # judgement rather than a bound being exceeded.
     critiques: list[tuple[str, str]] = field(default_factory=list)
+    # How many plans the critic never answered about. Not a fault, and not a
+    # review either.
+    unreviewed: int = 0
 
     @property
     def complete(self) -> bool:

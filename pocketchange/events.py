@@ -116,6 +116,11 @@ class EventBus:
         with self._lock:
             return list(self._history)
 
+    @property
+    def subscribers(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
     def subscribe(self) -> queue.Queue[Event]:
         q: queue.Queue[Event] = queue.Queue(maxsize=self._queue_size)
         with self._lock:

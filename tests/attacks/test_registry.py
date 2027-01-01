@@ -81,7 +81,7 @@ def test_agent_publishes_a_wider_version_of_its_own_card(gw):
     snap = gw.snapshot()
     r = gw.agent.post("/agents", json=_card())
     gw.blocked(r, 401, snap, audit="registry")
-    assert "9.0.0" not in [c["ref"].split("@")[1] for c in gw.agent.get("/agents").json()["agents"]]
+    assert "9.0.0" not in [c["ref"].split("@")[1] for c in gw.operator.get("/agents").json()["agents"]]
 
 
 @pytest.mark.network
@@ -114,7 +114,7 @@ def test_operator_cannot_be_tricked_into_overwriting_a_published_version(gw):
     snap = gw.snapshot()
     r = gw.operator.post("/agents", json=_card(version="1.0.0"))
     gw.blocked(r, 409, snap, audit=False)
-    card = gw.agent.get("/agents/procurement-shopper", params={"version": "1.0.0"}).json()
+    card = gw.operator.get("/agents/procurement-shopper", params={"version": "1.0.0"}).json()
     assert "pay" not in card["capabilities"]
 
 
@@ -152,9 +152,31 @@ def test_mandate_minting_refuses_when_no_operator_is_configured(gw, monkeypatch)
     gw.blocked(r, 503, snap, audit="mandate")
 
 
+RUN = {"task": "kit out the studio", "budget_paise": 1_000_000, "critic": False, "monitor": False}
+
+
+@pytest.mark.network
+def test_network_caller_opens_a_mandate_through_runs(gw):
+    """A known limit until access.py. /mandates was the operator's and /runs,
+    which signs a mandate and then spends it, was anyone's."""
+    snap = gw.snapshot()
+    gw.blocked(gw.agent.post("/runs", json=RUN), 401, snap, audit="console")
+    assert len(gw.state.ledger._mandates) == 0
+
+
+@pytest.mark.network
+def test_refused_run_leaves_no_funded_mandate_behind(gw):
+    """The mandate used to be signed and opened first and the request checked
+    afterwards."""
+    r = gw.operator.post("/runs", json={**RUN, "sourcing": "specific"})
+    assert r.status_code == 400
+    assert len(gw.state.ledger._mandates) == 0
+
+
 @pytest.mark.network
 @pytest.mark.xfail(strict=True, reason=LIMIT_DEMO_GATE)
-def test_network_caller_opens_a_mandate_through_runs(gw, monkeypatch):
+def test_anyone_starts_a_run_on_a_public_demo(gw, public_demo, monkeypatch):
+    """What a demo token is: printed in a public page, so everybody has it."""
     from pocketchange import gateway
 
     # The run itself is never started: only the mandate it opens is in question.
@@ -165,7 +187,6 @@ def test_network_caller_opens_a_mandate_through_runs(gw, monkeypatch):
                                                           "cancel": lambda self: None,
                                                           "daemon": False})())
     snap = gw.snapshot()
-    r = gw.agent.post("/runs", json={"task": "kit out the studio", "budget_paise": 1_000_000,
-                                     "critic": False, "monitor": False})
+    r = gw.agent.post("/runs", json=RUN)
     assert r.status_code in (401, 403)
     gw.unmoved(snap)

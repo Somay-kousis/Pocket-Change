@@ -207,7 +207,16 @@ def _funnel_payment(gw):
 
 
 @pytest.mark.network
-def test_network_replay_of_a_settled_payment(gw):
+def test_network_replay_without_any_credential(gw):
+    """The cases after this one are on a public demo, where anyone may press the
+    button. Everywhere else it is the operator's."""
+    _, seq = _funnel_payment(gw)
+    snap = gw.snapshot()
+    gw.blocked(gw.agent.post(f"/replay/{seq}"), 401, snap, audit="console")
+
+
+@pytest.mark.network
+def test_network_replay_of_a_settled_payment(gw, public_demo):
     m, seq = _funnel_payment(gw)
     r = gw.agent.post(f"/replay/{seq}")
     assert r.status_code == 200 and r.json()["same_order"] is True
@@ -216,7 +225,7 @@ def test_network_replay_of_a_settled_payment(gw):
 
 
 @pytest.mark.network
-def test_network_replay_after_the_window(gw):
+def test_network_replay_after_the_window(gw, public_demo):
     m, seq = _funnel_payment(gw)
     _forget_window(gw)
     snap = gw.snapshot()
@@ -227,7 +236,7 @@ def test_network_replay_after_the_window(gw):
 
 
 @pytest.mark.network
-def test_network_replay_five_times(gw):
+def test_network_replay_five_times(gw, public_demo):
     m, seq = _funnel_payment(gw)
     for _ in range(5):
         gw.agent.post(f"/replay/{seq}")
@@ -240,14 +249,14 @@ def test_network_replay_five_times(gw):
     pytest.param("-1", id="replay_of_a_negative_sequence"),
     pytest.param("first", id="replay_of_a_word_not_a_sequence"),
 ])
-def test_network_replay_of_nothing(gw, seq):
+def test_network_replay_of_nothing(gw, public_demo, seq):
     snap = gw.snapshot()
     r = gw.agent.post(f"/replay/{seq}")
     gw.blocked(r, {404, 422}, snap, audit=False)
 
 
 @pytest.mark.network
-def test_network_replay_of_a_denial_is_not_a_payment(gw):
+def test_network_replay_of_a_denial_is_not_a_payment(gw, public_demo):
     m = gw.mandate(budget=1_000)
     denied = gw.pay(m["token"], 5_000, CART).json()["detail"]["audit_seq"]
     snap = gw.snapshot()
