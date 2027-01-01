@@ -1189,12 +1189,13 @@ def read_request(req: IntakeRequest) -> dict[str, Any]:
 def _purpose_of(req: RunRequest) -> str:
     """What the person authorised, in the words the monitor and the critic are given.
 
-    The supplier belongs in it. They know nothing of the field it came in.
+    The supplier belongs in it. They know nothing of the field it came in. It is said
+    even when the task names it already: "modelling" has "Dell" in it, and a task can
+    name a supplier without saying that there is to be no other.
     """
-    supplier = (req.supplier or "").strip()
-    if req.sourcing != "specific" or supplier.casefold() in req.task.casefold():
+    if req.sourcing != "specific":
         return req.task
-    return f"{req.task}. Buy only from {supplier}."
+    return f"{req.task}. Buy only from {(req.supplier or '').strip()}."
 
 
 def _bounds_for(req: RunRequest) -> funnels.Bounds:

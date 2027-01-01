@@ -107,6 +107,14 @@ def test_the_monitor_is_told_which_supplier_was_named(gw, monkeypatch):
     assert gw.state.intents.get(mid, "") == seen[0]
 
 
+@pytest.mark.parametrize("task", [
+    "buy modelling workstations",                          # "dell" is inside a word
+    "buy laptops, and last time Dell was too slow"])       # named, and not as the only one
+def test_a_supplier_whose_name_is_in_the_task_is_still_said_to_be_the_only_one(task):
+    req = gateway.RunRequest(task=task, budget_paise=100, sourcing="specific", supplier="Dell")
+    assert gateway._purpose_of(req) == f"{task}. Buy only from Dell."
+
+
 # --- what is left to read ------------------------------------------------------
 
 
