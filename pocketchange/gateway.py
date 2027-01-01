@@ -47,6 +47,7 @@ from pydantic import (
 
 from . import access, config, counterparties, events, funnel as funnels, holder, identity, intake
 from . import keys
+from . import notify
 from . import providers
 from . import token
 from . import memory as memory_bank
@@ -195,6 +196,7 @@ class State:
         self.audit = AuditLog(
             self.records if stores.durable else None,
             AuditKey(keys.audit_seed(), os.environ.get("POCKETCHANGE_AUDIT_ORIGIN", "").strip()))
+        self.audit.listener = notify.from_env()
         self.rail = from_env()
         self.monitor = monitor_from_env()
         self.intents = Intents(self.records)
@@ -1536,6 +1538,8 @@ def capabilities() -> dict[str, Any]:
         "monitor": "gemini" if monitor_judges(state.monitor) else "unconfigured",
         "critic": "gemini" if model else "unconfigured",
         "search": bool(os.environ.get("TAVILY_API_KEY")),
+        # Whether anybody hears of it when a payment waits for a person.
+        "notify": state.audit.listener is not None,
         # One sentence a console can print without having to reason about the
         # combination itself.
         "degraded": _degraded_because(model, live),
