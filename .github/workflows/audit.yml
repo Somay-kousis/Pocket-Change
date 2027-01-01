@@ -1,0 +1,41 @@
+# Is anything we depend on known to be broken? Asked on every change, and every Monday
+# as well: the answer changes when nothing here does.
+name: audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          python-version: "3.12"
+      - run: uv sync --locked --only-group checks
+      - name: Python, all of uv.lock
+        run: |
+          uv export --quiet --locked --all-extras --all-groups --no-emit-project -o all.txt
+          uv run --no-sync pip-audit --require-hashes --disable-pip -r all.txt
+      - name: The console
+        working-directory: frontend
+        run: npm audit --package-lock-only

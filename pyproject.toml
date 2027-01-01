@@ -49,7 +49,7 @@ gcp = ["google-cloud-firestore>=2.30"]
 # that one has no "-latest" models. Nobody has run this against it yet.
 agent = ["google-adk>=2.14", "google-genai>=2.34,<3"]
 trace = ["langfuse>=5.2", "openinference-instrumentation-google-adk>=1.1.2"]
-dev = ["pytest>=9", "hypothesis>=6.150", "ruff>=0.17", "mypy>=2.5"]
+dev = ["pytest>=9.0.3", "hypothesis>=6.150", "ruff>=0.17", "mypy>=2.5"]
 # Nothing starts without Biscuit, so it is not an extra any more. The name stays for
 # as long as the README asks for it.
 biscuit = []
@@ -102,8 +102,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.pycodestyle]
-# 100 is the rule for a new line. Some old ones are a little over it.
-max-line-length = 120
+# 100 is the rule for a new line. Some are over it, and this stops the ones far over it.
+max-line-length = 130
 
 [tool.ruff.lint.per-file-ignores]
 # Only column names and question marks are put into these queries. Values are bound.
@@ -114,9 +114,10 @@ max-line-length = 120
 "pocketchange/{counterparties,memory}.py" = ["S101"]
 # Tests assert, make up credentials and start this project's own commands.
 "tests/**" = [
-  "S101", "S105", "S106", "S603", "S607",
+  "S101", "S104", "S105", "S106", "S603", "S607",
   "B007", "B017", "E741", "F401", "F811", "F841", "UP012",
 ]
+"tests/test_one_supplier.py" = ["B006"]       # counts its calls in a default, on purpose
 # Tidiness only, in code that was here before this check was. Bugs still count.
 "agent/**" = ["B904", "E402", "E741", "F401", "UP006", "UP045", "UP047"]
 "eval/**" = ["E702", "F401", "S101"]

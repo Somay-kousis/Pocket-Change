@@ -1,4 +1,4 @@
-"""What somebody gets who installs this.
+"""What somebody gets who installs this, and what is checked before anybody does.
 
 `pip install .` left most of the code behind. Three top-level folders were named by
 hand, so agent.nodes and the rest were missing, and so was eval, which GET /facts
@@ -88,7 +88,7 @@ def test_every_folder_with_code_in_it_is_one_the_wheel_takes():
     assert reached & ours <= set(SHIPPED)
 
 
-@pytest.mark.parametrize("page", ["README.md"])
+@pytest.mark.parametrize("page", ["README.md", "docs/operations.md"])
 def test_every_extra_a_page_asks_for_exists(page):
     asked = re.findall(r'\.\[([\w,]+)\]', (ROOT / page).read_text())
     assert {name for group in asked for name in group.split(",")} <= set(
@@ -176,3 +176,37 @@ def test_the_image_installs_what_the_lock_file_says():
     for needed in (*PROJECT["dependencies"], *PROJECT["optional-dependencies"]["gcp"],
                    *PROJECT["optional-dependencies"]["agent"]):
         assert names([needed]) <= {name for name, *_ in wanted}
+
+
+# --- what runs on every change -------------------------------------------------
+
+
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+
+
+def test_the_checks_are_there():
+    assert [path.name for path in WORKFLOWS] == [
+        "audit.yml", "ci.yml", "release.yml", "weekly.yml"]
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
+def test_a_workflow_is_trusted_with_as_little_as_possible(path):
+    """A workflow runs other people's code next to a token for this repository."""
+    text = path.read_text()
+    assert re.search(r"^permissions: \{\}$", text, re.M), "nothing unless a job asks for it"
+    assert re.search(r"^concurrency:$", text, re.M)
+    assert text.count("timeout-minutes:") == text.count("runs-on:") > 0
+    assert "secrets." not in text and "pull_request_target" not in text
+    for action, rest in re.findall(r"uses: (\S+)(.*)", text):
+        # A tag can be moved to other code after we looked at it. 76 tags of one
+        # popular action were, in one day.
+        assert action.startswith("./") or (
+            re.search(r"@[0-9a-f]{40}$", action) and re.match(r" # v\d", rest)), action
+
+
+def test_the_python_versions_that_are_promised_are_the_ones_that_are_tested():
+    tested = re.search(r"python: \[(.+)\]", (ROOT / ".github/workflows/ci.yml").read_text())
+    versions = re.findall(r"\d\.\d+", tested.group(1))
+    assert PROJECT["requires-python"] == f">={versions[0]},<3.{int(versions[-1][2:]) + 1}"
+    assert [c for c in PROJECT["classifiers"] if "Python :: 3." in c] == [
+        f"Programming Language :: Python :: {v}" for v in versions]
