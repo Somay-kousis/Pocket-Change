@@ -72,11 +72,14 @@ token, once, and keeps them in Secret Manager. It prints how to read the operato
 never the token.
 
 - **Deploying again stops the gateway for a moment.** The old one is removed before the new
-  one starts, so that there are never two on the books. What was being paid is picked up
-  from the store.
-- **If everything is refused after a deploy** with "the gateway cannot reach its own
-  records" and `AuditUnavailable`, two of them met all the same. Nothing was lost. Start it
-  again:
+  one starts to take payments. What was being paid is picked up from the store.
+- **Two of them do meet, before that.** The new one is started once to see whether it does,
+  while the old one still works. If it finds something to clear up, like an approval that
+  ran out, it writes that down, and from then on the old one refuses everything that has to
+  be written down. That ends when the new one takes over, which is the script's next step.
+- **If everything is refused and it does not end**, with "the gateway cannot reach its own
+  records" and `AuditUnavailable`, the script stopped between the two. Nothing was lost. Run
+  it again, or start what is there again:
 
   ```bash
   gcloud run services update pocket-change --region=asia-south1 --scaling=0
@@ -85,6 +88,9 @@ never the token.
 
 - **A limit in `.env` holds there too**, like `POCKETCHANGE_REQUIRE_HOLDER`. Where things are
   kept does not: the store, the keys and the operator token are the script's own.
+- **The script is stricter about `.env` than the gateway.** It takes `NAME=value`, with quotes
+  round a value that has spaces in it, and comments on lines of their own. At `export`, a
+  space next to the `=` or a comment after a value it stops, and names the line.
 - **A key taken out of `.env`** is taken from the service at the next deploy. Its secret
   stays in Secret Manager until you delete it.
 - **If you deployed before version 1.0**, the script gave the default compute account roles

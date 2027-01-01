@@ -59,14 +59,18 @@ case "$*" in
   "artifacts repositories describe "*) [ -f "repository.$4" ] || no NOT_FOUND ;;
   "artifacts repositories create "*) touch "repository.$4" ;;
   "artifacts repositories add-iam-policy-binding "*) bind "repository.$4" "$@" ;;
-  "storage buckets describe "*) [ -f "bucket.${4#gs://}" ] || no NOT_FOUND ;;
-  "storage buckets create "*) touch "bucket.${4#gs://}" ;;
+  "storage buckets list "*)                # only what is in this project
+    name="$(flag filter "$@")"; [ ! -f "bucket.${name#name=}" ] || echo "${name#name=}" ;;
+  "storage buckets create "*)              # a name is taken for everybody in the world
+    [ ! -f "taken.${4#gs://}" ] || no "HTTPError 409: The requested bucket name is not available."
+    touch "bucket.${4#gs://}" ;;
   "storage buckets add-iam-policy-binding "*) bind "bucket.${4#gs://}" "$@" ;;
 
   "builds submit "*) cat > build ;;
   "artifacts docker images describe "*)
     printf '%s@sha256:%064d\n' "${5%:*}" 7 ;;
 
+  "run services list "*) [ ! -f serving ] || cat serving ;;
   "run services describe "*)
     [ -f serving ] || no NOT_FOUND
     case "$*" in *url*) echo https://pocket-change.example ;; *) cat serving ;; esac ;;

@@ -30,7 +30,23 @@ die()  { printf "\033[31m  %s\033[0m\n" "$*" >&2; exit 1; }
 command -v gcloud >/dev/null || die "gcloud not found: https://cloud.google.com/sdk"
 [ -f .env ] || die ".env not found: the deploy reads your keys from it"
 
-from_env() { { grep "^$1=" .env || true; } | tail -n 1 | cut -d= -f2- | tr -d "\"' \r"; }
+# The gateway reads .env with a library and this is a script, and the two have to agree: a
+# limit that is lost on the way here is lost without a word. So only a line that can be
+# read in one way is taken, and any other stops the deploy. Its number is printed and the
+# line is not, because it may be a secret.
+NAME='[A-Za-z_][A-Za-z0-9_]*'
+VALUE="('[^'\\]*'|\"[^\"\\]*\"|[^[:space:]'\"]*)"
+ODD="$({ grep -anvE "^[[:space:]]*(#.*)?\$|^$NAME=${VALUE}[[:space:]]*\$" .env
+         grep -anE "^$NAME=.*[\$][{]" .env; } | cut -d: -f1 | sort -nu | tr '\n' ' ' || true)"
+[ -z "$ODD" ] || die "cannot be sure what this means in .env: line $ODD
+  Write NAME=value, with nothing before the name, no spaces around the =, and comments on
+  lines of their own. A value with spaces in it needs quotes. \${...} is not filled in."
+from_env() {
+  local value
+  value="$({ grep -a "^$1=" .env || true; } | tail -n 1 | sed 's/^[^=]*=//; s/[[:space:]]*$//')"
+  case "$value" in \'*\' | \"*\") value="${value:1:${#value}-2}" ;; esac
+  printf '%s' "$value"
+}
 
 PROJECT="${PROJECT:-$(from_env GOOGLE_CLOUD_PROJECT)}"
 [ -n "$PROJECT" ] || die "GOOGLE_CLOUD_PROJECT is not set in .env"
@@ -136,7 +152,11 @@ grant roles/artifactregistry.writer gcloud artifacts repositories add-iam-policy
   --location="$REGION" --member="serviceAccount:$BUILD_AS" --project="$PROJECT"
 
 SOURCES="gs://$PROJECT-$SERVICE-build"   # its own, so that the build sees no other
-if ! gcloud storage buckets describe "$SOURCES" --project="$PROJECT" >/dev/null 2>&1; then
+# Looked for among the ones in this project. Bucket names are shared by everybody, and this
+# one can be guessed: if somebody else has it, making it fails, and nothing is sent there.
+FOUND="$(gcloud storage buckets list --filter="name=${SOURCES#gs://}" --format='value(name)' \
+  --project="$PROJECT")"
+if [ -z "$FOUND" ]; then
   gcloud storage buckets create "$SOURCES" --location="$REGION" --uniform-bucket-level-access \
     --public-access-prevention --project="$PROJECT" --quiet
   step "create bucket $SOURCES"
@@ -189,6 +209,7 @@ use() {
 # anyway, so one missing optional key failed the deploy, and only after the build.
 from_dotenv() {
   local variable="$1" name="$2" value; value="$(from_env "$variable")"
+  [ -n "$value" ] || [ -z "${3:-}" ] || value="$(from_env "$3")"   # its other name
   [ -n "$value" ] || { step "skip   $name (no $variable in .env)"; return; }
   if ! known "$name"; then
     printf '%s' "$value" | keep "$name"
@@ -220,7 +241,7 @@ made_once POCKETCHANGE_OPERATOR_TOKEN pc-operator-token
 
 from_dotenv RAZORPAY_KEY_ID     pc-razorpay-key-id
 from_dotenv RAZORPAY_KEY_SECRET pc-razorpay-key-secret
-from_dotenv GEMINI_API_KEY      pc-gemini-api-key
+from_dotenv GEMINI_API_KEY      pc-gemini-api-key GOOGLE_API_KEY
 # With it, `best` sourcing reads the real web instead of merchant/web_index.py, and
 # the datamarking boundary meets pages we did not write.
 from_dotenv TAVILY_API_KEY      pc-tavily-api-key
@@ -237,7 +258,10 @@ from_dotenv POCKETCHANGE_NOTIFY_URL pc-notify-url
 # Firestore by name. The image keeps its books in a file unless it is told otherwise,
 # and on Cloud Run a file is gone with the instance.
 SETTINGS="GOOGLE_CLOUD_PROJECT=$PROJECT;POCKETCHANGE_STORE=firestore"
-setting() { [ -z "$2" ] || SETTINGS="$SETTINGS;POCKETCHANGE_$1=$2"; }
+setting() {
+  [[ "$2" != *";"* ]] || die "POCKETCHANGE_$1 has a ; in it, and here that starts another setting"
+  [ -z "$2" ] || SETTINGS="$SETTINGS;POCKETCHANGE_$1=$2"
+}
 
 # Its own address, for the messages it sends. Cloud Run gives a service this one before
 # there is a service to ask.
@@ -285,8 +309,10 @@ step "pushed $IMAGE"
 
 say "6/7  Deploying"
 at() { "$@" --project="$PROJECT" --region="$REGION"; }
-BEFORE="$(at gcloud run services describe "$SERVICE" \
-  --format='value(status.traffic[0].revisionName)' 2>/dev/null || true)"
+# Asked as a list, which is empty if there is none. Any error stops us here: one that was
+# taken for "there is none" would leave the old gateway running next to the new one.
+BEFORE="$(at gcloud run services list --filter="metadata.name=$SERVICE" \
+  --format='value(status.traffic[0].revisionName)')"
 
 # One instance, because there is one set of books. The audit is a chain with one end,
 # and a second gateway on the same store would be adding to an end that has moved: it
@@ -308,7 +334,17 @@ BEFORE="$(at gcloud run services describe "$SERVICE" \
 # people with a credential, and the gateway asks for both itself.
 #
 # --no-traffic, if there is one running already: the new one is made and tried out, and
-# the next step lets it take over.
+# the next step lets it take over. The old one still works during the trial, so that an
+# image that does not start costs nobody anything. But a gateway clears up when it starts,
+# and if that goes into the audit, the old one can add nothing until it is started again.
+# The next step ends that. If we do not get there, somebody has to be told.
+start_again() {
+  printf '\n  %s\n' "It stopped half way, and the gateway may be stopped or refusing everything." \
+    "Run this again, or start what is there with:" \
+    "gcloud run services update $SERVICE --scaling=0 --project=$PROJECT --region=$REGION" \
+    "gcloud run services update $SERVICE --scaling=auto --project=$PROJECT --region=$REGION" >&2
+}
+[ -z "$BEFORE" ] || trap start_again EXIT
 at gcloud run deploy "$SERVICE" ${BEFORE:+--no-traffic} \
   --image="$IMAGE" \
   --service-account="$RUN_AS" \
@@ -342,9 +378,9 @@ if [ -z "$BEFORE" ]; then
 elif take_over; then
   step "$BEFORE is gone"
 else
-  die "the service may be stopped now. Run this again, or start what is there with:
-  gcloud run services update $SERVICE --scaling=auto --project=$PROJECT --region=$REGION"
+  die "the new one could not take over"
 fi
+trap - EXIT
 
 URL="$(at gcloud run services describe "$SERVICE" --format='value(status.url)')"
 READ="gcloud secrets versions access latest --project=$PROJECT --secret"
