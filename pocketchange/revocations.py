@@ -42,9 +42,12 @@ class Revocations:
     def withdraw(self, block_id: str, *, reason: str, by: str) -> Withdrawal:
         now = datetime.now(timezone.utc)
         until = now + MAX_MANDATE_LIFETIME + timedelta(minutes=5)
-        put(self._records, self.KIND, block_id, {
-            "reason": reason, "by": by, "at": now.isoformat(), "until": until.isoformat()})
-        return Withdrawal(block_id, reason, by, now)
+        fresh = {"reason": reason, "by": by, "at": now.isoformat(), "until": until.isoformat()}
+        # The first one stands. An agent may stop again what the operator has stopped, and
+        # that must not put its own name and words in the place of theirs.
+        row = self._records.update(
+            self.KIND, block_id, lambda there: {**(there or fresh), "until": fresh["until"]}) or fresh
+        return Withdrawal(block_id, row["reason"], row["by"], datetime.fromisoformat(row["at"]))
 
     def freeze(self, *, reason: str, by: str) -> Withdrawal:
         """Stop everything, until somebody says otherwise."""
@@ -59,14 +62,14 @@ class Revocations:
         delete(self._records, self.KIND, EVERYTHING)
         return frozen
 
-    def find(self, ids: Sequence[str] = ()) -> Withdrawal | None:
+    def find(self, ids: Sequence[str] = (), *, everything: bool = True) -> Withdrawal | None:
         """What stops this chain: everything being stopped, or the first withdrawn
         block in it, counted from the person down.
 
         Asked of the store on every payment and never cached. A stop that takes
         effect at the next restart is not a stop.
         """
-        ids = [EVERYTHING, *ids]
+        ids = [EVERYTHING, *ids] if everything else list(ids)
         rows = self._records.get_all(self.KIND, ids)
         for block_id in ids:
             if block_id in rows:

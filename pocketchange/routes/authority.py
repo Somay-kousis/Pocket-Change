@@ -131,7 +131,8 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
                       payees=tuple(req.payees) if req.payees else None,
                       holder=bytes.fromhex(req.holder) if req.holder else None)
     except ValueError as exc:
-        raise deny(f"cannot be written in a token: {exc}", 422) from exc
+        raise deny("that cannot be written in a token: a name, a tool or a payee is not usable",
+                   422, {"why": str(exc)}) from exc
     for name in grant.tools:
         for payee in grant.payees or (anyone,):
             authorise(caller, Operation(name, req.budget_paise, depth=depth, payee=payee), deny,
@@ -157,7 +158,8 @@ def delegate(request: Request, req: DelegateRequest) -> dict[str, Any]:
         child = token.attenuate(caller.bearer, to=name, context=req.context,
                                 grant=replace(grant, expires=expires))
     except ValueError as exc:
-        raise deny(f"cannot be written in a token: {exc}", 422) from exc
+        raise deny("that cannot be written in a token: a name, a tool or a payee is not usable",
+                   422, {"why": str(exc)}) from exc
     except Exception as exc:  # noqa: BLE001 - the library raises its own types
         # A sealed token verifies and cannot be extended.
         raise deny(f"this token cannot be extended: {type(exc).__name__}", 409) from exc
@@ -315,7 +317,7 @@ def withdraw_agent(request: Request, name: str) -> dict[str, Any]:
     except UnknownAgent as exc:
         raise HTTPException(404, str(exc)) from exc
     entry = running.state.audit.append(
-        mandate_id="operator", actor=running.state.principal.aip_id, tool="registry",
+        mandate_id="operator", actor=who_decided(request, "operator"), tool="registry",
         decision=Decision.ALLOWED, reason=f"withdrew {name}",
         detail={"versions": [c.version for c in cards]})
     return {"withdrawn": [c.ref for c in cards], "audit_seq": entry.seq}

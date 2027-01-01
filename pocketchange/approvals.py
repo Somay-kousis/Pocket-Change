@@ -259,6 +259,25 @@ class ApprovalStore:
         status = ApprovalStatus.APPROVED if approved else ApprovalStatus.DENIED
         return self._close(approval_id, status, by, note, by_person)
 
+    def take_back(self, approval_id: str, *, by: str, note: str = "") -> PendingApproval:
+        """A yes that never took effect becomes a no, for good. The caller knows that it
+        did not: this only makes sure that it happens once."""
+        changed: list[PendingApproval] = []
+
+        def change(row: dict[str, Any] | None) -> dict[str, Any]:
+            if row is None:
+                raise UnknownApproval(f"no approval {approval_id}")
+            approval = PendingApproval.from_row(row)
+            if approval.status is not ApprovalStatus.APPROVED:
+                raise AlreadyResolved(f"{approval_id} was already {approval.status.value}")
+            approval.status, approval.decided_by, approval.note = ApprovalStatus.DENIED, by, note
+            approval.decided_at = datetime.now(timezone.utc)
+            changed[:] = [approval]
+            return approval.as_row()
+
+        self._records.update(self.KIND, approval_id, change)
+        return changed[0]
+
     def _close(self, approval_id: str, status: ApprovalStatus, by: str,
                note: str, by_person: bool = False) -> PendingApproval:
         """Pending to closed, in one step. Of two people answering at the same

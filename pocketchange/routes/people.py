@@ -245,12 +245,15 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
             approval = running.state.approvals.resolve(
                 approval.id, approved=approved, by=by, note=note)
         except AlreadyResolved as exc:
-            # A yes that broke before the policy was running is finished by saying it again.
-            half = approved and approval.status is ApprovalStatus.APPROVED and any(
+            # A yes that broke before the policy was running is finished by saying it again,
+            # and can still be taken back.
+            half = approval.status is ApprovalStatus.APPROVED and any(
                 o.id == approval.subject_id and not o.approved
                 for o in running.state.memory.standing_orders(include_pending=True))
             if not half:
                 raise HTTPException(409, str(exc)) from exc
+            if not approved:
+                approval = running.state.approvals.take_back(approval.id, by=by, note=note)
         entry = running.state.audit.append(
             mandate_id=approval.mandate_id, actor=by, tool="standing",
             decision=Decision.ALLOWED if approved else Decision.DENIED,

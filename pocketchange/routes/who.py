@@ -246,17 +246,19 @@ def identify(raw: str, *, tool: str, context: str, amount_paise: int = 0,
     stopped = running.state.revocations.find(chain.ids)
     # To stop something again is allowed, for when the first time broke half way. Not with a
     # token that is itself stopped: there `asked` is the request it is being used for.
-    again = tool == "revoke" and (asked is None or bool(stopped and stopped.id == EVERYTHING))
+    only_named = tool == "revoke" and asked is None
+    again = only_named or (tool == "revoke" and running.state.revocations.find(
+        chain.ids, everything=False) is None)
     if stopped and not again:
         raise deny(*because_stopped(stopped))
-    for link in chain.links:
+    for link in () if only_named else chain.links:      # a withdrawn card is no reason not to stop it
         # Every name in the chain, not only the newest. A block added offline
         # never came past /delegate, and a card withdrawn since then has to count
         # for what was granted before.
         try:
             running.state.registry.check_grant(link.name, link.tools or (), link.budget_paise)
         except ExceedsCard as exc:
-            raise deny(str(exc), 403) from exc
+            raise deny(str(exc), 403, {"granted_tools": list(link.tools or ())}) from exc
 
     # The monitor will read it, and an empty one makes both audit and monitor
     # worthless.
