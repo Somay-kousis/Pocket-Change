@@ -347,15 +347,17 @@ def test_the_sweep_does_not_take_what_a_person_just_approved(gw, monkeypatch):
 
 def test_an_answer_that_comes_after_a_minute_is_written_down_once(gw, monkeypatch):
     m = gw.mandate()
-    real = gw.state.rail.create_order
+    real, swept = gw.state.rail.create_order, []
     def slow(**k):
         o = real(**k)
         later = settlement.now() + timedelta(seconds=70)
         with monkeypatch.context() as p:
             p.setattr(settlement, "now", lambda: later)
+            swept.append(settlement.recover(gw.state)["settled"])
         return o
     monkeypatch.setattr(gw.state.rail, "create_order", slow)
     assert gw.pay(m["token"], 5000, CART, counterparty="apex").status_code == 200
+    assert swept == [1], "or nothing was tested"
     assert sum(e.reason == "paid" for e in gw.state.audit.entries()) == 1
 
 
@@ -426,3 +428,108 @@ def test_a_lowered_card_counts_for_what_was_waiting(gw):
     direct = gw.pay(payer, 4_000, {"n": 9})
     assert direct.status_code == 403
     assert approve(gw.operator, held).status_code == 409 and gw.state.rail.orders == []
+
+
+def test_an_order_that_was_made_is_never_called_nothing(gw, monkeypatch):
+    """The store went away just after the rail said yes. The caller was told that the
+    gateway would not act, and an agent told that buys something else."""
+    replays, real = gw.state.replays, gw.state.rail.create_order
+
+    def down(*args):
+        raise StoreUnavailable("a blip")
+
+    def order(**asked):
+        made = real(**asked)
+        monkeypatch.setattr(replays, "get", down)
+        return made
+
+    monkeypatch.setattr(gw.state.rail, "create_order", order)
+    assert gw.pay(gw.mandate()["token"], 5_000, CART).status_code == 200
+    assert len(gw.state.rail.orders) == 1
+
+
+def test_a_repeat_that_names_the_supplier_this_time_is_still_a_question(gw):
+    m = gw.mandate()
+    assert gw.pay(m["token"], 5_000, CART).status_code == 200
+    again = gw.pay(m["token"], 5_000, CART, counterparty="apex", repurchase=True)
+    assert again.status_code == 202
+
+
+def test_a_second_yes_does_not_erase_who_gave_the_first(gw, monkeypatch):
+    """Two people press it at once, and the rail's answer to the first is lost."""
+    held = gw.escalate(gw.mandate()["token"], amount=5_000, cart=CART, counterparty="apex")
+    digest = gw.state.approvals.get(held).digest
+    real, order, codes = settlement.about_to, gw.state.rail.create_order, []
+
+    def lost(**asked):
+        order(**asked)
+        raise PaymentUnknown("lost")
+
+    def after_the_other_one(books, payment):
+        monkeypatch.setattr(settlement, "about_to", real)
+        codes.append(approve(gw.operator, held, digest=digest).status_code)
+        return real(books, payment)
+
+    monkeypatch.setattr(gw.state.rail, "create_order", lost)
+    monkeypatch.setattr(settlement, "about_to", after_the_other_one)
+    codes.append(approve(gw.operator, held, digest=digest).status_code)
+    assert codes == [504, 409]
+    settlement.recover(gw.state, look_now=True)
+    paid, = [e for e in gw.state.audit.entries() if e.reason == "paid"]
+    assert paid.detail["approved_by"] and paid.detail["digest"] == digest
+
+
+def test_a_note_that_stays_behind_does_not_cost_the_supplier_its_order(gw, monkeypatch):
+    def down(*args):
+        raise StoreUnavailable("x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settlement, "delete", down)
+        assert gw.pay(gw.mandate()["token"], 5_000, CART, counterparty="apex").status_code == 200
+    settlement.recover(gw.state)
+    assert gw.state.counterparties.lookup("apex").orders == 1
+
+
+def test_a_question_from_an_older_version_is_held_against_the_card_too(gw):
+    name = "aip:web:pocketchange.dev/buyer/studio"
+    gw.operator.post("/agents", json={
+        "name": "studio", "version": "1", "department": "ops", "owner": "asha",
+        "identity": name, "capabilities": ["pay"], "max_budget_paise": 50_000})
+    payer = gw.delegate(gw.mandate()["token"], budget=20_000, to=name)
+    held = gw.escalate(payer, amount=5_000)
+    gw.state.records.update("approvals", held, lambda row: {
+        k: v for k, v in row.items() if k != "grants"})
+    gw.operator.post("/agents/studio/withdraw")
+    assert approve(gw.operator, held).status_code == 409
+
+
+@pytest.mark.parametrize("end", ["another_no", "ran_out", "stopped", "store_away"])
+def test_a_yes_that_comes_to_nothing_leaves_nothing_behind(gw, monkeypatch, end):
+    m = gw.mandate()
+    held = gw.escalate(m["token"], amount=5_000, cart=CART, counterparty="apex")
+    real = gw.state.approvals.resolve
+
+    def resolve(approval_id, **answer):
+        if end == "store_away":
+            raise StoreUnavailable("x")
+        if end == "another_no":
+            real(approval_id, approved=False, by="somebody else")
+            for hold in gw.state.ledger.open_holds():
+                gw.state.ledger.release(hold.id)
+        if end == "ran_out":
+            gw.let_expire(held)
+        done = real(approval_id, **answer)
+        gw.operator.post("/revoke", json={"reason": "n", "mandate_id": m["mandate_id"]})
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.approvals, "resolve", resolve)
+        assert approve(gw.operator, held).status_code in (409, 503)
+    if end == "store_away":
+        settlement.recover(gw.state)
+        assert approve(gw.operator, held).status_code == 200
+    else:
+        gw.operator.get("/approvals")
+        settlement.recover(gw.state)
+        assert gw.state.ledger.open_holds() == [] and gw.state.rail.orders == []
+    assert gw.state.records.all(settlement.NOTES) == []

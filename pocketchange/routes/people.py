@@ -265,7 +265,9 @@ def _decide_policy(approval: PendingApproval, *, approved: bool, by: str,
 
 def _still_in_service(approval: PendingApproval, by: str) -> None:
     """An agent whose card was withdrawn while it waited is not paid for."""
-    for name, tools, budget in approval.grants:
+    # Without grants it was asked by an older version: then the payment itself is what counts.
+    for name, tools, budget in approval.grants or [
+            (name, ("pay",), approval.amount_paise) for name in approval.path]:
         try:
             running.state.registry.check_grant(name, tools, budget)
         except ExceedsCard as exc:

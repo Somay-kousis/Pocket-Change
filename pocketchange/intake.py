@@ -298,7 +298,8 @@ def _is_a_limit(found: re.Match[str]) -> bool:
     sentence = re.split(r"[,.;!?\n](?!\d)", found.string[:found.end()])[-1]
     if _NOT.search(sentence) and (
             (found["spend"] and re.match(r"\s*on\b", after)
-             and not re.search(r"(?i)\b(?:more than|over|above|exceed\w*)\b", found[0]))
+             and (re.match(r"(?i)\s*on\s+(?:one|an?|a single|each|any|every)\b", after)
+                  or not re.search(r"(?i)\b(?:more than|over|above|exceed\w*)\b", found[0])))
             or (found["bare"] or "").lower() in ("under", "within")):
         return False
     if _FOR_ONE.match(after) or _RANGE.match(after):

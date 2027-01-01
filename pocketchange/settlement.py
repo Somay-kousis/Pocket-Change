@@ -121,7 +121,11 @@ class Payment:
 def about_to(books: Books, payment: Payment) -> None:
     """A person is saying yes. From here on this hold belongs to somebody again, however
     long the question had been open, and the sweep leaves it alone."""
-    put(books.records, NOTES, payment.reservation_id, asdict(_dated(payment)))
+    fresh = _dated(payment)
+    # Somebody else's yes may be in the middle of being paid, and its note says who it was.
+    # Then only the time is new.
+    books.records.update(NOTES, payment.reservation_id, lambda note: (
+        {**note, "started_at": fresh.started_at} if note else asdict(fresh)))
 
 
 def charge(books: Books, payment: Payment) -> dict[str, Any]:
@@ -151,7 +155,11 @@ def charge(books: Books, payment: Payment) -> dict[str, Any]:
         raise Unsettled(*_leave_open(books, payment, reason)) from exc
     with _alone_with(payment.reservation_id):
         # An answer that took a minute comes after the sweep has found the order itself.
-        found = books.replays.get(payment.idempotency_key)
+        # If it cannot be read, the order stands all the same, and _finish copes with that.
+        try:
+            found = books.replays.get(payment.idempotency_key)
+        except StoreUnavailable:
+            found = None
         return dict(found.result) if found else _finish(books, payment, order.id)
 
 
@@ -311,6 +319,12 @@ def _finish(books: Books, payment: Payment, order_id: str, *,
     return _write_down(books, payment, order_id, remaining, extra)
 
 
+def _took_long(payment: Payment) -> bool:
+    """Long enough for the sweep to have been here."""
+    return bool(payment.started_at) and \
+        now() - datetime.fromisoformat(payment.started_at) >= RUNNING_FOR
+
+
 def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | None,
                 extra: dict[str, Any]) -> dict[str, Any]:
     result = {
@@ -322,7 +336,7 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
     # The entry may be there already, when it was the receipt that could not be written.
     there = next((e.seq for e in books.audit.entries(payment.mandate_id)
                   if e.reason == "paid" and e.detail.get("order_id") == order_id),
-                 None) if extra.get("recovered") else None
+                 None) if extra.get("recovered") or _took_long(payment) else None
     try:
         result["audit_seq"] = there if there is not None else books.audit.append(
             mandate_id=payment.mandate_id, actor=payment.actor, tool="pay",
@@ -332,10 +346,13 @@ def _write_down(books: Books, payment: Payment, order_id: str, remaining: int | 
         ).seq
         result["audit_head"] = books.audit.head_note()
         books.replays.record(payment.idempotency_key, result)
-        if "ledger" not in extra:
-            delete(books.records, NOTES, payment.reservation_id)
     except (AuditUnavailable, StoreUnavailable):
         return result                            # the note stays, and so does the work
+    if "ledger" not in extra:
+        try:
+            delete(books.records, NOTES, payment.reservation_id)
+        except StoreUnavailable:
+            pass                                 # the sweep takes it away
 
     # Recorded only for money that actually cleared. A reservation that was
     # released, or a payment the rail refused, is not a dealing with anybody.

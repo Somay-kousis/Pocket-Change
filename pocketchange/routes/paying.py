@@ -323,6 +323,13 @@ def _ask_to_repeat(caller: Caller, req: PayRequest, *, base_key: str, deny: Deny
 _one_claim = threading.Lock()
 
 
+def _has_receipt(key: str) -> bool:
+    """A repeat is a payment of its own. The receipt of the first one, whoever it names, is
+    the reason a person is asked and not an answer."""
+    replays = running.state.replays
+    return (replays.get(key) if "#" in key else replays.paid(key)) is not None
+
+
 def _under_another_name(key: str) -> Reservation | None:
     """An open hold for this cart at this price, where one of the two names nobody.
 
@@ -370,7 +377,7 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
     for _ in range(3):
         try:
             with _one_claim:
-                if running.state.replays.paid(key):
+                if _has_receipt(key):
                     return None                  # made while we were on our way here
                 same = _under_another_name(key)
                 if same is not None:
@@ -378,7 +385,7 @@ def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
                                    "out", same)
                 # Once more. The one we looked for may have finished while we were looking: its
                 # receipt is written before its note goes, so it is in one of the two.
-                if running.state.replays.paid(key):
+                if _has_receipt(key):
                     return None
                 return running.state.ledger.reserve(
                     mid, amount, key, exclusive=True, envelopes=envelopes)
