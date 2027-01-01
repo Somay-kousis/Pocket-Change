@@ -489,9 +489,10 @@ def test_a_leaf_below_the_floor_is_granted_pay_and_not_delegate(client, monkeypa
     monkeypatch.setattr(ev, "bus", ev.EventBus(history=10_000))
     client.post("/runs", json={
         "task": "Refresh design team hardware", "budget_paise": 200_000 * RUPEE,
-        "fan_out": 3, "floor_paise": 25_000 * RUPEE,
+        "fan_out": 3, "floor_paise": 25_000 * RUPEE, "sourcing": "best",
     })
-    assert _wait_for(lambda: any(e.kind == ev.SETTLED for e in ev.bus.history()))
+    assert _wait_for(lambda: any(e.kind == ev.SETTLED and "search" not in e.node_id
+                                 for e in ev.bus.history()))
 
     grants = {e.node_id: e.detail["tools"]
               for e in ev.bus.history() if e.kind == ev.GRANTED}
@@ -502,7 +503,8 @@ def test_a_leaf_below_the_floor_is_granted_pay_and_not_delegate(client, monkeypa
     assert all("delegate" not in v for v in leaves.values()), leaves
     assert all("pay" in v for v in leaves.values()), leaves
 
-    lookers = {k: v for k, v in grants.items() if k.endswith(".search")}
+    lookers = {k: v for k, v in grants.items() if k.endswith("~search")}
+    assert lookers
     assert all(v == ["search"] for v in lookers.values())
 
 
