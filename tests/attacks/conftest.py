@@ -42,7 +42,6 @@ REGISTER = "test_register.py"
 # README limitations, quoted, for xfail reasons. One place, so the wording in
 # the corpus cannot drift from the wording in the README.
 LIMIT_DEMO_GATE = "README Limitations: The demo gate is not authentication."
-LIMIT_FAILS_OPEN = "README Limitations: The monitor fails open."
 LIMIT_NO_REVOCATION = "README Limitations: No revocation."
 LIMIT_POLICY_SEPARATION = ("README Limitations: Branch separation is policy, not "
                            "cryptography.")

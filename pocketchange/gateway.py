@@ -1573,7 +1573,7 @@ def pay(
     if not monitor_ran:
         judgement = _ALLOW_UNJUDGED if not monitor_wanted else _ALLOW_UNCONFIGURED
     else:
-        judgement = state.monitor.judge(Situation(
+        judgement = _judge(Situation(
             intent=state.intents.get(mid, "unknown"),
             tool="pay",
             amount_paise=req.amount_paise,
@@ -1584,6 +1584,15 @@ def pay(
             counterparty=req.counterparty or "",
             counterparty_history=history,
         ))
+        if judgement.missing:
+            # Nobody judged this, and the record must say that. It may still go
+            # ahead, within limits: see _may_go_unjudged.
+            monitor_ran = False
+            if (judgement.missing == "unreadable"
+                    or not _may_go_unjudged(mid, req.amount_paise, ledger_now.cap_paise)):
+                judgement = Judgement(
+                    Verdict.ESCALATE, f"nobody judged this payment ({judgement.reason})",
+                    missing=judgement.missing)
     monitor_ms = (perf_counter() - monitor_started) * 1000
 
     # DEFER: the monitor asked for a smaller version of this purchase.
@@ -1624,16 +1633,20 @@ def pay(
         # human saying yes ten minutes later could fail for reasons that had
         # nothing to do with their decision.
         approval = state.approvals.open(
+            kind="unjudged" if judgement.missing else "payment",
             mandate_id=mid, reservation_id=reservation.id, idempotency_key=idem,
             amount_paise=settle_amount, cart=req.cart, context=req.context,
             reason=judgement.reason, counterparty=req.counterparty or "",
             not_after=token.expiry_of(bearer), chain=tuple(bearer.revocation_ids),
         )
-        _flag(req.counterparty, counterparties.ESCALATED)
+        if not judgement.missing:
+            # Held because of what they saw, not because nobody was looking.
+            _flag(req.counterparty, counterparties.ESCALATED)
         entry = state.audit.append(
             mandate_id=mid, actor=actor, tool="pay",
             decision=Decision.ESCALATED,
-            reason=f"monitor escalated: {judgement.reason}",
+            reason=(f"monitor escalated: {judgement.reason}" if not judgement.missing
+                    else judgement.reason),
             context=req.context, amount_paise=req.amount_paise,
             detail={"approval_id": approval.id, "expires_at": approval.expires_at.isoformat()},
         )
@@ -1652,6 +1665,7 @@ def pay(
         counterparty=req.counterparty,
         detail={
             "monitor": (judgement.verdict.value if monitor_ran
+                        else judgement.missing if judgement.missing
                         else "skipped" if not monitor_wanted else "unconfigured"),
             "monitor_reason": judgement.reason,
             # Both figures, always. A payment reduced by judgement must never
@@ -1667,6 +1681,45 @@ def pay(
             "monitor_ms": round(monitor_ms, 3),
         },
     ))
+
+
+def _judge(situation: Situation) -> Judgement:
+    """Ask the monitor. Whatever goes wrong inside it is a missing judgement,
+    not a server error with the budget left held."""
+    try:
+        return state.monitor.judge(situation)
+    except Exception as exc:  # noqa: BLE001
+        return Judgement(Verdict.ALLOW, f"monitor unavailable: {type(exc).__name__}", 0.0,
+                         missing="unavailable")
+
+
+def _may_go_unjudged(mandate_id: str, amount_paise: int, cap_paise: int) -> bool:
+    """May this payment pass while the monitor is not answering?
+
+    Two bad answers were available. Blocking everything turns a model outage
+    into a spending outage. Allowing everything turns the second layer off for
+    whoever can exhaust its quota. So a tenth of the mandate may go unjudged, in
+    total, and the rest waits for a person. The total is what makes it hold: a
+    limit per payment is passed by sending more of them.
+
+    POCKETCHANGE_UNJUDGED_SHARE changes the tenth. 0 means nothing, 1 means
+    everything, and a value that cannot be read means nothing.
+    """
+    try:
+        share = float(os.environ.get("POCKETCHANGE_UNJUDGED_SHARE", "").strip() or 0.1)
+    except ValueError:
+        share = 0.0
+    allowance = int(cap_paise * share) if 0.0 <= share <= 1.0 else 0
+    passed = False
+
+    def count(row: dict[str, Any] | None) -> dict[str, Any]:
+        nonlocal passed
+        so_far = row["paise"] if row else 0
+        passed = so_far + amount_paise <= allowance
+        return {"paise": so_far + amount_paise if passed else so_far}
+
+    state.records.update("unjudged", mandate_id, count)
+    return passed
 
 
 def _claim(mid: str, envelopes: list[tuple[str, int]], amount: int, key: str,
@@ -1988,14 +2041,15 @@ def decide_approval(request: Request, approval_id: str,
     # purchase was held because it was a repeat, not because the monitor
     # objected to it - writing "monitor: escalate" over both would put a
     # judgement in the log that no monitor ever made.
-    held_by = "repurchase" if approval.kind == "repurchase" else "escalate"
+    held_by = "escalate" if approval.kind == "payment" else approval.kind
     result = _settle(
         mandate_id=approval.mandate_id, reservation_id=approval.reservation_id,
         idempotency_key=approval.idempotency_key, amount_paise=approval.amount_paise,
         context=approval.context, counterparty=approval.counterparty,
         detail={"approval_id": approval.id, "approved_by": req.by,
                 "held_by": held_by, "monitor_reason": approval.reason,
-                "monitor": "escalate" if held_by == "escalate" else "not-consulted"},
+                "monitor": {"escalate": "escalate", "unjudged": "unavailable"}.get(
+                    held_by, "not-consulted")},
     )
     return {"approval_id": approval.id, "status": "approved", **result}
 
@@ -2348,6 +2402,7 @@ def incident(audit_seq: int) -> dict[str, Any]:
             "defer": "a monitor asked for a smaller amount",
             "skipped": "monitoring was switched off for this run",
             "unconfigured": "no monitor existed; this was NOT reviewed",
+            "unavailable": "a monitor was asked and gave no answer; it has NOT reviewed this",
             "not-consulted": "held for another reason; no monitor judged it",
         }.get(verdict, "no verdict was recorded against this payment"),
     }
