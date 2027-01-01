@@ -13,6 +13,7 @@ from pocketchange.audit import AuditLog, AuditUnavailable, Decision
 from pocketchange.memory import ReorderRule, new_order
 from pocketchange.monitor import Verdict
 from pocketchange.policy import Grant
+from pocketchange.routes import people
 from pocketchange.records import MemoryRecords, StoreUnavailable
 from tests._operator import approve
 from tests.attacks.conftest import Gateway
@@ -360,3 +361,60 @@ def test_a_no_to_a_half_done_yes_is_for_good(gw, monkeypatch):
         again = answer(decision)
         assert again.status_code == 409 and "already denied" in again.text
     assert gw.state.memory.standing_orders() == []
+
+
+def _half_done(gw, monkeypatch):
+    """A policy, and the yes to it that broke before it was running."""
+    order = new_order(instruction="paper", department="ops", period="month",
+                      period_budget_paise=50_000, rules=(ReorderRule("STA-A4-5", 3, 12),))
+    gw.state.memory.remember(order)
+    asked = gw.state.approvals.open(kind="policy", subject_id=order.id, mandate_id=order.id,
+                                    amount_paise=50_000, cart={}, context="paper", reason="x")
+
+
+    def down(*args, **kw):
+        raise StoreUnavailable("x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw.state.memory, "approve", down)
+        assert approve(gw.operator, asked.id, digest=asked.digest).status_code == 503
+    return asked, down
+
+
+@pytest.mark.parametrize("second", ["approve", "deny"])
+def test_an_answer_that_waited_for_a_no_does_not_undo_it(gw, monkeypatch, second):
+    """It had read the question before the no was given, and decided on what it had read."""
+    asked, down = _half_done(gw, monkeypatch)
+    real, answers = people._decide_policy, []
+
+    def answer(decision):
+        return gw.operator.post(f"/approvals/{asked.id}",
+                                json={"decision": decision, "digest": asked.digest})
+
+    def after_the_no(approval, **kw):
+        monkeypatch.setattr(people, "_decide_policy", real)
+        with monkeypatch.context() as patch:
+            patch.setattr(gw.state.memory, "deactivate", down)
+            answers.append(answer("deny").status_code)
+        return real(approval, **kw)
+
+    monkeypatch.setattr(people, "_decide_policy", after_the_no)
+    assert answer(second).status_code == 409 and answers == [503]
+    assert gw.state.memory.standing_orders() == []
+
+
+def test_a_no_that_the_store_wrote_twice_is_one_no(gw, monkeypatch):
+    asked, _ = _half_done(gw, monkeypatch)
+    real, again = gw.state.records.update, []
+
+    def twice(kind, key, change):
+        done = real(kind, key, change)
+        if kind == "approvals" and not again:
+            again.append(key)
+            return real(kind, key, change)
+        return done
+
+    monkeypatch.setattr(gw.state.records, "update", twice)
+    r = gw.operator.post(f"/approvals/{asked.id}", json={"decision": "deny", "digest": asked.digest})
+    assert r.status_code == 200 and again
+    assert gw.state.audit.entries()[-1].reason.startswith("policy refused")

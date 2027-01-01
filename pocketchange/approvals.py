@@ -263,15 +263,20 @@ class ApprovalStore:
         """A yes that never took effect becomes a no, for good. The caller knows that it
         did not: this only makes sure that it happens once."""
         changed: list[PendingApproval] = []
+        at = datetime.now(timezone.utc)
 
         def change(row: dict[str, Any] | None) -> dict[str, Any]:
             if row is None:
                 raise UnknownApproval(f"no approval {approval_id}")
             approval = PendingApproval.from_row(row)
+            if (approval.status, approval.decided_at, approval.decided_by) == (
+                    ApprovalStatus.DENIED, at, by):
+                changed[:] = [approval]          # the store ran this again after it was done
+                return row
             if approval.status is not ApprovalStatus.APPROVED:
                 raise AlreadyResolved(f"{approval_id} was already {approval.status.value}")
             approval.status, approval.decided_by, approval.note = ApprovalStatus.DENIED, by, note
-            approval.decided_at = datetime.now(timezone.utc)
+            approval.decided_at = at
             changed[:] = [approval]
             return approval.as_row()
 
