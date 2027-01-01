@@ -88,7 +88,7 @@ def test_every_folder_with_code_in_it_is_one_the_wheel_takes():
     assert reached & ours <= set(SHIPPED)
 
 
-@pytest.mark.parametrize("page", ["README.md", "docs/operations.md"])
+@pytest.mark.parametrize("page", ["README.md", "CONTRIBUTING.md", "docs/operations.md"])
 def test_every_extra_a_page_asks_for_exists(page):
     asked = re.findall(r'\.\[([\w,]+)\]', (ROOT / page).read_text())
     assert {name for group in asked for name in group.split(",")} <= set(
