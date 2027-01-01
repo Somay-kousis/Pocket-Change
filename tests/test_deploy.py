@@ -23,6 +23,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from dotenv import dotenv_values
 
 from pocketchange import access, gateway, keys, providers
 
@@ -53,9 +54,11 @@ class Cloud:
         self.state = self.work / "cloud"
         self.state.mkdir()
 
-    def deploy(self, dotenv: dict[str, str] | None = None, **environment: str):
+    def deploy(self, dotenv: dict[str, str] | None = None, line: str = "", **environment: str):
+        """`line` goes into .env as it is, and is the second one if there is nothing else."""
         lines = {"GOOGLE_CLOUD_PROJECT": PROJECT, **(dotenv or {})}
-        (self.work / ".env").write_text("".join(f'{k}="{v}"\n' for k, v in lines.items()))
+        (self.work / ".env").write_text(
+            "".join(f'{k}="{v}"\n' for k, v in lines.items()) + line)
         (self.state / "calls").write_text("")
         return subprocess.run(
             ["bash", "deploy/cloudrun.sh"], cwd=self.work, env={**self.env, **environment},
@@ -144,6 +147,15 @@ def test_a_key_taken_out_of_dotenv_is_taken_from_the_service_too(cloud):
     assert cloud.secrets["pc-groq-api-key"] == "was-there", "it is not ours to delete"
 
 
+@pytest.mark.parametrize("given, key", [
+    ({"GOOGLE_API_KEY": "from-cloud"}, "from-cloud"),
+    ({"GOOGLE_API_KEY": "from-cloud", "GEMINI_API_KEY": "from-studio"}, "from-studio")])
+def test_the_key_for_gemini_may_have_either_of_its_names(cloud, given, key):
+    """config.py takes both, and the second one only if the first is not there."""
+    cloud.deploy(given)
+    assert cloud.secrets[cloud.mounted["GEMINI_API_KEY"]] == key
+
+
 def test_a_secret_gets_a_new_version_only_when_it_changed(cloud):
     for value in ("one", "one", "two"):
         cloud.deploy({"TAVILY_API_KEY": value})
@@ -185,6 +197,36 @@ def test_a_hand_over_that_fails_says_how_to_get_the_service_back(cloud):
     done = cloud.deploy(REFUSE="run revisions delete")
     assert done.returncode != 0
     assert "--scaling=auto" in done.stderr
+
+
+def test_a_new_one_that_does_not_start_may_have_written_to_the_books(cloud):
+    """It starts for a trial while the old one works, and the old one can write nothing
+    after that. Only starting it again helps, and nobody would guess."""
+    assert "--scaling" not in cloud.deploy(REFUSE="run deploy").stderr, "there is no old one"
+    cloud.deploy()
+    done = cloud.deploy(REFUSE="run deploy")
+    assert done.returncode != 0
+    assert done.stderr.index("--scaling=0") < done.stderr.index("--scaling=auto")
+
+
+def test_not_being_able_to_ask_is_not_the_same_as_nothing_there(cloud):
+    """An expired login was read as "this is the first". The new one got its traffic at
+    once, and the old one was never stopped."""
+    cloud.deploy()
+    done = cloud.deploy(REFUSE="status.traffic")
+    assert done.returncode != 0 and "PERMISSION_DENIED" in done.stderr
+    assert not any(c.startswith("run deploy") for c in cloud.calls)
+
+
+def test_the_gateway_goes_on_working_after_it_has_answered(deployed):
+    """A run goes on in the background. Without this it stops half way."""
+    assert "--no-cpu-throttling" in next(c for c in deployed.calls if c.startswith("run deploy"))
+
+
+def test_what_it_makes_is_hard_to_delete_and_to_open(deployed):
+    made = {" ".join(c.split()[:3]): c.split() for c in deployed.calls if " create " in c}
+    assert "--delete-protection" in made["firestore databases create"], "the money is counted there"
+    assert "--public-access-prevention" in made["storage buckets create"]
 
 
 # --- its keys ------------------------------------------------------------------
@@ -245,6 +287,14 @@ def test_the_build_may_write_one_repository_and_read_one_bucket(deployed):
     assert f"--service-account=projects/{PROJECT}/serviceAccounts/{BUILD}" in built
 
 
+def test_the_source_is_not_put_in_a_bucket_of_somebody_elses(cloud):
+    """Names are shared by the whole world, and this one can be guessed."""
+    (cloud.state / f"taken.{PROJECT}-pocket-change-build").touch()
+    done = cloud.deploy()
+    assert done.returncode != 0 and "not available" in done.stderr
+    assert not any(c.startswith("builds submit") for c in cloud.calls)
+
+
 def test_nobody_else_is_given_anything(deployed):
     """Everything in a project runs as the default compute account unless told not to."""
     assert {who for who, *_ in deployed.grants} == {RUN, BUILD}
@@ -302,6 +352,54 @@ def test_what_was_decided_in_dotenv_holds_when_it_is_deployed(cloud):
     kept = {name: cloud.secrets[secret] for name, secret in cloud.mounted.items()}
     assert decided and decided.items() <= {**cloud.settings, **kept}.items()
     assert "left-behind" not in "\n".join([*cloud.calls, *cloud.secrets.values()])
+
+
+@pytest.mark.parametrize("line", [
+    "{}=1", "{}=1  ", "{}=1\r", "{}='1'", '{}="1"  \n', "{}=0\n{}=1\n",
+    "#{}=0\n\n  # ${{x}}\n{}=1"])
+def test_a_plain_line_means_what_it_means_to_the_gateway(cloud, line):
+    line = line.replace("{}", "POCKETCHANGE_REQUIRE_HOLDER").replace("{{", "{").replace("}}", "}")
+    done = cloud.deploy(line=line)
+    assert done.returncode == 0, done.stderr
+    assert dotenv_values(cloud.work / ".env")["POCKETCHANGE_REQUIRE_HOLDER"] == "1"
+    assert cloud.settings["POCKETCHANGE_REQUIRE_HOLDER"] == "1"
+
+
+def test_what_is_inside_a_value_stays_there(cloud):
+    """Quotes, spaces and a # in the middle of a password were taken out or cut at."""
+    cloud.deploy(line="TAVILY_API_KEY=\"it's a #1 = key\"\nGROQ_API_KEY=a#b=\\c$d\n"
+                      "CEREBRAS_API_KEY='\"both\"'\n")
+    read = dotenv_values(cloud.work / ".env")
+    assert read["TAVILY_API_KEY"] == "it's a #1 = key" and read["GROQ_API_KEY"] == r"a#b=\c$d"
+    assert cloud.secrets["pc-tavily-api-key"] == read["TAVILY_API_KEY"]
+    assert cloud.secrets["pc-groq-api-key"] == read["GROQ_API_KEY"]
+    assert cloud.secrets["pc-cerebras-api-key"] == read["CEREBRAS_API_KEY"] == '"both"'
+
+
+def test_a_copy_of_the_example_can_be_deployed(cloud):
+    done = cloud.deploy(line=(ROOT / ".env.example").read_text(), PROJECT=PROJECT)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("line", [
+    "{}=hidden   # only keyed tokens", "export {}=hidden", "{} = hidden", "{}= hidden",
+    "  {}=hidden",
+    '{}="hidden" # quoted', '{}="hidden\\n"', "{}=hidden${HOME}", '{}="hidden\nmore"', "{}=hid den",
+    "{}: hidden", "{}=hidden'", "\ufeff{}=hidden"])
+def test_a_line_that_could_be_read_in_two_ways_stops_it(cloud, line):
+    """`=1  # a comment` was deployed as `1#acomment`, which turned the setting off, and
+    with `export` in front it was left out. Both times the script said all was well."""
+    done = cloud.deploy(line=line.replace("{}", "POCKETCHANGE_REQUIRE_HOLDER"))
+    assert done.returncode != 0
+    assert re.search(r"line 2\b", done.stderr), "which one"
+    assert "hid" not in done.stdout + done.stderr, "it may be a secret"
+    assert cloud.calls == [], "before anything is made"
+
+
+def test_a_value_cannot_turn_into_two_settings(cloud):
+    done = cloud.deploy({"POCKETCHANGE_AUDIT_ORIGIN": "a;POCKETCHANGE_PUBLIC_DEMO=1"})
+    assert done.returncode != 0 and "POCKETCHANGE_AUDIT_ORIGIN" in done.stderr
+    assert not any(c.startswith("run deploy") for c in cloud.calls)
 
 
 def test_its_messages_say_where_it_is(deployed):
