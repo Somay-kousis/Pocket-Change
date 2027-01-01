@@ -5,7 +5,6 @@ from .progress import Progress
 from .provenance import (
     INSTRUCTION,
     MARKER,
-    Untrusted,
     contains_unmarked_untrusted,
     is_marked,
     mark,
@@ -16,6 +15,6 @@ from .provenance import (
 __all__ = [
     "Progress",
     "catalogue_brief", "catalogue_prompt_block",
-    "INSTRUCTION", "MARKER", "Untrusted",
+    "INSTRUCTION", "MARKER",
     "mark", "unmark", "is_marked", "mark_fields", "contains_unmarked_untrusted",
 ]

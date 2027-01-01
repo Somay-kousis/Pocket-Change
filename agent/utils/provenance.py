@@ -26,23 +26,7 @@ it too and nothing in the trusted layer may import from agent/.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from pocketchange.marking import INSTRUCTION, MARKER, is_marked, mark, unmark  # noqa: F401 - re-exported
-
-
-@dataclass(frozen=True)
-class Untrusted:
-    """Text plus where it came from. Renders marked; audits readable."""
-
-    value: str
-    source: str
-
-    def marked(self) -> str:
-        return mark(self.value)
-
-    def as_field(self) -> dict:
-        return {"source": self.source, "text_untrusted": self.marked()}
 
 
 def mark_fields(record: dict, fields: tuple[str, ...]) -> dict:
