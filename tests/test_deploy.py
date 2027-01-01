@@ -32,7 +32,8 @@ RUN = f"pocket-change-run@{PROJECT}.iam.gserviceaccount.com"
 BUILD = f"pocket-change-build@{PROJECT}.iam.gserviceaccount.com"
 OPTIONAL = {name: f"value-of-{name.lower()}" for name in (
     "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "GEMINI_API_KEY", "TAVILY_API_KEY",
-    "GROQ_API_KEY", "OPENROUTER_API_KEY", "CEREBRAS_API_KEY", "SAMBANOVA_API_KEY")}
+    "GROQ_API_KEY", "OPENROUTER_API_KEY", "CEREBRAS_API_KEY", "SAMBANOVA_API_KEY",
+    "POCKETCHANGE_NOTIFY_URL")}
 # Every setting there is, as the operations page lists them.
 TABLE = re.findall(r"^\| `(POCKETCHANGE_[A-Z_]+)` \|",
                    (ROOT / "docs" / "operations.md").read_text(), re.M)
@@ -298,8 +299,15 @@ def test_what_was_decided_in_dotenv_holds_when_it_is_deployed(cloud):
     has to be passed on, or be put on the list above by somebody who thought about it."""
     decided = {name: f"decided,{n}" for n, name in enumerate(TABLE) if name not in STAYS_BEHIND}
     cloud.deploy({**decided, **dict.fromkeys(STAYS_BEHIND, "left-behind")})
-    assert decided and decided.items() <= cloud.settings.items()
+    kept = {name: cloud.secrets[secret] for name, secret in cloud.mounted.items()}
+    assert decided and decided.items() <= {**cloud.settings, **kept}.items()
     assert "left-behind" not in "\n".join([*cloud.calls, *cloud.secrets.values()])
+
+
+def test_its_messages_say_where_it_is(deployed):
+    """From the first deploy on, when there is no service yet to ask for its address."""
+    assert deployed.settings["POCKETCHANGE_URL"] == (
+        "https://pocket-change-123456789012.asia-south1.run.app")
 
 
 def test_what_is_deployed_is_the_image_that_was_built(deployed):

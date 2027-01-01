@@ -32,7 +32,7 @@ bind() {                                 # what, and then the arguments of the c
 }
 
 case "$*" in
-  "projects describe "*) ;;
+  "projects describe "*) echo 123456789012 ;;
   "auth print-access-token") echo pretend-access-token ;;
   "services enable "*) ;;
   "projects add-iam-policy-binding "*) bind project "$@" ;;

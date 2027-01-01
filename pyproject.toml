@@ -139,6 +139,7 @@ files = [
   "pocketchange/idempotency.py",
   "pocketchange/identity.py",
   "pocketchange/marking.py",
+  "pocketchange/notify.py",
   "pocketchange/policy.py",
   "pocketchange/razorpay_client.py",
   "pocketchange/revocations.py",

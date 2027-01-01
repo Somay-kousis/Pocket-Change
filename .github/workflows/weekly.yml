@@ -1,5 +1,5 @@
-# Two slower looks at the whole repository, by programs its author did not write. What
-# they find is under the Security tab.
+# What takes longer, or does not change from one day to the next. What CodeQL and Scorecard
+# find is under the Security tab.
 name: weekly
 
 on:
@@ -13,6 +13,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  guards:
+    # A green suite does not say what it would let through. This takes out each line that
+    # stands between an agent and the money, one at a time, and something has to fail.
+    name: every guard is missed when it is gone
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+          require-checksums: true
+          python-version: "3.12"
+      - run: uv sync --locked --all-extras
+      - run: uv run --no-sync python -m tests.guards
+
   codeql:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest

@@ -47,6 +47,7 @@ The first release. "Before" is what was on `main` at the end of 2026 and called 
 ### People
 
 - The card shows who gets paid, what we know of them, what was authorised and what is left.
+- A chat can be told when a payment waits for a person, with `POCKETCHANGE_NOTIFY_URL`.
 - A no lasts. The same payment went through if it was sent again and the monitor liked it
   better.
 - Each operator can have a credential of their own, and the audit says who decided.

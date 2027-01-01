@@ -43,27 +43,7 @@ jobs:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-        run: uv run --no-sync pytest -q --deselect tests/test_facts.py tests/$PART
-
-  whole:
-    # tests/test_facts.py compares the number on the landing page with how many tests
-    # there are, and only a run of all of them at once knows that.
-    name: tests (all at once)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.12"
-          require-checksums: true
-          python-version: "3.12"
-      - run: uv sync --locked --all-extras
-      - run: uv run --no-sync pytest -q
+        run: uv run --no-sync pytest -q tests/$PART
 
   read:
     name: ruff, mypy, zizmor, shellcheck

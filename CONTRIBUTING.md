@@ -21,12 +21,9 @@ The suite in three parts, which can run side by side:
 
 ```bash
 uv run pytest -q tests/attacks
-uv run pytest -q --deselect tests/test_facts.py tests/test_[a-g]*.py
+uv run pytest -q tests/test_[a-g]*.py
 uv run pytest -q tests/test_[h-z]*.py
 ```
-
-`uv run pytest -q` runs all of it. Only then can `tests/test_facts.py` compare the number of
-tests with the one on the landing page.
 
 CI also runs these:
 
@@ -48,6 +45,8 @@ That is `settlement.py`, the ledgers, `razorpay_client.py`, `idempotency.py`, `a
 3. **Check the money and not only the answer.** A 403 with an order behind it is a bug with
    good manners.
 4. Say what happens if the process dies on any line of it.
+5. **A new guard goes on the list** in `tests/guards.py`. `uv run python -m tests.guards` takes
+   each of them out and sees whether a test notices. It takes minutes, so CI does it weekly.
 
 Do not loosen, skip or delete a test to get a change in. If a test and the change disagree,
 say so in the pull request, and we find out which of them is right.

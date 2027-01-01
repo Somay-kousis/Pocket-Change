@@ -41,7 +41,7 @@ step "region   $REGION"
 step "service  $SERVICE"
 echo
 
-gcloud projects describe "$PROJECT" >/dev/null 2>&1 \
+NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)' 2>/dev/null)" \
   || die "cannot reach project $PROJECT: check 'gcloud auth login'"
 
 # Cloud Run needs billing even to use its free tier. Asked over REST rather than
@@ -231,12 +231,17 @@ from_dotenv GROQ_API_KEY        pc-groq-api-key
 from_dotenv OPENROUTER_API_KEY  pc-openrouter-api-key
 from_dotenv CEREBRAS_API_KEY    pc-cerebras-api-key
 from_dotenv SAMBANOVA_API_KEY   pc-sambanova-api-key
+# The address of a chat that is told when a person is needed. Whoever has it can post there.
+from_dotenv POCKETCHANGE_NOTIFY_URL pc-notify-url
 
 # Firestore by name. The image keeps its books in a file unless it is told otherwise,
 # and on Cloud Run a file is gone with the instance.
 SETTINGS="GOOGLE_CLOUD_PROJECT=$PROJECT;POCKETCHANGE_STORE=firestore"
 setting() { [ -z "$2" ] || SETTINGS="$SETTINGS;POCKETCHANGE_$1=$2"; }
 
+# Its own address, for the messages it sends. Cloud Run gives a service this one before
+# there is a service to ask.
+setting URL "https://$SERVICE-$NUMBER.$REGION.run.app"
 PLACE="$(from_env POCKETCHANGE_VERTEX_LOCATION)"
 setting VERTEX_LOCATION "${PLACE:-$REGION}"
 # The model that gives the second opinion, if it should not be the one the code picks.

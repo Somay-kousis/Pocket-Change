@@ -269,6 +269,7 @@ The keys that are not ours, for Razorpay and the models, are in
 | `POCKETCHANGE_APPROVE_ABOVE_PER_PAYEE_PAISE` | nobody is asked | Ask a person once one supplier has had more than this in 24 hours, over all mandates. |
 | `POCKETCHANGE_UNJUDGED_SHARE` | `0.1` | How much of a mandate may be paid while the monitor does not answer. `0` for nothing, `1` for all of it. |
 | `POCKETCHANGE_MAX_LEAF_PAISE` | `50000000` | The most one order in a run may be. Razorpay refused more in test mode. |
+| `POCKETCHANGE_NOTIFY_URL` | nobody is told | An https address that gets a line when a payment waits for a person, an answer is lost or something is stopped. Slack, Google Chat and Mattermost take it as it is, Discord with `/slack` at the end. Whoever has the address can post there. |
 | `POCKETCHANGE_HOSTS` | `serve` on this machine: its own names. Otherwise any | The names it answers to, with commas between them. Stops another site from posing as this one. |
 | `POCKETCHANGE_DEMO_TOKEN` | no brake | Every change has to carry it in `X-Demo-Token`, and runs are limited to 8 in 10 minutes. It slows a crawler down. It is not a credential. |
 | `POCKETCHANGE_PUBLIC_DEMO` | off | `1` opens the console to everybody, and needs the demo token. Visitors can start runs and read everything. |
@@ -279,7 +280,7 @@ The keys that are not ours, for Razorpay and the models, are in
 | `POCKETCHANGE_VERTEX_LOCATION` | `asia-south1` | Where those two run. Not every model is everywhere. |
 | `POCKETCHANGE_NO_VERTEX` | the project is used for models too | Anything in it means the project is only for Firestore. |
 | `POCKETCHANGE_NO_DOTENV` | `.env` is read | Anything in it means `.env` is not. Set in the image and in the tests. |
-| `POCKETCHANGE_URL` | `http://localhost:8080` | Where the `pocketchange` command finds the gateway. |
+| `POCKETCHANGE_URL` | `http://localhost:8080` | Where the `pocketchange` command finds the gateway. The gateway puts it under its messages, if it is set. |
 | `POCKETCHANGE_TOKEN` | nothing to spend | The token that `pocketchange mcp` pays with. See [agents.md](agents.md). |
 | `POCKETCHANGE_TOKEN_FILE` | nothing to spend | The same, in a file. Better, because others can read an environment. |
 | `POCKETCHANGE_TOKEN_KEY_FILE` | the token is made out to nobody | The private key that token is made out to. |
