@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import threading
 import subprocess
 import sys
 
@@ -260,3 +261,28 @@ def test_the_audit_key_is_not_the_root_key():
     assert public != bytes(gw.state.root_public_key.to_bytes())
     assert SigningKey(bytes(range(32))).verify_key.encode() == av.read_key(KEY.public)[1]
     assert hashlib.sha256(b"").hexdigest() == av.Tree().root.hex()
+
+
+def test_looking_while_an_entry_is_being_written_is_not_an_alarm():
+    """The entry went into the list and then into the tree. Whoever checked in
+    between was told that the log had been tampered with."""
+    log = AuditLog(key=KEY)
+    found, real = [], log._tree.add
+
+    def and_somebody_looks(leaf):
+        def look():
+            try:
+                log.verify()
+            except AuditTampered as exc:
+                found.append(str(exc))
+        looking = threading.Thread(target=look)
+        looking.start()
+        looking.join(0.3)                        # it waits for us now. It used not to
+        real(leaf)
+        found.append(looking)
+
+    log._tree.add = and_somebody_looks
+    log.append(mandate_id="m", actor="a", tool="pay", decision=Decision.ALLOWED, reason="paid")
+    (looking,) = found
+    looking.join(2)
+    assert found == [looking] and not looking.is_alive()

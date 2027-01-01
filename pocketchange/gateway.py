@@ -282,7 +282,10 @@ state = State()
 
 
 def _shows_a_token(request: Request) -> bool:
-    return bool(request.headers.get("x-aip-token") or request.headers.get("authorization"))
+    """One of ours. A proxy with a login in front adds an Authorization of its own."""
+    other = request.headers.get("authorization", "")
+    return bool(request.headers.get("x-aip-token", "").strip()
+                or other.startswith("AIP ") and other[4:].strip())
 
 
 def bearer_token(request: Request) -> str:
